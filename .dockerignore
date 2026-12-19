@@ -1,0 +1,11 @@
+.git
+.agents
+coverage
+dist
+graphify-out
+node_modules
+reports
+tests
+.stryker-tmp
+*.tgz
+.env*

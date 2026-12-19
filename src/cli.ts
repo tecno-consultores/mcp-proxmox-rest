@@ -4,13 +4,24 @@
 
 import { pathToFileURL } from 'node:url';
 import {
+  CLI_SUBCOMMANDS,
+  runCompletion,
+  runDoctor,
+  runExportCompliance,
+  runInitInventory,
+  runInstallSkill,
+  runLifecycleInfo,
+  runMcpConfig,
+} from './cli/commands.js';
+import {
   EXIT_CONFIG,
   EXIT_GUARDRAIL,
   EXIT_SUCCESS,
   ProxmoxSecurityError,
 } from './security/errors.js';
+import { PACKAGE_VERSION } from './version.js';
 
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = PACKAGE_VERSION;
 
 export interface CliRuntimeIo {
   readonly isTTY: boolean;
@@ -34,7 +45,7 @@ export function formatHelpText(): string {
     '',
     'Usage:',
     '  mcp-proxmox-rest [--help | --version]',
-    '  mcp-proxmox-rest serve --stdio',
+    `  mcp-proxmox-rest <${CLI_SUBCOMMANDS.join('|')}> [options]`,
     '',
     'Security:',
     '  Pass credentials strictly via environment variables (token_secret_env in 0600 inventory).',
@@ -63,6 +74,27 @@ function shouldShowHelp(argv: readonly string[], isTTY: boolean): boolean {
   return argv.length === 0 && isTTY;
 }
 
+const SUBCOMMAND_DISPATCH: Readonly<
+  Record<string, (rest: readonly string[], io: CliRuntimeIo) => number>
+> = Object.freeze({
+  serve: (_rest, io) => runLifecycleInfo('serve', io),
+  doctor: (_rest, io) => runDoctor(io),
+  'init-inventory': (rest, io) => runInitInventory(rest, io),
+  'install-skill': (rest, io) => runInstallSkill(rest, io),
+  'mcp-config': (_rest, io) => runMcpConfig(io),
+  'print-config': (_rest, io) => runMcpConfig(io),
+  'export-compliance': (rest, io) => runExportCompliance(rest, io),
+  completion: (rest, io) => runCompletion(rest, io),
+  upgrade: (_rest, io) => runLifecycleInfo('upgrade', io),
+  uninstall: (_rest, io) => runLifecycleInfo('uninstall', io),
+});
+
+function lookupSubcommand(
+  first: string | undefined
+): ((rest: readonly string[], io: CliRuntimeIo) => number) | undefined {
+  return first === undefined ? undefined : SUBCOMMAND_DISPATCH[first];
+}
+
 function dispatchCommand(argv: readonly string[], io: CliRuntimeIo): number {
   const first = argv[0];
   if (first !== undefined && VERSION_TOKENS.has(first)) {
@@ -72,6 +104,10 @@ function dispatchCommand(argv: readonly string[], io: CliRuntimeIo): number {
   if (shouldShowHelp(argv, io.isTTY)) {
     io.stdout(`${formatHelpText()}\n`);
     return EXIT_SUCCESS;
+  }
+  const sub = lookupSubcommand(first);
+  if (sub !== undefined) {
+    return sub(argv.slice(1), io);
   }
   io.stderr("Unknown or incomplete command. Run 'mcp-proxmox-rest --help' for usage.\n");
   return EXIT_CONFIG;

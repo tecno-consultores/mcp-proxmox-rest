@@ -168,3 +168,33 @@ export {
   type VmwareMigrationReport,
 } from './services/vmwareMigration.js';
 export { createWave2BRoHandlers, type RoHandlersDeps } from './mcp/roHandlers.js';
+export {
+  assertTripleLockWriteGate,
+  createSignedRemediationPlan,
+  executeSafeModePlan,
+  type ApprovalMode,
+  type SafeModeCallbacks,
+  type SafeModeExecutionReceipt,
+  type SafeModeExecutionRequest,
+  type SafeModePlanInput,
+  type SignedRemediationPlan,
+  type TripleLockGateInput,
+} from './proxmox/safeMode.js';
+export { generateRemediationBundle, type RemediationBundle } from './services/remediationExport.js';
+export {
+  SemaphoreRestClient,
+  type SemaphoreClientConfig,
+  type SemaphoreDispatchRequest,
+  type SemaphoreFetchFn,
+  type SemaphoreFetchResponse,
+  type SemaphoreTaskReceipt,
+  type SemaphoreTemplate,
+} from './semaphore/client.js';
+export {
+  buildFederationBundleV1,
+  buildSarif210Report,
+  writeComplianceArtifacts0600,
+  type ComplianceExportResult,
+} from './services/complianceExport.js';
+export { createWave3Handlers, type Wave3HandlersDeps } from './mcp/wave3Handlers.js';
+export { CLI_SUBCOMMANDS } from './cli/commands.js';

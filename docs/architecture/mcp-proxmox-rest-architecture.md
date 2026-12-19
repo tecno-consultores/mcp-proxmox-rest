@@ -5,7 +5,7 @@
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
-**Status:** `SPEC_DRAFT_FOR_REVIEW` (See [ADR-0001](../adr/0001-record-architecture-decisions.md), [ADR-0002](../adr/0002-rest-only-core-and-optin-semaphore-connector.md), and [v100-mcp-proxmox-rest-core.spec.md](../specs/features/v100-mcp-proxmox-rest-core.spec.md))  
+**Status:** `IMPLEMENTED_V1_0_0` (Certified under QA-11X Enterprise — see [ADR-0001](../adr/0001-record-architecture-decisions.md), [ADR-0002](../adr/0002-rest-only-core-and-optin-semaphore-connector.md), and Wave Specs `v010`/`v020`/`v025`/`v030`)  
 **Package & Distribution:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, MIT Open Source)  
 **Target Runtime:** TypeScript 5.9+ · Node.js `>= 20.19.0` · `pnpm` · Zero external DB · Zero SSH in v1  
 **Architectural Sibling:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)  

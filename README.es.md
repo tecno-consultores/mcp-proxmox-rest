@@ -11,13 +11,17 @@ Gemelo arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/te
 
 ---
 
-## Estado (`v0.1.0` — Oleada 1 Base Certificada)
+## Estado (`v1.0.0` — Certificado QA-11X Enterprise)
 
-La Oleada 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) está implementada y certificada bajo QA-11X Enterprise (`26/26` pruebas unitarias, `100%` cobertura de líneas / `99.06%` ramas, `93.56%` Stryker MSI, `0` warnings ESLint, `0` hallazgos Trivy HIGH/CRITICAL).
+Los `20` requisitos EARS (`REQ-001..REQ-020`) a lo largo de las Oleadas 1, 2A, 2B y 3 están implementados y certificados bajo QA-11X Enterprise (`48/48` pruebas en `13` suites, `99.94%` cobertura de líneas / `98.60%` ramas / `100%` funciones, `86.26%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `7/6/3` verificado).
 
 - **Blueprint Arquitectónico:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
-- **Spec Aprobada Oleada 1:** [docs/specs/features/v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`7/7` `PASS`)
-- **Índice Maestro v1.0.0:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` por oleadas `v010`/`v020`/`v030`)
+- **Specs Aprobadas (`20/20` `PASS`):**
+  - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
+  - [v020-mcp-surface-rbac-and-http.spec.md](docs/specs/features/v020-mcp-surface-rbac-and-http.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
+  - [v025-diagnostics-audit-drift-and-migration.spec.md](docs/specs/features/v025-diagnostics-audit-drift-and-migration.spec.md) (`REQ-011..REQ-016`)
+  - [v030-safemode-semaphore-sarif-and-cli.spec.md](docs/specs/features/v030-safemode-semaphore-sarif-and-cli.spec.md) (`REQ-017..REQ-020`)
+- **Índice Maestro v1.0.0:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` por oleadas `v010`/`v020`/`v025`/`v030`)
 - **Modelo FINOS CALM:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **ADRs:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)
 - **Roadmap Vivo:** [ROADMAP.es.md](ROADMAP.es.md) ([EN](ROADMAP.md))
@@ -27,7 +31,7 @@ La Oleada 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) está
 
 ---
 
-## Capacidades Planificadas para `v1.0.0`
+## Capacidades `v1.0.0`
 
 - **26 Tools SRE orientadas a intención (`21` RO/plan/export + `5` mutaciones *opt-in fail-closed*)** organizadas en **5 perfiles** (`full`, `sre-ro`, `secops-audit`, `pbs-backup`, `vmware-migration`).
 - **Diagnóstico de Flota Multi-Clúster:** quorum Corosync, salud Ceph/ZFS/SMART, discos huérfanos, snapshots vencidos, margen HA N+1 y cobertura real RPO/verify en PBS.

@@ -1,6 +1,6 @@
 {
   "name": "@sinfallas/mcp-proxmox-rest",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "mcpName": "io.github.tecno-consultores/mcp-proxmox-rest",
   "description": "Zero-trust standalone MCP server for Proxmox VE and Proxmox Backup Server (PBS) fleets over native HTTPS REST APIs with zero SSH, 30-directive CIS audit, Safe Mode, and opt-in Semaphore REST connector.",
   "keywords": [
@@ -46,6 +46,7 @@
   },
   "files": [
     "dist",
+    "assets/SKILL.md",
     "README.md",
     "README.es.md",
     "LICENSE",

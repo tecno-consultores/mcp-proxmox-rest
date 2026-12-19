@@ -11,13 +11,17 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v0.1.0` — Wave 1 Foundation Certified)
+## Status (`v1.0.0` — QA-11X Enterprise Certified)
 
-Wave 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) is implemented and certified under QA-11X Enterprise (`26/26` unit tests, `100%` line / `99.06%` branch coverage, `93.56%` Stryker MSI, `0` ESLint warnings, `0` Trivy HIGH/CRITICAL findings).
+All `20` EARS requirements (`REQ-001..REQ-020`) across Waves 1, 2A, 2B, and 3 are implemented and certified under QA-11X Enterprise (`48/48` tests across `13` suites, `99.94%` line / `98.60%` branch / `100%` function coverage, `86.26%` Stryker MSI, `0` ESLint warnings with `CC <= 5`, `0` Trivy HIGH/CRITICAL findings, and FINOS CALM `7/6/3` verified).
 
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
-- **Active Approved Wave 1 Spec:** [docs/specs/features/v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`7/7` `PASS`)
-- **Master v1.0.0 Spec Index:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` by Wave specs `v010`/`v020`/`v030`)
+- **Approved Feature Specs (`20/20` `PASS`):**
+  - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
+  - [v020-mcp-surface-rbac-and-http.spec.md](docs/specs/features/v020-mcp-surface-rbac-and-http.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
+  - [v025-diagnostics-audit-drift-and-migration.spec.md](docs/specs/features/v025-diagnostics-audit-drift-and-migration.spec.md) (`REQ-011..REQ-016`)
+  - [v030-safemode-semaphore-sarif-and-cli.spec.md](docs/specs/features/v030-safemode-semaphore-sarif-and-cli.spec.md) (`REQ-017..REQ-020`)
+- **Master v1.0.0 Spec Index:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` by Wave specs `v010`/`v020`/`v025`/`v030`)
 - **FINOS CALM Trust-Boundary Model:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **Architecture Decision Records:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)
 - **Living Roadmap:** [ROADMAP.md](ROADMAP.md) ([ES](ROADMAP.es.md))
@@ -27,7 +31,7 @@ Wave 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) is impleme
 
 ---
 
-## Planned v1.0.0 Highlights
+## v1.0.0 Capabilities
 
 - **26 Intention-Oriented SRE Tools (`21` RO/plan/export + `5` opt-in fail-closed mutations)** across **5 scoped toolset profiles** (`full`, `sre-ro`, `secops-audit`, `pbs-backup`, `vmware-migration`).
 - **Multi-Cluster Fleet Diagnostics:** Corosync quorum, Ceph/ZFS/SMART storage health, orphan disks, stale snapshots, N+1 HA failover headroom, and PBS RPO/verify coverage.
