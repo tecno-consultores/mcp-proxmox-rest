@@ -4,10 +4,14 @@
 # Feature Spec: `@sinfallas/mcp-proxmox-rest` v1.0.0 Core Architecture & Security Contracts
 
 - **Spec-ID:** SPEC-MCP-PROXMOX-REST-V1
-- **Status:** DRAFT
+- **Status:** SUPERSEDED
 - **Origin:** FORWARD
 - **Scope:** `src/`, `tests/`, `architecture/mcp-proxmox-rest.calm.json`, `assets/SKILL.md`
 - **Updated:** 2026-12-19
+- **Superseded-By:** Approved by user on `2026-12-19` and decomposed with zero requirement loss into wave specs for incremental QA-11X certification:
+  - Wave 1 (`v0.1.0`): [v010-foundation-security-and-clients.spec.md](v010-foundation-security-and-clients.spec.md) (`REQ-001..REQ-005`, `REQ-008`, `REQ-010`)
+  - Wave 2 (`v0.2.0`): `v020-mcp-surface-ro-diagnostics-and-cis.spec.md` (`REQ-006..REQ-007`, `REQ-009`, `REQ-011..REQ-016`)
+  - Wave 3 (`v0.3.0` / `v1.0.0`): `v030-safemode-semaphore-sarif-and-cli.spec.md` (`REQ-017..REQ-020`)
 
 ## 1. Requirements (EARS)
 

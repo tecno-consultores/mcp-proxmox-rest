@@ -1,0 +1,10 @@
+dist/
+coverage/
+reports/
+node_modules/
+.stryker-tmp/
+graphify-out/
+.agents/.cache/
+target/
+package-lock.json
+pnpm-lock.yaml

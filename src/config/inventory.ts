@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { readSecureFileUtf8Sync, type SecureFileReadOptions } from '../security/fileGuard.js';
+import { normalizeTlsFingerprint, validateTargetUrl } from '../security/ssrfGuard.js';
+
+export type ProxmoxTargetKind = 'pve' | 'pbs';
+
+export interface FleetTarget {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ProxmoxTargetKind;
+  readonly host: string;
+  readonly port: number;
+  readonly tokenId: string;
+  readonly tokenSecretEnv: string;
+  readonly tlsFingerprintSha256?: string;
+  readonly allowWrites: boolean;
+  readonly tags: readonly string[];
+}
+
+export interface FleetInventory {
+  readonly targets: readonly FleetTarget[];
+}
+
+const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*$/;
+const FORBIDDEN_CLEARTEXT_KEYS: ReadonlySet<string> = new Set([
+  'token_secret',
+  'tokensecret',
+  'password',
+  'passwd',
+  'secret',
+  'api_token',
+  'apitoken',
+  'private_key',
+  'privatekey',
+]);
+
+const RawTargetSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    name: z.string().min(1).max(128).optional(),
+    kind: z.enum(['pve', 'pbs']),
+    host: z.string().min(1),
+    port: z.number().int().min(1).max(65535).optional(),
+    token_id: z.string().min(3).max(128),
+    token_secret_env: z.string().regex(ENV_VAR_RE, 'Must be an uppercase ENV variable name'),
+    tls_fingerprint_sha256: z.string().optional(),
+    allow_writes: z.boolean().optional(),
+    tags: z.array(z.string().min(1).max(64)).optional(),
+  })
+  .strict();
+
+const RawInventorySchema = z
+  .object({
+    targets: z.array(RawTargetSchema).min(1),
+  })
+  .strict();
+
+function assertObjectEntriesClean(record: Record<string, unknown>, pointer: string): void {
+  for (const [key, value] of Object.entries(record)) {
+    if (FORBIDDEN_CLEARTEXT_KEYS.has(key.toLowerCase())) {
+      throw new ProxmoxSecurityError(
+        'CLEARTEXT_SECRET_FORBIDDEN',
+        `Cleartext secret field '${key}' is forbidden at ${pointer}; use 'token_secret_env'.`,
+        EXIT_GUARDRAIL
+      );
+    }
+    assertNoCleartextKeys(value, `${pointer}.${key}`);
+  }
+}
+
+function assertNoCleartextKeys(node: unknown, pointer = 'root'): void {
+  if (Array.isArray(node)) {
+    node.forEach((item, idx) => assertNoCleartextKeys(item, `${pointer}[${idx}]`));
+    return;
+  }
+  if (node !== null && typeof node === 'object') {
+    assertObjectEntriesClean(node as Record<string, unknown>, pointer);
+  }
+}
+
+function resolveTargetPort(
+  kind: ProxmoxTargetKind,
+  explicitPort: number | undefined,
+  urlPort: string
+): number {
+  if (explicitPort !== undefined) {
+    return explicitPort;
+  }
+  if (urlPort !== '') {
+    return Number(urlPort);
+  }
+  return kind === 'pve' ? 8006 : 8007;
+}
+
+function buildFleetTarget(raw: z.infer<typeof RawTargetSchema>): FleetTarget {
+  const parsedUrl = validateTargetUrl(raw.host);
+  const base: FleetTarget = {
+    id: raw.id,
+    name: raw.name ?? raw.id,
+    kind: raw.kind,
+    host: parsedUrl.origin,
+    port: resolveTargetPort(raw.kind, raw.port, parsedUrl.port),
+    tokenId: raw.token_id,
+    tokenSecretEnv: raw.token_secret_env,
+    allowWrites: raw.allow_writes ?? false,
+    tags: Object.freeze([...(raw.tags ?? [])]),
+  };
+  if (raw.tls_fingerprint_sha256 === undefined) {
+    return base;
+  }
+  return {
+    ...base,
+    tlsFingerprintSha256: normalizeTlsFingerprint(raw.tls_fingerprint_sha256),
+  };
+}
+
+export function parseFleetInventoryContent(rawContent: string): FleetInventory {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(rawContent);
+  } catch {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'Failed to parse inventory YAML/JSON.',
+      EXIT_CONFIG
+    );
+  }
+  assertNoCleartextKeys(parsed);
+  const validated = RawInventorySchema.safeParse(parsed);
+  if (!validated.success) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid fleet inventory schema: ${validated.error.issues[0]?.message ?? 'unknown'}`,
+      EXIT_CONFIG
+    );
+  }
+  return { targets: Object.freeze(validated.data.targets.map(buildFleetTarget)) };
+}
+
+export function loadFleetInventoryFile(
+  filePath: string,
+  options: SecureFileReadOptions = {}
+): FleetInventory {
+  const rawContent = readSecureFileUtf8Sync(filePath, options);
+  return parseFleetInventoryContent(rawContent);
+}
+
+export function resolveTargetSecret(
+  target: FleetTarget,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const secret = env[target.tokenSecretEnv];
+  if (secret === undefined || secret.trim() === '') {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Missing secret in environment variable '${target.tokenSecretEnv}' for target '${target.id}'.`,
+      EXIT_CONFIG
+    );
+  }
+  return secret;
+}

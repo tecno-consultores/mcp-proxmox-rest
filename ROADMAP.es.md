@@ -5,25 +5,18 @@
 
 > 🌐 **Idioma:** [🇺🇸 English (Canónico)](ROADMAP.md) · **Español (Espejo)**
 >
-> **Política Patrón A (Roadmap Vivo):** registra únicamente hitos activos y planificados. Al alcanzar el `100%`, resume los cambios en `## [Unreleased]` de [`CHANGELOG.es.md`](CHANGELOG.es.md) y retira el hito de este archivo.
+> **Política Patrón A (Roadmap Vivo):** registra únicamente hitos activos y planificados. El Milestone 1 completado se graduó en [`CHANGELOG.es.md`](CHANGELOG.es.md).
 
 | Hito | Alcance | Prioridad | Estado | Progreso |
 | :--- | :--- | :--- | :--- | :--- |
-| **Milestone 1** | Base QA-11X Enterprise, Arquitectura y Spec EARS v1 | Alta | 🚧 En Progreso | `75%` |
-| **Milestone 2** | Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO | Alta | ⏳ Planificado | `0%` |
+| **Milestone 2** | Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO | Alta | 🚧 En Progreso | `33%` |
 | **Milestone 3** | Mutaciones Safe Mode (`5`), Conector REST Semaphore y Exportación SARIF | Alta | ⏳ Planificado | `0%` |
 | **Milestone 4** | Ciclo de Vida CLI (`9` Subcomandos), Skill y Certificación QA-11X v1.0.0 | Alta | ⏳ Planificado | `0%` |
 
-## 🚧 Milestone 1: Base QA-11X Enterprise, Arquitectura y Spec EARS v1
-- [x] Configurar tier `enterprise` en `.qa-11x.json`, conector Thin-Repo en `AGENTS.md` e higiene `.gitignore`.
-- [x] Redactar modelo FINOS CALM (`architecture/mcp-proxmox-rest.calm.json`) y ADRs (`0001`, `0002`).
-- [x] Redactar blueprint arquitectónico bilingüe (`docs/architecture/mcp-proxmox-rest-architecture.{md,es.md}`) y spec EARS v1 `DRAFT` (`docs/specs/features/v100-mcp-proxmox-rest-core.spec.md`).
-- [ ] Obtener aprobación humana para promover `SPEC-MCP-PROXMOX-REST-V1` de `DRAFT` a `APPROVED` e inicializar Docker QA Rule Zero (`package.json`, `docker-compose.qa.yml`, `Makefile`, `lefthook.yml`).
-
-## ⏳ Milestone 2: Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO
-- [ ] Implementar base TypeScript ESM (`pnpm`), inventario `0600` con secretos por variable de entorno, guardia SSRF/CIDR, TLS TOFU pinning, redactor recursivo (`>= 28` reglas) y circuit breakers (`REQ-001..005`, `REQ-010`).
-- [ ] Implementar Streamable HTTP stateless + RBAC/JWT (`ES256`/`RS256`) + 5 perfiles + validador Zod (`REQ-006..009`).
-- [ ] Implementar las 21 tools RO/plan/export: diagnóstico 360 multi-clúster, Ceph/ZFS/SMART, PBS, benchmark CIS de 30 directivas, CVEs NVD/offline, drift Ed25519, blast-radius, auditoría VMware→PVE y exportador de bundles (`REQ-011..016`).
+## 🚧 Milestone 2: Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO
+- [x] Oleada 1 (`v0.1.0`): base TypeScript ESM (`pnpm`), Docker QA Rule Zero, inventario `0600` con secretos por variable de entorno, guardia symlink/permisos, SSRF/CIDR + TLS TOFU pinning, redactor recursivo de `34` patrones, circuit breaker por destino, cliente HTTPS REST PVE/PBS y anti-bloqueo CLI TTY (`REQ-001..005`, `REQ-008`, `REQ-010`).
+- [ ] Oleada 2A: Streamable HTTP stateless + RBAC/JWT (`ES256`/`RS256`) + 5 perfiles + validador Zod (`REQ-006..007`, `REQ-009`).
+- [ ] Oleada 2B: Implementar las 21 tools RO/plan/export — diagnóstico 360 multi-clúster, Ceph/ZFS/SMART, PBS, benchmark CIS de 30 directivas, CVEs NVD/offline, drift Ed25519, blast-radius, auditoría VMware→PVE y exportador de bundles (`REQ-011..016`).
 
 ## ⏳ Milestone 3: Mutaciones Safe Mode (`5`), Conector REST Semaphore y Exportación SARIF
 - [ ] Implementar motor de mutación *fail-closed* con triple bloqueo Safe Mode (`proxmox_apply_planned_change`, `proxmox_manage_snapshot`, `proxmox_trigger_backup_or_verify`, `proxmox_live_migrate_workload`) con bloqueo por tags, aviso IaC, snapshots previos y rollback (`REQ-017`, `REQ-018`).

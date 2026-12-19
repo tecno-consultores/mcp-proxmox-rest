@@ -10,7 +10,13 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 ## [Unreleased]
 
 ### Added
-- Initialized QA-11X v3.23 **Enterprise** governance baseline (`.qa-11x.json`, `AGENTS.md`, `.gitignore`, `.github/CODEOWNERS`, bilingual `README`, `ROADMAP`, `TESTING`, `SECURITY`, and `CHANGELOG`).
-- Authored validated FINOS CALM trust-boundary model ([architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)) and ADRs ([0001](docs/adr/0001-record-architecture-decisions.md), [0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)).
-- Authored bilingual v1.0.0 architectural blueprint ([docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md)) covering 26 compact SRE tools (`21` RO/plan/export + `5` opt-in fail-closed Safe Mode mutations), 5 toolset profiles, and opt-in Semaphore REST API connector.
-- Drafted forward EARS v1.0.0 feature specification ([docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md), `SPEC-MCP-PROXMOX-REST-V1`, `REQ-001..REQ-020`, `Status: DRAFT` pending human review).
+- **Milestone 1 (Graduated):** Initialized QA-11X v3.23 **Enterprise** governance baseline, FINOS CALM trust-boundary model ([architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)), ADRs ([0001](docs/adr/0001-record-architecture-decisions.md), [0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)), bilingual v1.0.0 architecture blueprint, approved EARS specs ([v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md)), and Rule Zero non-root Docker QA scaffold (`package.json`, `pnpm-lock.yaml`, `docker-compose.qa.yml`, `Makefile`, `lefthook.yml`, `.github/workflows/qa-11x-pr.yml`, and offline Trivy/cleanup scripts).
+- **Wave 1 Foundation (`REQ-001..005`, `REQ-008`, `REQ-010`):**
+  - Recursive secret redactor (`src/security/redactor.ts`, `34` key patterns + PVE/PBS/Bearer/PEM/cookie patterns).
+  - POSIX `0600` & symlink escape file guard (`src/security/fileGuard.ts`, fail-closed exit code `6`).
+  - HTTPS-only, IPv4 CIDR/host SSRF allowlist, 64-hex SHA-256 TLS TOFU pinning, and `PROXMOX_OFFLINE` guard (`src/security/ssrfGuard.ts`).
+  - Split-credential `0600` YAML/JSON fleet inventory parser (`src/config/inventory.ts`) blocking cleartext secret fields.
+  - 3-phase per-target circuit breaker (`src/proxmox/circuitBreaker.ts`, `CLOSED -> OPEN -> HALF_OPEN`).
+  - Zero-SSH PVE/PBS/Semaphore HTTPS REST client (`src/proxmox/restClient.ts`) using `undici` TLS `>= 1.2` pinned dispatcher.
+  - CLI entrypoint (`src/cli.ts`) enforcing `QA-CLI-TTY-01` anti-hang (`<= 5s`) and rejecting cleartext secret flags.
+  - Certified offline Docker QA suite: `26/26` unit tests (`100%` lines, `99.06%` branches), `93.56%` Stryker MSI, `0` ESLint warnings (`CC <= 5`), and `0` Trivy HIGH/CRITICAL findings.

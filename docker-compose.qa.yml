@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+services:
+  qa-runner:
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
+    hostname: mcp_proxmox_qa
+    pull_policy: if_not_present
+    mem_limit: '${QA_MEM_LIMIT:-4g}'
+    restart: 'no'
+    cpus: '${QA_CPU_LIMIT:-2.0}'
+    pids_limit: 512
+    network_mode: none
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      TZ: '${TZ:-UTC}'
+      HOME: /tmp
+      NPM_CONFIG_CACHE: /tmp/.npm
+      PNPM_HOME: /tmp/.pnpm
+      pnpm_config_store_dir: /tmp/.pnpm-store
+      pnpm_config_manage_package_manager_versions: 'false'
+      NODE_OPTIONS: '--max-old-space-size=4096'
+    volumes:
+      - .:/app
+    working_dir: /app
+    command: ['pnpm', 'run', 'test:unit']

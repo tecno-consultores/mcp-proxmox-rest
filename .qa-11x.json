@@ -3,9 +3,7 @@
   "tier": "enterprise",
   "tierConfirmedByUser": true,
   "lang": "auto",
-  "stacks": [
-    "node-backend"
-  ],
+  "stacks": ["node-backend"],
   "specsDir": "docs/specs/features",
   "requireFeatureSpecs": true,
   "governanceDocs": {

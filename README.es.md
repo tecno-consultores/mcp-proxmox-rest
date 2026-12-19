@@ -11,12 +11,13 @@ Gemelo arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/te
 
 ---
 
-## Estado (`v0.1.0` — Fase de Arquitectura y Especificación EARS)
+## Estado (`v0.1.0` — Oleada 1 Base Certificada)
 
-Este repositorio se encuentra en fase de **gobernanza QA-11X Enterprise, arquitectura y especificación EARS v1.0.0**. La implementación de código productivo iniciará tras revisar y promover la especificación de `DRAFT` a `APPROVED`.
+La Oleada 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) está implementada y certificada bajo QA-11X Enterprise (`26/26` pruebas unitarias, `100%` cobertura de líneas / `99.06%` ramas, `93.56%` Stryker MSI, `0` warnings ESLint, `0` hallazgos Trivy HIGH/CRITICAL).
 
 - **Blueprint Arquitectónico:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
-- **Especificación EARS v1.0.0 (`DRAFT`, EN canónico):** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md)
+- **Spec Aprobada Oleada 1:** [docs/specs/features/v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`7/7` `PASS`)
+- **Índice Maestro v1.0.0:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` por oleadas `v010`/`v020`/`v030`)
 - **Modelo FINOS CALM:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **ADRs:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)
 - **Roadmap Vivo:** [ROADMAP.es.md](ROADMAP.es.md) ([EN](ROADMAP.md))

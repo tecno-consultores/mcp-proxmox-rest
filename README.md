@@ -11,12 +11,13 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v0.1.0` — Architecture & EARS Specification Phase)
+## Status (`v0.1.0` — Wave 1 Foundation Certified)
 
-This repository is currently in the **QA-11X Enterprise Specification & Architecture** phase. Production code implementation begins once the v1.0.0 EARS feature specification is reviewed and promoted from `DRAFT` to `APPROVED`.
+Wave 1 (`SPEC-V010-FOUNDATION`: `REQ-001..005`, `REQ-008`, `REQ-010`) is implemented and certified under QA-11X Enterprise (`26/26` unit tests, `100%` line / `99.06%` branch coverage, `93.56%` Stryker MSI, `0` ESLint warnings, `0` Trivy HIGH/CRITICAL findings).
 
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
-- **EARS v1.0.0 Feature Specification (`DRAFT`):** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md)
+- **Active Approved Wave 1 Spec:** [docs/specs/features/v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`7/7` `PASS`)
+- **Master v1.0.0 Spec Index:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` by Wave specs `v010`/`v020`/`v030`)
 - **FINOS CALM Trust-Boundary Model:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **Architecture Decision Records:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)
 - **Living Roadmap:** [ROADMAP.md](ROADMAP.md) ([ES](ROADMAP.es.md))

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+name: QA-11X Enterprise PR Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qa-11x-enterprise:
+    name: Rule Zero Non-Root Docker QA Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies in ephemeral Docker
+        run: make qa-install
+
+      - name: Run QA-11X PR gate (lint, format, unit, pack)
+        run: make qa-all
+
+      - name: Dependency audit, secret scan & Trivy IaC/CVE audit
+        run: make qa-security

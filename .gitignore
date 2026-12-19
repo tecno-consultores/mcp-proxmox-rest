@@ -12,3 +12,14 @@ graphify-out/
 *.11x-backup
 *.11x-incoming
 .agents/**/*.bak
+
+# Node / TypeScript / QA build artifacts
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+*.tgz
+.env
+.env.local
+.env.deploy
