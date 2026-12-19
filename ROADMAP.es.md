@@ -9,13 +9,13 @@
 
 | Hito | Alcance | Prioridad | Estado | Progreso |
 | :--- | :--- | :--- | :--- | :--- |
-| **Milestone 2** | Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO | Alta | 🚧 En Progreso | `33%` |
+| **Milestone 2** | Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO | Alta | 🚧 En Progreso | `67%` |
 | **Milestone 3** | Mutaciones Safe Mode (`5`), Conector REST Semaphore y Exportación SARIF | Alta | ⏳ Planificado | `0%` |
 | **Milestone 4** | Ciclo de Vida CLI (`9` Subcomandos), Skill y Certificación QA-11X v1.0.0 | Alta | ⏳ Planificado | `0%` |
 
 ## 🚧 Milestone 2: Runtime Core, Capa de Seguridad, Clientes PVE/PBS y 21 Tools RO
 - [x] Oleada 1 (`v0.1.0`): base TypeScript ESM (`pnpm`), Docker QA Rule Zero, inventario `0600` con secretos por variable de entorno, guardia symlink/permisos, SSRF/CIDR + TLS TOFU pinning, redactor recursivo de `34` patrones, circuit breaker por destino, cliente HTTPS REST PVE/PBS y anti-bloqueo CLI TTY (`REQ-001..005`, `REQ-008`, `REQ-010`).
-- [ ] Oleada 2A: Streamable HTTP stateless + RBAC/JWT (`ES256`/`RS256`) + 5 perfiles + validador Zod (`REQ-006..007`, `REQ-009`).
+- [x] Oleada 2A: Streamable HTTP stateless + RBAC/JWT (`ES256`/`RS256`) + 5 perfiles + validador Zod (`REQ-006..007`, `REQ-009`).
 - [ ] Oleada 2B: Implementar las 21 tools RO/plan/export — diagnóstico 360 multi-clúster, Ceph/ZFS/SMART, PBS, benchmark CIS de 30 directivas, CVEs NVD/offline, drift Ed25519, blast-radius, auditoría VMware→PVE y exportador de bundles (`REQ-011..016`).
 
 ## ⏳ Milestone 3: Mutaciones Safe Mode (`5`), Conector REST Semaphore y Exportación SARIF

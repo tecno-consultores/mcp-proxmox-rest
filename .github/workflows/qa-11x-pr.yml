@@ -31,10 +31,10 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies in ephemeral Docker
-        run: make qa-install
+        run: ./scripts/qa.sh install
 
       - name: Run QA-11X PR gate (lint, format, unit, pack)
-        run: make qa-all
+        run: ./scripts/qa.sh all
 
       - name: Dependency audit, secret scan & Trivy IaC/CVE audit
-        run: make qa-security
+        run: ./scripts/qa.sh security
