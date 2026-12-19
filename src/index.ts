@@ -101,3 +101,70 @@ export {
   type ToolHandlerFn,
 } from './server.js';
 export { CLI_VERSION, formatHelpText, runCli, type CliRuntimeIo } from './cli.js';
+export {
+  MAX_PAGINATION_LIMIT,
+  assertReadonlyApiQuery,
+  normalizePagination,
+  paginateList,
+  type ReadonlyQueryPlan,
+} from './proxmox/readonlyGuard.js';
+export {
+  analyzeClusterHealth,
+  analyzeNetworkAndFirewall,
+  analyzePbsAndBackupCoverage,
+  analyzeSnapshots,
+  analyzeStorageAndCeph,
+  analyzeWorkloads,
+  isIacManagedTags,
+  run360Diagnostics,
+  type BackupRecord,
+  type DiskStatus,
+  type FirewallRuleSummary,
+  type FleetDiagnosticInput,
+  type NodeTelemetry,
+  type PbsDatastoreSummary,
+  type SnapshotRecord,
+  type StoragePoolStatus,
+  type WorkloadSummary,
+} from './services/diagnostics.js';
+export {
+  CIS_30_DIRECTIVES,
+  evaluateCisAudit,
+  type CisAuditReport,
+  type CisDirective,
+  type CisDirectiveResult,
+  type CisEvaluationInput,
+  type CisOutcome,
+  type CisSeverity,
+} from './services/cisAudit.js';
+export {
+  OFFLINE_CVE_CATALOG,
+  checkFleetCves,
+  isVersionLessThan,
+  type CveAdvisory,
+  type CveCheckOptions,
+  type CveCheckReport,
+  type DetectedComponent,
+  type FleetComponentName,
+} from './services/cveMatcher.js';
+export {
+  canonicalizeConfig,
+  computeSha256Hex,
+  diffConfigAgainstBaseline,
+  saveGoldenSnapshot0600,
+  type ConfigDiffOptions,
+  type ConfigDiffResult,
+  type ConfigDriftEntry,
+} from './services/configDiff.js';
+export {
+  evaluateChangeBlastRadius,
+  type BlastRadiusInput,
+  type BlastRadiusReport,
+  type BlastRiskLevel,
+} from './services/blastRadius.js';
+export {
+  auditVmwareMigration,
+  type VmwareMigrationInput,
+  type VmwareMigrationReport,
+} from './services/vmwareMigration.js';
+export { createWave2BRoHandlers, type RoHandlersDeps } from './mcp/roHandlers.js';

@@ -25,3 +25,10 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Catálogo canónico de `26` tools (`21` RO/plan/export + `5` mutaciones opt-in *fail-closed*), `5` perfiles (`PROXMOX_TOOLSET_PROFILE`) y validador Zod `outputSchema` con salidas duales `content` + `structuredContent`.
   - Verificador local de JWT PEM (`ES256`/`RS256`, skew `<= 30s`), tokens RBAC `0600` y bearer estático (`>= 32` caracteres).
   - Servidor Streamable HTTP stateless (`POST /mcp`, `/healthz`, RFC 9728 `/.well-known/oauth-protected-resource`, lista blanca Host/CIDR) verificado con pruebas reales de contrato SDK `InMemoryTransport` (`35/35` pruebas, `99.88%` líneas / `98.06%` ramas).
+- **Milestone 2 (Graduado — Oleada 2B Diagnóstico RO, CIS, CVEs, Drift, Blast Radius y Migración VMware, `REQ-011..REQ-016`):**
+  - Guardia API RO de 5 barreras y paginación acotada `<= 100` (`src/proxmox/readonlyGuard.ts`).
+  - Motor correlacionado 360 multi-clúster + PBS/snapshots/firewall/cargas (`src/services/diagnostics.ts`).
+  - Benchmark canónico de `30` directivas PVE + PBS con `FAIL_CLOSED` estricto ante HTTP `403` (`src/services/cisAudit.ts`).
+  - Matcher CVE offline + NIST NVD v2.0 opt-in bloqueado en `PROXMOX_OFFLINE=true` (`src/services/cveMatcher.ts`).
+  - Detector de *drift* con normalización sin contadores volátiles, captura `0600`, SHA-256 y firma Ed25519 (`src/services/configDiff.ts`).
+  - Clasificador de *blast-radius* N+1/quorum/Ceph (`LOW..DESTRUCTIVE`) y auditor de migración VMware → Proxmox (`src/services/blastRadius.ts`, `src/services/vmwareMigration.ts`, `src/mcp/roHandlers.ts`; `43/43` pruebas, `99.92%` líneas / `98.25%` ramas).

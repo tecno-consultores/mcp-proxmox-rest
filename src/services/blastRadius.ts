@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import { isIacManagedTags } from './diagnostics.js';
+
+export type BlastRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'DESTRUCTIVE';
+
+export interface BlastRadiusInput {
+  readonly action:
+    'evacuate_node' | 'upgrade_node' | 'live_migrate' | 'firewall_change' | 'storage_op';
+  readonly totalVotingNodes: number;
+  readonly onlineVotingNodes: number;
+  readonly nodesRemovedByAction: number;
+  readonly clusterRamTotalGb: number;
+  readonly clusterRamUsedGb: number;
+  readonly targetNodeRamTotalGb: number;
+  readonly cephDegraded?: boolean;
+  readonly workloadTags?: readonly string[];
+}
+
+export interface BlastRadiusReport {
+  readonly riskLevel: BlastRiskLevel;
+  readonly quorumSurvives: boolean;
+  readonly remainingRamRatio: number;
+  readonly nPlusOneSafe: boolean;
+  readonly iacDriftWarning: boolean;
+  readonly protectedTagHit: boolean;
+  readonly blockers: readonly string[];
+  readonly recommendations: readonly string[];
+}
+
+const PROTECTED_TAGS: ReadonlySet<string> = new Set(['prod', 'protected', 'quorum', 'pinned']);
+
+function evaluateQuorumSurvival(input: BlastRadiusInput): boolean {
+  if (input.totalVotingNodes <= 1) {
+    return input.nodesRemovedByAction === 0;
+  }
+  const requiredVotes = Math.floor(input.totalVotingNodes / 2) + 1;
+  return input.onlineVotingNodes - input.nodesRemovedByAction >= requiredVotes;
+}
+
+function computeRemainingRamRatio(input: BlastRadiusInput): number {
+  const remainingTotal = Math.max(0, input.clusterRamTotalGb - input.targetNodeRamTotalGb);
+  if (remainingTotal === 0) {
+    return 1;
+  }
+  return Number((input.clusterRamUsedGb / remainingTotal).toFixed(3));
+}
+
+function classifyRisk(
+  quorumSurvives: boolean,
+  nPlusOneSafe: boolean,
+  cephDegraded: boolean,
+  protectedHit: boolean
+): BlastRiskLevel {
+  if (!quorumSurvives || cephDegraded) {
+    return 'DESTRUCTIVE';
+  }
+  if (!nPlusOneSafe) {
+    return 'HIGH';
+  }
+  if (protectedHit) {
+    return 'MEDIUM';
+  }
+  return 'LOW';
+}
+
+function collectBlastBlockers(
+  quorumSurvives: boolean,
+  cephDegraded: boolean,
+  nPlusOneSafe: boolean
+): readonly string[] {
+  const blockers: string[] = [];
+  if (!quorumSurvives) {
+    blockers.push('QUORUM_LOSS_PROJECTED');
+  }
+  if (cephDegraded) {
+    blockers.push('CEPH_DEGRADED_PRE_CHANGE');
+  }
+  if (!nPlusOneSafe) {
+    blockers.push('N_PLUS_ONE_RAM_EXCEEDED');
+  }
+  return blockers;
+}
+
+function collectBlastRecommendations(
+  iacDriftWarning: boolean,
+  protectedTagHit: boolean
+): readonly string[] {
+  const recommendations: string[] = [];
+  if (iacDriftWarning) {
+    recommendations.push('Emit bpg/proxmox HCL snippet via OpenTofu to avoid IaC state drift.');
+  }
+  if (protectedTagHit) {
+    recommendations.push('Require explicit maintenance approval and pre-change snapshot.');
+  }
+  return recommendations;
+}
+
+export function evaluateChangeBlastRadius(input: BlastRadiusInput): BlastRadiusReport {
+  const tags = input.workloadTags ?? [];
+  const quorumSurvives = evaluateQuorumSurvival(input);
+  const remainingRamRatio = computeRemainingRamRatio(input);
+  const nPlusOneSafe = remainingRamRatio <= 0.85;
+  const cephDegraded = input.cephDegraded === true;
+  const iacDriftWarning = isIacManagedTags(tags);
+  const protectedTagHit = tags.some((t) => PROTECTED_TAGS.has(t.trim().toLowerCase()));
+
+  return {
+    riskLevel: classifyRisk(quorumSurvives, nPlusOneSafe, cephDegraded, protectedTagHit),
+    quorumSurvives,
+    remainingRamRatio,
+    nPlusOneSafe,
+    iacDriftWarning,
+    protectedTagHit,
+    blockers: collectBlastBlockers(quorumSurvives, cephDegraded, nPlusOneSafe),
+    recommendations: collectBlastRecommendations(iacDriftWarning, protectedTagHit),
+  };
+}
