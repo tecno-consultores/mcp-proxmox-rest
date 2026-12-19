@@ -1,0 +1,198 @@
+{
+  "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
+  "metadata": [
+    {
+      "qa-11x": {
+        "standard": "QA-11X v3.23",
+        "version": "0.1.0",
+        "project": "mcp-proxmox-rest",
+        "tier": "enterprise",
+        "owner": "Tecno Consultores"
+      }
+    }
+  ],
+  "unique-id": "mcp-proxmox-rest-architecture",
+  "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest (Zero-Trust standalone MCP server over native PVE/PBS HTTPS REST APIs with zero SSH, zero external databases, fail-closed Safe Mode, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "nodes": [
+    {
+      "unique-id": "mcp-ai-client",
+      "node-type": "actor",
+      "name": "AI Coding Agent / MCP Client",
+      "description": "MCP-compatible client (Claude Code, Antigravity, Cursor, Gemini CLI, Codex, Hermes) connecting via local stdio or authenticated Stateless Streamable HTTP."
+    },
+    {
+      "unique-id": "mcp-proxmox-rest-server",
+      "node-type": "service",
+      "name": "mcp-proxmox-rest Runtime (@sinfallas/mcp-proxmox-rest)",
+      "description": "Stateless TypeScript/Node >=20.19 MCP server and CLI lifecycle manager (26 tools: 21 RO/plan/export + 5 opt-in fail-closed mutations), zero external DB, zero SSH, strict Zod output validation, circuit breakers, SSRF guard, and recursive secret redaction."
+    },
+    {
+      "unique-id": "local-fleet-inventory",
+      "node-type": "system",
+      "name": "Local Fleet Inventory & Signed Baselines (0600)",
+      "description": "Operator-managed chmod 0600 YAML/JSON fleet inventory referencing credentials exclusively by env var names (token_secret_env), plus local 0600 Ed25519-signed golden config snapshots and SARIF 2.1.0 / federation exports."
+    },
+    {
+      "unique-id": "proxmox-ve-fleet",
+      "node-type": "service",
+      "name": "Proxmox VE Cluster Fleet (HTTPS :8006 /api2/json)",
+      "description": "Managed Proxmox VE 8.x/9.x clusters and nodes accessed strictly over HTTPS TLS 1.2+ with scoped PVEAPIToken credentials, optional SHA-256 TOFU pinning, and 5-barrier read-only enforcement."
+    },
+    {
+      "unique-id": "proxmox-backup-server",
+      "node-type": "service",
+      "name": "Proxmox Backup Server Fleet (HTTPS :8007 /api2/json)",
+      "description": "Managed Proxmox Backup Server 3.x/4.x instances audited for datastore health, verify/prune/GC schedules, RPO coverage, and backup immutability over native HTTPS REST API."
+    },
+    {
+      "unique-id": "semaphore-control-plane",
+      "node-type": "service",
+      "name": "Opt-In Semaphore REST Control Plane (ansible-semaphore-compose)",
+      "description": "Optional external Semaphore UI instance holding all SSH keys inside Semaphore Vault (OPS-ZERO-CLEARTEXT-SECRETS-01); invoked strictly over HTTPS REST API for allowlisted OS-level remediation templates (--check dry-run first)."
+    },
+    {
+      "unique-id": "nvd-cve-feed",
+      "node-type": "system",
+      "name": "Opt-In NIST NVD v2.0 CVE Feed (Air-Gap Bypassable)",
+      "description": "Optional external NVD v2.0 CPE feed merged with bundled offline PVE/PBS CVE advisories; completely disabled when PROXMOX_OFFLINE=true."
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "rel-client-to-mcp",
+      "description": "MCP JSON-RPC session over local stdio or Stateless Streamable HTTP protected by RBAC/scoped tokens/JWT (ES256/RS256) and Host allowlist.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-ai-client" },
+          "destination": { "node": "mcp-proxmox-rest-server" }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-mcp-to-local-files",
+      "description": "Symlink-guarded 0600 reads of fleet inventory/Ed25519 keys and 0600 writes of local SARIF 2.1.0 / golden snapshots / remediation bundles.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "local-fleet-inventory" }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-mcp-to-pve",
+      "description": "HTTPS-only PVEAPIToken REST calls guarded by SSRF/DNS CIDR allowlist, TOFU TLS pinning, per-cluster circuit breaker, and Safe Mode pre-mutation snapshot gate.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "proxmox-ve-fleet" }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-mcp-to-pbs",
+      "description": "HTTPS-only PBSAPIToken REST calls for datastore posture, verify/prune audit, and opt-in backup/verify triggers.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "proxmox-backup-server" }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-mcp-to-semaphore",
+      "description": "Opt-in HTTPS REST dispatch to allowlisted curated Semaphore templates (--check dry-run first) with zero SSH keys inside the MCP runtime.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "semaphore-control-plane" }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-mcp-to-nvd",
+      "description": "Opt-in HTTPS read-only CVE lookup disabled completely in air-gap mode (PROXMOX_OFFLINE=true).",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "nvd-cve-feed" }
+        }
+      }
+    }
+  ],
+  "controls": {
+    "rule-zero-and-secrets-guard": {
+      "enabled": true,
+      "description": "Enforce Rule Zero non-root ephemeral Docker QA, split-credential env-only isolation, zero SSH keys in MCP, and recursive output redaction (SEC-10 / SEC-06).",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "QA-11X-SEC-10",
+            "name": "Zero Cleartext Secrets and Split-Credential Isolation",
+            "description": "Inventory stores only env variable names (token_secret_env); SSH keys remain exclusively in Semaphore Vault; 28+ redaction rules scrub tokens, tickets, PEMs, and cookies."
+          }
+        }
+      ],
+      "nodes": [
+        "mcp-proxmox-rest-server",
+        "local-fleet-inventory",
+        "semaphore-control-plane"
+      ],
+      "relationships": [
+        "rel-mcp-to-local-files",
+        "rel-mcp-to-semaphore"
+      ]
+    },
+    "fail-closed-readonly-and-safe-mode": {
+      "enabled": true,
+      "description": "Enforce read-only default (21/26 tools) and fail-closed triple-lock Safe Mode mutations with pre-change snapshot/backup, protected-tag lock, IaC drift guard, and rollback.",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "PVE-SAFEMODE-01",
+            "name": "Fail-Closed Triple-Lock Mutation & Safe Mode",
+            "description": "Mutations require PROXMOX_ALLOW_WRITES=true, target allow_writes=true, proxmox:mutate scope, signed plan_id, protected-tag clearance, pre-mutation snapshot/backup, and post-fix verification."
+          }
+        }
+      ],
+      "nodes": [
+        "mcp-proxmox-rest-server",
+        "proxmox-ve-fleet",
+        "proxmox-backup-server"
+      ],
+      "relationships": [
+        "rel-mcp-to-pve",
+        "rel-mcp-to-pbs"
+      ]
+    },
+    "transport-rbac-and-ssrf-boundary": {
+      "enabled": true,
+      "description": "Enforce TLS 1.2+ with optional SHA-256 TOFU pinning, DNS/CIDR SSRF guard, air-gap offline mode, and ES256/RS256 JWT + scoped RBAC on Streamable HTTP.",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "QA-11X-SEC-09",
+            "name": "SSRF Allowlist, TLS Pinning and HTTP RBAC/JWT",
+            "description": "Reject unapproved destinations, non-HTTPS URLs, untrusted proxy headers, and unauthenticated Streamable HTTP requests."
+          }
+        }
+      ],
+      "nodes": [
+        "mcp-ai-client",
+        "mcp-proxmox-rest-server",
+        "proxmox-ve-fleet",
+        "proxmox-backup-server",
+        "nvd-cve-feed"
+      ],
+      "relationships": [
+        "rel-client-to-mcp",
+        "rel-mcp-to-pve",
+        "rel-mcp-to-pbs",
+        "rel-mcp-to-nvd"
+      ]
+    }
+  }
+}

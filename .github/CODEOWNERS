@@ -1,0 +1,4 @@
+# Default code owners for mcp-proxmox-rest
+* @tecno-consultores
+/.agents/ @tecno-consultores
+/.github/ @tecno-consultores
