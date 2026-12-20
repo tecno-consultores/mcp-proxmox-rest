@@ -959,7 +959,7 @@ targets:
     ).rejects.toThrow(/was not found in inventory/i);
   });
 
-  it('REQ-032: verifies 1.1.0 version parity across package.json, server.json, CALM, release.yml & executable scripts', () => {
+  it('REQ-032: verifies 1.1.0 version parity across package.json, server.json, CALM, local Docker publisher & executable scripts', () => {
     const root = process.cwd();
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
       version: string;
@@ -973,7 +973,7 @@ targets:
     const calm = JSON.parse(
       fs.readFileSync(path.join(root, 'architecture/mcp-proxmox-rest.calm.json'), 'utf8')
     ) as { metadata: Array<{ 'qa-11x': { version: string } }> };
-    const releaseYml = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+    const publisherSh = fs.readFileSync(path.join(root, 'scripts/publicar-mcp.sh'), 'utf8');
 
     expect(PACKAGE_VERSION).toBe('1.1.0');
     expect(pkg.version).toBe('1.1.0');
@@ -982,8 +982,10 @@ targets:
     expect(srv.packages[0]?.registryType).toBe('npm');
     expect(srv.packages[0]?.version).toBe('1.1.0');
     expect(calm.metadata[0]?.['qa-11x'].version).toBe('1.1.0');
-    expect(releaseYml).toContain('mcp-publisher');
-    expect(releaseYml).toContain('pnpm publish --provenance');
+    expect(fs.existsSync(path.join(root, '.github/workflows/release.yml'))).toBe(false);
+    expect(fs.existsSync(path.join(root, '.gitlab-ci.yml'))).toBe(false);
+    expect(publisherSh).toContain('mcp-publisher');
+    expect(publisherSh).toContain('pnpm publish --access public');
 
     for (const script of [
       'scripts/qa.sh',

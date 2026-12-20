@@ -687,7 +687,7 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
     }
   });
 
-  it('REQ-025: verifies hardened non-root docker-compose.yml, .env.example & release.yml', () => {
+  it('REQ-025: verifies hardened non-root docker-compose.yml, .env.example & 100% local Docker publish (zero CI deploy)', () => {
     const root = process.cwd();
     const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
     expect(compose).toMatch(/user:\s*['"]10001:10001['"]/);
@@ -700,10 +700,10 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
     expect(envExample).toContain('PROXMOX_ALLOW_WRITES=false');
     expect(envExample).toContain('PROXMOX_HTTP_TOKEN=REPLACE_WITH');
 
-    const releaseWf = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
-    expect(releaseWf).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');
-    expect(releaseWf).toContain('ghcr.io/');
-    expect(releaseWf).toContain('--provenance');
-    expect(releaseWf).not.toMatch(/^\s*if:.*secrets\./m);
+    expect(fs.existsSync(path.join(root, '.github/workflows/release.yml'))).toBe(false);
+    expect(fs.existsSync(path.join(root, '.gitlab-ci.yml'))).toBe(false);
+    const publisher = fs.readFileSync(path.join(root, 'scripts/publicar-mcp.sh'), 'utf8');
+    expect(publisher).toContain('pnpm publish --access public');
+    expect(publisher).toContain('mcp-publisher');
   });
 });

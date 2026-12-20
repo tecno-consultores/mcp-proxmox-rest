@@ -21,6 +21,13 @@ MCP_PUBLISHER_SHA256_ARM64="5a967e51a24389b496f65e02fc9ce6bb187763c1de59e37a8f30
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
+if [[ -f "${REPO_ROOT}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${REPO_ROOT}/.env"
+  set +a
+fi
+
 DRY_RUN=false
 PUBLISH_REGISTRY=false
 REGISTRY_ONLY=false
@@ -75,7 +82,7 @@ publish_npm() {
     return 0
   fi
   if [[ -z "${NPM_TOKEN:-}" ]]; then
-    echo "ERROR: NPM_TOKEN is required for local npm publish (or push tag v*.*.* for GitHub Actions OIDC)." >&2
+    echo "ERROR: NPM_TOKEN is required in .env (0600) or environment for 100% local Docker npm publish." >&2
     exit 4
   fi
   docker run --rm --restart=no \
