@@ -9,6 +9,17 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
+### Added
+- **Default Live Safe Mode Callbacks (`REQ-027`):** Added `src/proxmox/liveSafeMode.ts` and `ProxmoxRestClient.putJson`, wired by default in `src/runtime/bootstrap.ts` via `safeModeCallbacksFactory` so `proxmox_apply_planned_change` executes live pre-mutation VM/LXC snapshots (or config backups), `POST`/`PUT` mutations with UPID polling, `GET` post-fix verification, and automatic snapshot/config rollback while blocking denylisted endpoints and read-only `pdm` targets fail-closed.
+- **Full 30-Directive Live CIS Audit & Deep PVE/PBS Telemetry (`REQ-028`):** Added `src/proxmox/liveCisCollector.ts` evaluating all `30` canonical PVE + PBS CIS directives live (with HTTP `403` mapped to exact `FAIL_CLOSED` directive keys), deepened `src/proxmox/liveCollector.ts` to gather physical disks/SMART, Ceph health, VM/LXC snapshots, PBS backup snapshots, automatic cross-target PVE↔PBS inventory correlation, and multi-component CVE versions (`pve-manager`, `qemu`, `ceph`) from `/nodes/{node}/apt/versions`.
+- **Multi-Tenant OIDC JWKS Remote Discovery (`REQ-029`):** Added `src/security/oidcJwks.ts`, `verifyJwtWithKey` / `extractJwtHeaderKid` in `src/security/jwtVerifier.ts`, and `authenticateHttpRequestAsync` in `src/security/rbac.ts` + `src/mcp/httpTransport.ts` supporting remote `ES256`/`RS256` JWK verification by `kid` with bounded cache TTL (`<= 3600s`), SSRF/HTTPS enforcement, strict `PROXMOX_OFFLINE=true` fail-closed blocking, and RFC 9728 `authorization_servers` advertisement.
+- **Read-Only Proxmox Datacenter Manager (PDM) & Curated Semaphore Playbooks (`REQ-030`):** Added `kind: 'pdm'` support in `src/config/inventory.ts` (default port `8443`, strictly read-only fail-closed on `allow_writes: true`), `PDMAPIToken` auth scheme in `src/proxmox/restClient.ts`, RO PDM remote discovery in `src/proxmox/liveCollector.ts`, and 4 domain-mapped curated Semaphore playbooks (`CURATED_SEMAPHORE_PLAYBOOKS`) in `src/services/remediationExport.ts`.
+- **Production CLI Upgrades (`REQ-031`):** Upgraded `doctor` (validates `0600` inventory, missing secret env vars, and `--live` HTTPS target probes), `export-compliance` (live inventory CIS audit with `--offline-baseline` fallback), `install-skill` (copies full bundled `assets/SKILL.md`), and `completion` (executable `bash`, `zsh`, and `fish` scripts).
+- **Official MCP Registry, OIDC Publish Pipeline & Parity Fixtures (`REQ-032`):** Added `server.json` (`io.github.tecno-consultores/mcp-proxmox-rest` `v1.1.0`), Rule-Zero Docker publisher `scripts/publicar-mcp.sh`, upgraded `.github/workflows/release.yml` (manifest version parity gate, npmjs OIDC Trusted Publishing + `NPM_TOKEN` fallback, and Official MCP Registry `mcp-publisher v1.8.16` SHA-256 verified), sanitized PVE 8.3 / PBS 3.2 parity fixtures (`tests/fixtures/proxmoxFleetFixtures.ts`), and restored `+x` (`100755`) permissions across all `scripts/*.sh`.
+- **QA-11X Enterprise Certification (`v1.1.0`):** `32/32` EARS requirements `PASS`, `63/63` tests across `17` suites (`99.93%` lines / `97.94%`+ branches / `99.77%` functions), **`80.63%` Stryker MSI** across `37` mutated files, `0` ESLint warnings (`CC <= 5`), `0` Trivy HIGH/CRITICAL findings, and CALM `v1.1.0` verified.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added

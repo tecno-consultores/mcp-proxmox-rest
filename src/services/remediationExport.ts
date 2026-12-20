@@ -3,10 +3,104 @@
 
 import type { FleetTarget } from '../config/inventory.js';
 
+export interface CuratedSemaphorePlaybook {
+  readonly id: string;
+  readonly domain: 'PVE-SEC' | 'PVE-HA' | 'PVE-STOR' | 'PBS-BAK';
+  readonly title: string;
+  readonly playbookFile: string;
+  readonly checkModeSupported: boolean;
+  readonly yaml: string;
+}
+
 export interface RemediationBundle {
   readonly ansibleInventoryYaml: string;
   readonly ansiblePlaybookYaml: string;
   readonly opentofuHcl: string;
+  readonly curatedPlaybooks: readonly CuratedSemaphorePlaybook[];
+}
+
+export const CURATED_SEMAPHORE_PLAYBOOKS: readonly CuratedSemaphorePlaybook[] = Object.freeze([
+  {
+    id: 'pve-sec-hardening',
+    domain: 'PVE-SEC',
+    title: 'Proxmox VE API/SSH Firewall, Chrony & Security Patch Hardening',
+    playbookFile: 'playbooks/pve-sec-hardening.yml',
+    checkModeSupported: true,
+    yaml: [
+      '---',
+      '- name: PVE Security & Firewall Baseline (PVE-SEC)',
+      '  hosts: proxmox_fleet',
+      '  become: true',
+      '  tasks:',
+      '    - name: Ensure chrony time sync is active',
+      '      ansible.builtin.service: { name: chrony, state: started, enabled: true }',
+      '    - name: Apply unattended security upgrades (APT)',
+      '      ansible.builtin.apt: { upgrade: safe, update_cache: true }',
+    ].join('\n'),
+  },
+  {
+    id: 'pve-ha-corosync',
+    domain: 'PVE-HA',
+    title: 'Proxmox HA Corosync Ring & Watchdog Health Verification',
+    playbookFile: 'playbooks/pve-ha-corosync.yml',
+    checkModeSupported: true,
+    yaml: [
+      '---',
+      '- name: PVE HA Quorum & Corosync Verification (PVE-HA)',
+      '  hosts: proxmox_fleet',
+      '  become: true',
+      '  tasks:',
+      '    - name: Verify corosync service active',
+      '      ansible.builtin.service: { name: corosync, state: started, enabled: true }',
+      '    - name: Verify pve-ha-lrm active',
+      '      ansible.builtin.service: { name: pve-ha-lrm, state: started, enabled: true }',
+    ].join('\n'),
+  },
+  {
+    id: 'pve-stor-smart-zfs',
+    domain: 'PVE-STOR',
+    title: 'Proxmox Storage ZFS Scrub & SMART Daemon Enforcement',
+    playbookFile: 'playbooks/pve-stor-smart-zfs.yml',
+    checkModeSupported: true,
+    yaml: [
+      '---',
+      '- name: PVE Storage & SMART Monitoring (PVE-STOR)',
+      '  hosts: proxmox_fleet',
+      '  become: true',
+      '  tasks:',
+      '    - name: Ensure smartmontools daemon is enabled',
+      '      ansible.builtin.service: { name: smartd, state: started, enabled: true }',
+    ].join('\n'),
+  },
+  {
+    id: 'pbs-bak-verify-prune',
+    domain: 'PBS-BAK',
+    title: 'Proxmox Backup Server Verify, Prune & GC Schedule Check',
+    playbookFile: 'playbooks/pbs-bak-verify-prune.yml',
+    checkModeSupported: true,
+    yaml: [
+      '---',
+      '- name: PBS Verify & Prune Maintenance (PBS-BAK)',
+      '  hosts: proxmox_fleet',
+      '  become: true',
+      '  tasks:',
+      '    - name: Ensure proxmox-backup-proxy service is active',
+      '      ansible.builtin.service: { name: proxmox-backup-proxy, state: started, enabled: true }',
+    ].join('\n'),
+  },
+]);
+
+export function selectCuratedPlaybooks(
+  findingIds: readonly string[]
+): readonly CuratedSemaphorePlaybook[] {
+  if (findingIds.length === 0) {
+    return CURATED_SEMAPHORE_PLAYBOOKS;
+  }
+  const normalized = findingIds.map((id) => id.toUpperCase());
+  const matched = CURATED_SEMAPHORE_PLAYBOOKS.filter((pb) =>
+    normalized.some((fid) => fid.startsWith(pb.domain))
+  );
+  return matched.length > 0 ? matched : CURATED_SEMAPHORE_PLAYBOOKS;
 }
 
 export function generateRemediationBundle(
@@ -55,5 +149,6 @@ export function generateRemediationBundle(
     '}',
   ].join('\n');
 
-  return { ansibleInventoryYaml, ansiblePlaybookYaml, opentofuHcl };
+  const curatedPlaybooks = selectCuratedPlaybooks(findingIds);
+  return { ansibleInventoryYaml, ansiblePlaybookYaml, opentofuHcl, curatedPlaybooks };
 }

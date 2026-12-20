@@ -11,19 +11,20 @@ Gemelo arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/te
 
 ---
 
-## Estado (`v1.0.0` GA — Certificado QA-11X Enterprise)
+## Estado (`v1.1.0` GA — Certificado QA-11X Enterprise)
 
-Los `26` requisitos EARS (`REQ-001..REQ-026`) y las **`26/26` tools MCP en vivo** están implementados, conectados a los colectores HTTPS REST PVE/PBS y al arranque real `serve --stdio`/`serve --http`, y certificados bajo QA-11X Enterprise (`54/54` pruebas en `15` suites, `99.95%` cobertura de líneas / `98.42%` ramas / `100%` funciones, `81.26%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `7/6/3` verificado).
+Los `32` requisitos EARS (`REQ-001..REQ-032`) y las **`26/26` tools MCP en vivo** están implementados, conectados a los colectores HTTPS REST PVE/PBS/PDM, callbacks Safe Mode en vivo por defecto, autenticación HTTP OIDC JWKS multi-tenant, subcomandos CLI de producción y manifiesto `server.json` del Official MCP Registry, certificados bajo QA-11X Enterprise (`63/63` pruebas en `17` suites, `99.93%` cobertura de líneas / `97.94%`+ ramas / `99.77%` funciones, `80.63%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `7/6/3` verificado).
 
 - **Documentación Técnica en Vivo (`docs-11x`):** [docs-11x.tecnoconsultores.net/es/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/) ([EN](https://docs-11x.tecnoconsultores.net/proxmox-mcp/))
 - **Blueprint Arquitectónico:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
-- **Specs Aprobadas (`26/26` `PASS`):**
+- **Specs Aprobadas (`32/32` `PASS`):**
   - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
-  - [v020-mcp-surface-rbac-and-http.spec.md](docs/specs/features/v020-mcp-surface-rbac-and-http.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
-  - [v025-diagnostics-audit-drift-and-migration.spec.md](docs/specs/features/v025-diagnostics-audit-drift-and-migration.spec.md) (`REQ-011..REQ-016`)
+  - [v020-mcp-transport-rbac-and-profiles.spec.md](docs/specs/features/v020-mcp-transport-rbac-and-profiles.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
+  - [v025-ro-diagnostics-cis-cve-drift-migration.spec.md](docs/specs/features/v025-ro-diagnostics-cis-cve-drift-migration.spec.md) (`REQ-011..REQ-016`)
   - [v030-safemode-semaphore-sarif-and-cli.spec.md](docs/specs/features/v030-safemode-semaphore-sarif-and-cli.spec.md) (`REQ-017..REQ-020`)
   - [v101-live-runtime-collector-and-release.spec.md](docs/specs/features/v101-live-runtime-collector-and-release.spec.md) (`REQ-021..REQ-026`)
-- **Despliegue Producción:** [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Workflow de Release](.github/workflows/release.yml)
+  - [v110-live-runtime-cli-oidc-pdm-and-registry.spec.md](docs/specs/features/v110-live-runtime-cli-oidc-pdm-and-registry.spec.md) (`REQ-027..REQ-032`)
+- **Despliegue Producción y MCP Registry:** [server.json](server.json) · [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Workflow de Release](.github/workflows/release.yml) · [Publicador Docker](scripts/publicar-mcp.sh)
 - **Índice Maestro v1.0.0:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` por oleadas `v010`/`v020`/`v025`/`v030`)
 - **Modelo FINOS CALM:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **ADRs:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)
@@ -34,7 +35,7 @@ Los `26` requisitos EARS (`REQ-001..REQ-026`) y las **`26/26` tools MCP en vivo*
 
 ---
 
-## Capacidades `v1.0.0`
+## Capacidades `v1.1.0`
 
 - **26 Tools SRE orientadas a intención (`21` RO/plan/export + `5` mutaciones *opt-in fail-closed*)** organizadas en **5 perfiles** (`full`, `sre-ro`, `secops-audit`, `pbs-backup`, `vmware-migration`).
 - **Diagnóstico de Flota Multi-Clúster:** quorum Corosync, salud Ceph/ZFS/SMART, discos huérfanos, snapshots vencidos, margen HA N+1 y cobertura real RPO/verify en PBS.

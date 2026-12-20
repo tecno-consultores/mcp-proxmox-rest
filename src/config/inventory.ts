@@ -7,7 +7,7 @@ import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/e
 import { readSecureFileUtf8Sync, type SecureFileReadOptions } from '../security/fileGuard.js';
 import { normalizeTlsFingerprint, validateTargetUrl } from '../security/ssrfGuard.js';
 
-export type ProxmoxTargetKind = 'pve' | 'pbs';
+export type ProxmoxTargetKind = 'pve' | 'pbs' | 'pdm';
 
 export interface FleetTarget {
   readonly id: string;
@@ -43,7 +43,7 @@ const RawTargetSchema = z
   .object({
     id: z.string().min(1).max(64),
     name: z.string().min(1).max(128).optional(),
-    kind: z.enum(['pve', 'pbs']),
+    kind: z.enum(['pve', 'pbs', 'pdm']),
     host: z.string().min(1),
     port: z.number().int().min(1).max(65535).optional(),
     token_id: z.string().min(3).max(128),
@@ -83,6 +83,12 @@ function assertNoCleartextKeys(node: unknown, pointer = 'root'): void {
   }
 }
 
+const DEFAULT_PORTS: Readonly<Record<ProxmoxTargetKind, number>> = Object.freeze({
+  pve: 8006,
+  pbs: 8007,
+  pdm: 8443,
+});
+
 function resolveTargetPort(
   kind: ProxmoxTargetKind,
   explicitPort: number | undefined,
@@ -91,13 +97,22 @@ function resolveTargetPort(
   if (explicitPort !== undefined) {
     return explicitPort;
   }
-  if (urlPort !== '') {
-    return Number(urlPort);
+  return urlPort !== '' ? Number(urlPort) : DEFAULT_PORTS[kind];
+}
+
+function assertPdmReadOnly(kind: ProxmoxTargetKind, allowWrites: boolean): void {
+  if (kind === 'pdm' && allowWrites) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      "Proxmox Datacenter Manager (kind: 'pdm') targets are strictly read-only; allow_writes must be false.",
+      EXIT_GUARDRAIL
+    );
   }
-  return kind === 'pve' ? 8006 : 8007;
 }
 
 function buildFleetTarget(raw: z.infer<typeof RawTargetSchema>): FleetTarget {
+  const allowWrites = raw.allow_writes ?? false;
+  assertPdmReadOnly(raw.kind, allowWrites);
   const parsedUrl = validateTargetUrl(raw.host);
   const base: FleetTarget = {
     id: raw.id,
@@ -107,7 +122,7 @@ function buildFleetTarget(raw: z.infer<typeof RawTargetSchema>): FleetTarget {
     port: resolveTargetPort(raw.kind, raw.port, parsedUrl.port),
     tokenId: raw.token_id,
     tokenSecretEnv: raw.token_secret_env,
-    allowWrites: raw.allow_writes ?? false,
+    allowWrites,
     tags: Object.freeze([...(raw.tags ?? [])]),
   };
   if (raw.tls_fingerprint_sha256 === undefined) {

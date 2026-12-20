@@ -13,7 +13,7 @@ import {
 } from '../security/ssrfGuard.js';
 import { TargetCircuitBreaker, type CircuitSnapshot } from './circuitBreaker.js';
 
-export type RestAuthScheme = 'pve' | 'pbs' | 'semaphore';
+export type RestAuthScheme = 'pve' | 'pbs' | 'pdm' | 'semaphore';
 export type RestHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 export interface RestFetchResponse {
@@ -48,6 +48,9 @@ export function buildAuthHeader(scheme: RestAuthScheme, tokenId: string, secret:
   }
   if (scheme === 'pbs') {
     return `PBSAPIToken=${tokenId}:${secret}`;
+  }
+  if (scheme === 'pdm') {
+    return `PDMAPIToken=${tokenId}:${secret}`;
   }
   return `Bearer ${secret}`;
 }
@@ -174,6 +177,13 @@ export class ProxmoxRestClient {
     body?: Readonly<Record<string, unknown>>
   ): Promise<unknown> {
     return this.requestJson('POST', apiPath, body);
+  }
+
+  public async putJson(
+    apiPath: string,
+    body?: Readonly<Record<string, unknown>>
+  ): Promise<unknown> {
+    return this.requestJson('PUT', apiPath, body);
   }
 
   public async deleteJson(apiPath: string): Promise<unknown> {

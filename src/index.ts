@@ -28,17 +28,27 @@ export {
 } from './security/ssrfGuard.js';
 export {
   createPublicKeyObject,
+  extractJwtHeaderKid,
+  verifyJwtWithKey,
   verifyPemJwt,
+  type JwtClaimValidationConfig,
   type JwtSupportedAlg,
   type JwtVerifierConfig,
   type VerifiedJwtClaims,
 } from './security/jwtVerifier.js';
+export {
+  OidcJwksVerifier,
+  type JwksFetchFn,
+  type JwksFetchResponse,
+  type OidcJwksConfig,
+} from './security/oidcJwks.js';
 export {
   MCP_SCOPES,
   OPERATOR_ROLES,
   ROLE_DEFAULT_SCOPES,
   TOOLSET_PROFILE_NAMES,
   authenticateHttpRequest,
+  authenticateHttpRequestAsync,
   parseToolsetProfile,
   principalHasScope,
   type AuthMethod,
@@ -180,7 +190,13 @@ export {
   type SignedRemediationPlan,
   type TripleLockGateInput,
 } from './proxmox/safeMode.js';
-export { generateRemediationBundle, type RemediationBundle } from './services/remediationExport.js';
+export {
+  CURATED_SEMAPHORE_PLAYBOOKS,
+  generateRemediationBundle,
+  selectCuratedPlaybooks,
+  type CuratedSemaphorePlaybook,
+  type RemediationBundle,
+} from './services/remediationExport.js';
 export {
   SemaphoreRestClient,
   type SemaphoreClientConfig,
@@ -197,8 +213,10 @@ export {
   type ComplianceExportResult,
 } from './services/complianceExport.js';
 export { createWave3Handlers, type Wave3HandlersDeps } from './mcp/wave3Handlers.js';
-export { CLI_SUBCOMMANDS } from './cli/commands.js';
+export { CLI_SUBCOMMANDS, runDoctorAsync, runExportComplianceAsync } from './cli/commands.js';
 export { PACKAGE_VERSION } from './version.js';
+export { createLiveSafeModeCallbacks, type LiveSafeModeContext } from './proxmox/liveSafeMode.js';
+export { collectPbsCisFull, collectPveCisFull } from './proxmox/liveCisCollector.js';
 export {
   MAX_UPID_POLLS,
   pollUpidTask,
@@ -211,6 +229,7 @@ export {
   collectLiveComponents,
   collectLiveFleetSnapshot,
   collectLiveTaskLogs,
+  correlateInventoryPbsSnapshots,
   type TargetClientPoolOptions,
   type TaskLogsCollection,
   type TaskLogsQueryOptions,

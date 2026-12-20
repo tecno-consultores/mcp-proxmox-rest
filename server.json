@@ -1,0 +1,112 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tecno-consultores/mcp-proxmox-rest",
+  "title": "Proxmox VE & PBS REST MCP",
+  "description": "Zero-trust Proxmox VE/PBS/PDM HTTPS REST MCP: 26 tools, 30 CIS, Safe Mode, OIDC JWKS & SARIF.",
+  "version": "1.1.0",
+  "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
+  "repository": {
+    "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@sinfallas/mcp-proxmox-rest",
+      "version": "1.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PROXMOX_INVENTORY_FILE",
+          "description": "Path to chmod 0600 YAML/JSON fleet inventory referencing secrets by token_secret_env.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "~/.config/mcp-proxmox-rest/proxmox.yaml"
+        },
+        {
+          "name": "PROXMOX_TOOLSET_PROFILE",
+          "description": "Scoped MCP toolset profile (full, sre-ro, secops-audit, pbs-backup, vmware-migration).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "sre-ro",
+          "choices": ["full", "sre-ro", "secops-audit", "pbs-backup", "vmware-migration"]
+        },
+        {
+          "name": "PROXMOX_ALLOW_WRITES",
+          "description": "Fail-closed global mutation lock (default false; per-target allow_writes and RBAC scope also required).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false",
+          "choices": ["false", "true"]
+        },
+        {
+          "name": "PROXMOX_APPROVAL_MODE",
+          "description": "Safe Mode approval gate (code-only, elicitation-required, auto).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "code-only",
+          "choices": ["code-only", "elicitation-required", "auto"]
+        },
+        {
+          "name": "PROXMOX_OFFLINE",
+          "description": "Disable external HTTPS calls (NVD CVE feed, remote OIDC JWKS) for air-gapped environments.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false",
+          "choices": ["false", "true"]
+        },
+        {
+          "name": "PROXMOX_ALLOWED_CIDRS",
+          "description": "Optional comma-separated IPv4 CIDR/host allowlist enforced by the SSRF guard.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "10.10.0.0/24,192.168.10.0/24"
+        },
+        {
+          "name": "PROXMOX_HTTP_TOKEN",
+          "description": "Optional >=32-char static bearer token for Stateless Streamable HTTP transport.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "PROXMOX_OIDC_JWKS_URL",
+          "description": "Optional HTTPS OIDC JWKS endpoint for multi-tenant ES256/RS256 JWT verification.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://idp.example.com/.well-known/jwks.json"
+        },
+        {
+          "name": "PROXMOX_JWT_ISSUER",
+          "description": "Expected JWT issuer (iss) when PEM or OIDC JWKS authentication is enabled.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://idp.example.com"
+        },
+        {
+          "name": "PROXMOX_JWT_AUDIENCE",
+          "description": "Expected JWT audience (aud) when PEM or OIDC JWKS authentication is enabled.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "mcp-proxmox-rest"
+        },
+        {
+          "name": "SEMAPHORE_URL",
+          "description": "Optional HTTPS base URL of ansible-semaphore-compose REST API.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://semaphore.internal:3000"
+        },
+        {
+          "name": "SEMAPHORE_API_TOKEN",
+          "description": "Optional Semaphore REST API token (kept strictly in process memory).",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

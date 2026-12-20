@@ -3,7 +3,21 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { EXIT_CONFIG, EXIT_SUCCESS } from '../security/errors.js';
+import { fileURLToPath } from 'node:url';
+import {
+  loadFleetInventoryFile,
+  type FleetInventory,
+  type FleetTarget,
+} from '../config/inventory.js';
+import { collectLiveCisInput, TargetClientPool } from '../proxmox/liveCollector.js';
+import type { ProxmoxRestClientOptions } from '../proxmox/restClient.js';
+import {
+  EXIT_CONFIG,
+  EXIT_GUARDRAIL,
+  EXIT_SUCCESS,
+  EXIT_TRANSPORT,
+  ProxmoxSecurityError,
+} from '../security/errors.js';
 import { evaluateCisAudit } from '../services/cisAudit.js';
 import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
 
@@ -23,6 +37,8 @@ export interface SubcommandIo {
   readonly stdout: (chunk: string) => void;
   readonly stderr: (chunk: string) => void;
 }
+
+export type CliEnvMap = Readonly<Record<string, string | undefined>>;
 
 const INVENTORY_TEMPLATE = `# SPDX-License-Identifier: MIT
 # chmod 0600 required — NEVER store cleartext secrets here; reference env vars only.
@@ -48,6 +64,11 @@ targets:
 function getFlagValue(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
   return idx >= 0 ? args[idx + 1] : undefined;
+}
+
+function getEnvTrimmed(env: CliEnvMap, key: string): string | undefined {
+  const raw = new Map(Object.entries(env)).get(key)?.trim();
+  return raw !== undefined && raw !== '' ? raw : undefined;
 }
 
 export function runInitInventory(args: readonly string[], io: SubcommandIo): number {
@@ -81,28 +102,146 @@ export function runMcpConfig(io: SubcommandIo): number {
   return EXIT_SUCCESS;
 }
 
+function renderCompletionScript(shell: 'bash' | 'zsh' | 'fish'): string {
+  const words = CLI_SUBCOMMANDS.join(' ');
+  if (shell === 'bash') {
+    return [
+      '# bash completion for mcp-proxmox-rest',
+      '_mcp_proxmox_rest_completions() {',
+      `  COMPREPLY=( $(compgen -W "${words}" -- "\${COMP_WORDS[COMP_CWORD]}") )`,
+      '}',
+      'complete -F _mcp_proxmox_rest_completions mcp-proxmox-rest',
+    ].join('\n');
+  }
+  if (shell === 'zsh') {
+    return [
+      '#compdef mcp-proxmox-rest',
+      '_mcp_proxmox_rest() {',
+      `  local -a commands; commands=(${words})`,
+      '  _describe "command" commands',
+      '}',
+      'compdef _mcp_proxmox_rest mcp-proxmox-rest',
+    ].join('\n');
+  }
+  return CLI_SUBCOMMANDS.map(
+    (cmd) => `complete -c mcp-proxmox-rest -f -n "__fish_use_subcommand" -a "${cmd}"`
+  ).join('\n');
+}
+
 export function runCompletion(args: readonly string[], io: SubcommandIo): number {
   const shell = args[0] ?? 'bash';
-  const supported = new Set(['bash', 'zsh', 'fish']);
-  if (!supported.has(shell)) {
+  if (shell !== 'bash' && shell !== 'zsh' && shell !== 'fish') {
     io.stderr(`Unsupported shell '${shell}'; expected bash, zsh, or fish.\n`);
     return EXIT_CONFIG;
   }
-  const list = CLI_SUBCOMMANDS.join(' ');
-  io.stdout(`# ${shell} completion for mcp-proxmox-rest\n# commands: ${list}\n`);
+  io.stdout(`${renderCompletionScript(shell)}\n`);
   return EXIT_SUCCESS;
 }
 
-export function runDoctor(io: SubcommandIo): number {
+interface InventoryAuditResult {
+  readonly status: 'OK' | 'NOT_CONFIGURED' | 'ERROR';
+  readonly inventory?: FleetInventory;
+  readonly targets: number;
+  readonly missingSecretEnvs: readonly string[];
+  readonly error?: string;
+}
+
+function inspectInventoryForDoctor(env: CliEnvMap): InventoryAuditResult {
+  const invPath = getEnvTrimmed(env, 'PROXMOX_INVENTORY_FILE');
+  if (invPath === undefined) {
+    return { status: 'NOT_CONFIGURED', targets: 0, missingSecretEnvs: [] };
+  }
+  try {
+    const inventory = loadFleetInventoryFile(invPath);
+    const missing = inventory.targets
+      .map((t) => t.tokenSecretEnv)
+      .filter((k) => getEnvTrimmed(env, k) === undefined);
+    return {
+      status: missing.length === 0 ? 'OK' : 'ERROR',
+      inventory,
+      targets: inventory.targets.length,
+      missingSecretEnvs: missing,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { status: 'ERROR', targets: 0, missingSecretEnvs: [], error: msg };
+  }
+}
+
+export function runDoctor(io: SubcommandIo, env: CliEnvMap = process.env): number {
+  const inv = inspectInventoryForDoctor(env);
   const report = {
-    status: 'OK',
+    status: inv.status === 'ERROR' ? 'DEGRADED' : 'OK',
     node: process.version,
     zero_ssh: true,
     zero_external_db: true,
     subcommands: CLI_SUBCOMMANDS.length,
+    inventory_status: inv.status,
+    targets: inv.targets,
+    missing_secret_envs: inv.missingSecretEnvs,
+    ...(inv.error !== undefined ? { inventory_error: inv.error } : {}),
   };
   io.stdout(`${JSON.stringify(report, null, 2)}\n`);
-  return EXIT_SUCCESS;
+  return inv.status === 'ERROR' ? EXIT_GUARDRAIL : EXIT_SUCCESS;
+}
+
+interface LiveProbeEntry {
+  readonly id: string;
+  readonly kind: string;
+  readonly reachable: boolean;
+  readonly error?: string;
+}
+
+async function probeTargetVersion(
+  target: FleetTarget,
+  pool: TargetClientPool
+): Promise<LiveProbeEntry> {
+  try {
+    await pool.getClient(target).getJson('/api2/json/version');
+    return { id: target.id, kind: target.kind, reachable: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { id: target.id, kind: target.kind, reachable: false, error: msg };
+  }
+}
+
+function buildDoctorLiveReport(
+  inv: InventoryAuditResult,
+  probes: readonly LiveProbeEntry[],
+  allReachable: boolean
+): Record<string, unknown> {
+  return {
+    status: allReachable ? 'OK' : 'DEGRADED',
+    node: process.version,
+    zero_ssh: true,
+    zero_external_db: true,
+    subcommands: CLI_SUBCOMMANDS.length,
+    inventory_status: inv.status,
+    targets: inv.targets,
+    live_probes: probes,
+  };
+}
+
+function shouldRunLiveDoctor(args: readonly string[], inv: InventoryAuditResult): boolean {
+  return args.includes('--live') && inv.inventory !== undefined && inv.status !== 'ERROR';
+}
+
+export async function runDoctorAsync(
+  args: readonly string[],
+  io: SubcommandIo,
+  env?: CliEnvMap,
+  clientOptions?: ProxmoxRestClientOptions
+): Promise<number> {
+  const effectiveEnv = env ?? process.env;
+  const inv = inspectInventoryForDoctor(effectiveEnv);
+  if (!shouldRunLiveDoctor(args, inv)) {
+    return runDoctor(io, effectiveEnv);
+  }
+  const pool = new TargetClientPool({ env: effectiveEnv, clientOptions: clientOptions ?? {} });
+  const probes = await Promise.all(inv.inventory!.targets.map((t) => probeTargetVersion(t, pool)));
+  const allReachable = probes.every((p) => p.reachable);
+  io.stdout(`${JSON.stringify(buildDoctorLiveReport(inv, probes, allReachable), null, 2)}\n`);
+  return allReachable ? EXIT_SUCCESS : EXIT_TRANSPORT;
 }
 
 export function runExportCompliance(args: readonly string[], io: SubcommandIo): number {
@@ -118,20 +257,86 @@ export function runExportCompliance(args: readonly string[], io: SubcommandIo): 
   return EXIT_SUCCESS;
 }
 
+function resolveComplianceTarget(
+  inventory: FleetInventory,
+  requestedId: string | undefined
+): FleetTarget {
+  const target =
+    requestedId !== undefined
+      ? inventory.targets.find((t) => t.id === requestedId)
+      : inventory.targets[0];
+  if (target === undefined) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Target '${requestedId ?? 'default'}' was not found in inventory.`,
+      EXIT_CONFIG
+    );
+  }
+  return target;
+}
+
+async function executeLiveComplianceExport(
+  invPath: string,
+  outputDir: string,
+  args: readonly string[],
+  deps: { readonly env: CliEnvMap; readonly clientOptions: ProxmoxRestClientOptions }
+): Promise<ReturnType<typeof writeComplianceArtifacts0600>> {
+  const inventory = loadFleetInventoryFile(invPath);
+  const target = resolveComplianceTarget(inventory, getFlagValue(args, '--target'));
+  const pool = new TargetClientPool({ env: deps.env, clientOptions: deps.clientOptions });
+  const cis = evaluateCisAudit(await collectLiveCisInput(pool.getClient(target), target));
+  return writeComplianceArtifacts0600(outputDir, target.id, cis, [new URL(target.host).hostname]);
+}
+
+function resolveLiveComplianceInputs(
+  args: readonly string[],
+  env: CliEnvMap
+): { readonly outputDir: string; readonly invPath: string } | null {
+  const outputDir = getFlagValue(args, '--output-dir');
+  const invPath = getEnvTrimmed(env, 'PROXMOX_INVENTORY_FILE');
+  if (outputDir === undefined || invPath === undefined || args.includes('--offline-baseline')) {
+    return null;
+  }
+  return { outputDir, invPath };
+}
+
+export async function runExportComplianceAsync(
+  args: readonly string[],
+  io: SubcommandIo,
+  env?: CliEnvMap,
+  clientOptions?: ProxmoxRestClientOptions
+): Promise<number> {
+  const effectiveEnv = env ?? process.env;
+  const live = resolveLiveComplianceInputs(args, effectiveEnv);
+  if (live === null) {
+    return runExportCompliance(args, io);
+  }
+  const exported = await executeLiveComplianceExport(live.invPath, live.outputDir, args, {
+    env: effectiveEnv,
+    clientOptions: clientOptions ?? {},
+  });
+  io.stdout(`${JSON.stringify(exported, null, 2)}\n`);
+  return EXIT_SUCCESS;
+}
+
+function loadBundledSkillMarkdown(): string {
+  const skillPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../assets/SKILL.md'
+  );
+  return fs.readFileSync(skillPath, 'utf8');
+}
+
 export function runInstallSkill(args: readonly string[], io: SubcommandIo): number {
   const targetDir = getFlagValue(args, '--dir');
-  const content = [
-    '# mcp-proxmox-rest Skill',
-    'Use read-only diagnostic tools first (`proxmox_run_360_diagnostics`, `proxmox_run_cis_audit`).',
-    'Always plan via `proxmox_plan_remediation` before any Safe Mode mutation.',
-  ].join('\n');
+  const content = loadBundledSkillMarkdown();
   if (targetDir === undefined) {
-    io.stdout(`${content}\n`);
+    io.stdout(content);
     return EXIT_SUCCESS;
   }
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
   const dest = path.join(targetDir, 'SKILL.md');
-  fs.writeFileSync(dest, `${content}\n`, { mode: 0o644 });
+  fs.writeFileSync(dest, content, { mode: 0o644 });
   io.stdout(`Installed SKILL.md to ${dest}\n`);
   return EXIT_SUCCESS;
 }

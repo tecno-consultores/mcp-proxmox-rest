@@ -5,8 +5,8 @@
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](ROADMAP.es.md)
 >
-> **Pattern A Policy (Living Roadmap):** track only active and planned milestones here. All `v1.0.0` milestones (**Milestones 1, 2, 3, and 4**) have completed QA-11X Enterprise certification and graduated into [`CHANGELOG.md`](CHANGELOG.md).
+> **Pattern A Policy (Living Roadmap):** track only active and planned milestones here. All `v1.0.0` and `v1.1.0` milestones (**Milestones 1–5**, `REQ-001..REQ-032`) have completed QA-11X Enterprise certification and graduated into [`CHANGELOG.md`](CHANGELOG.md).
 
-## Active & Planned Milestones (`v1.1.0+`)
+## Active & Planned Milestones (`v1.2.0+`)
 
-No active milestones are currently queued beyond `v1.0.0`. Proposed post-`v1.0.0` enhancements (such as optional multi-tenant OIDC JWKS remote discovery or additional curated Semaphore playbooks) require a new approved EARS feature specification under [`docs/specs/features/`](docs/specs/features/) before entering the roadmap.
+No active milestones are currently queued beyond `v1.1.0`. Proposed post-`v1.1.0` enhancements require a new approved EARS feature specification under [`docs/specs/features/`](docs/specs/features/) before entering the roadmap.

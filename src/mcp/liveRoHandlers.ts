@@ -7,6 +7,7 @@ import {
   collectLiveComponents,
   collectLiveFleetSnapshot,
   collectLiveTaskLogs,
+  correlateInventoryPbsSnapshots,
   type TargetClientPool,
 } from '../proxmox/liveCollector.js';
 import { assertReadonlyApiQuery } from '../proxmox/readonlyGuard.js';
@@ -92,7 +93,10 @@ async function resolveDiagnosticSnapshot(
   }
   const target = resolveContextTarget(ctx, args);
   const client = deps.clientPool.getClient(target);
-  return collectLiveFleetSnapshot(client, target, deps.nowMs?.());
+  const snap = await collectLiveFleetSnapshot(client, target, deps.nowMs?.());
+  return target.kind === 'pve'
+    ? correlateInventoryPbsSnapshots(snap, ctx.inventory, deps.clientPool, deps.nowMs?.())
+    : snap;
 }
 
 function analyzeHaAndReplication(snapshot: FleetDiagnosticInput): Record<string, unknown> {

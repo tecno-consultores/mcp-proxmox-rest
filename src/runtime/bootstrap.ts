@@ -11,6 +11,7 @@ import { createLiveMutationHandlers } from '../mcp/liveMutationHandlers.js';
 import { createLiveRoHandlers } from '../mcp/liveRoHandlers.js';
 import { createWave3Handlers } from '../mcp/wave3Handlers.js';
 import { TargetClientPool } from '../proxmox/liveCollector.js';
+import { createLiveSafeModeCallbacks } from '../proxmox/liveSafeMode.js';
 import type { ProxmoxRestClientOptions } from '../proxmox/restClient.js';
 import type { ApprovalMode, SafeModeCallbacks } from '../proxmox/safeMode.js';
 import type { UpidPollOptions } from '../proxmox/upidPoller.js';
@@ -119,29 +120,45 @@ function loadOptionalSemaphore(
   });
 }
 
-function loadOptionalHttpAuth(env: EnvMap): HttpAuthConfig | undefined {
-  const auth: {
-    bearerToken?: string;
-    scopedTokensFile?: string;
-    jwtPubkeyFile?: string;
-  } = {};
-  const bearer = nonEmptyEnv(env, 'PROXMOX_HTTP_TOKEN');
-  if (bearer !== undefined) {
-    auth.bearerToken = bearer;
-  }
-  const rbacPath = nonEmptyEnv(env, 'PROXMOX_RBAC_TOKENS_FILE');
-  if (rbacPath !== undefined) {
-    auth.scopedTokensFile = rbacPath;
-  }
-  const jwtPath = nonEmptyEnv(env, 'PROXMOX_JWT_PUBLIC_KEY_FILE');
-  if (jwtPath !== undefined) {
-    auth.jwtPubkeyFile = jwtPath;
-  }
+function parseJwtAlg(raw: string | undefined): 'ES256' | 'RS256' | undefined {
+  return raw === 'ES256' || raw === 'RS256' ? raw : undefined;
+}
+
+function loadJwtIdentityFields(env: EnvMap): Partial<HttpAuthConfig> {
+  const jwtIssuer = nonEmptyEnv(env, 'PROXMOX_JWT_ISSUER');
+  const jwtAudience = nonEmptyEnv(env, 'PROXMOX_JWT_AUDIENCE');
+  const jwtAlg = parseJwtAlg(nonEmptyEnv(env, 'PROXMOX_JWT_ALG'));
+  return {
+    ...(jwtIssuer !== undefined ? { jwtIssuer } : {}),
+    ...(jwtAudience !== undefined ? { jwtAudience } : {}),
+    ...(jwtAlg !== undefined ? { jwtAlg } : {}),
+  };
+}
+
+function loadJwtAndOidcFields(env: EnvMap, offline: boolean): Partial<HttpAuthConfig> {
+  const jwtPubkeyFile = nonEmptyEnv(env, 'PROXMOX_JWT_PUBLIC_KEY_FILE');
+  const oidcJwksUrl = nonEmptyEnv(env, 'PROXMOX_OIDC_JWKS_URL');
+  return {
+    ...(jwtPubkeyFile !== undefined ? { jwtPubkeyFile } : {}),
+    ...(oidcJwksUrl !== undefined ? { oidcJwksUrl, oidcOfflineMode: offline } : {}),
+    ...loadJwtIdentityFields(env),
+  };
+}
+
+function loadOptionalHttpAuth(env: EnvMap, offline: boolean): HttpAuthConfig | undefined {
+  const bearerToken = nonEmptyEnv(env, 'PROXMOX_HTTP_TOKEN');
+  const scopedTokensFile = nonEmptyEnv(env, 'PROXMOX_RBAC_TOKENS_FILE');
+  const auth: HttpAuthConfig = {
+    ...(bearerToken !== undefined ? { bearerToken } : {}),
+    ...(scopedTokensFile !== undefined ? { scopedTokensFile } : {}),
+    ...loadJwtAndOidcFields(env, offline),
+  };
   return Object.keys(auth).length > 0 ? auth : undefined;
 }
 
 function pickOptionalRuntimeExtras(
-  env: EnvMap
+  env: EnvMap,
+  offline: boolean
 ): Pick<
   RuntimeConfig,
   'allowedCidrs' | 'semaphoreClient' | 'httpAuth' | 'httpAllowedHosts' | 'httpAllowedClientCidrs'
@@ -161,7 +178,7 @@ function pickOptionalRuntimeExtras(
   if (semaphoreClient !== undefined) {
     extras.semaphoreClient = semaphoreClient;
   }
-  const httpAuth = loadOptionalHttpAuth(env);
+  const httpAuth = loadOptionalHttpAuth(env, offline);
   if (httpAuth !== undefined) {
     extras.httpAuth = httpAuth;
   }
@@ -182,16 +199,17 @@ function pickOptionalHttpAllowlists(
 export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConfig {
   const secret =
     nonEmptyEnv(env, 'PROXMOX_PLAN_SIGNING_SECRET') ?? crypto.randomBytes(32).toString('hex');
+  const offline = nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true';
   return {
     inventory: loadOptionalInventory(env),
     toolsetProfile: parseToolsetProfile(nonEmptyEnv(env, 'PROXMOX_TOOLSET_PROFILE') ?? 'sre-ro'),
     allowWrites: nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true',
     approvalMode: parseApprovalMode(nonEmptyEnv(env, 'PROXMOX_APPROVAL_MODE')),
-    offline: nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true',
+    offline,
     planSigningSecret: secret,
     httpHost: nonEmptyEnv(env, 'PROXMOX_HTTP_HOST') ?? '127.0.0.1',
     httpPort: parseHttpPort(nonEmptyEnv(env, 'PROXMOX_HTTP_PORT')),
-    ...pickOptionalRuntimeExtras(env),
+    ...pickOptionalRuntimeExtras(env, offline),
   };
 }
 
@@ -234,11 +252,20 @@ function buildListTargetsHandler(clientPool: TargetClientPool): ToolHandlerFn {
 
 function buildWave3RuntimeHandlers(
   config: RuntimeConfig,
+  clientPool: TargetClientPool,
   deps: FullRuntimeHandlersDeps
 ): Record<string, ToolHandlerFn> {
   return createWave3Handlers({
     planSigningSecret: config.planSigningSecret,
     approvalMode: config.approvalMode,
+    safeModeCallbacksFactory: (target, plan, params) =>
+      createLiveSafeModeCallbacks({
+        target,
+        clientPool,
+        plan,
+        params,
+        ...(deps.pollOptions ? { pollOptions: deps.pollOptions } : {}),
+      }),
     ...(config.semaphoreClient ? { semaphoreClient: config.semaphoreClient } : {}),
     ...(deps.safeModeCallbacks ? { safeModeCallbacks: deps.safeModeCallbacks } : {}),
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
@@ -262,7 +289,7 @@ export function createFullRuntimeHandlers(
   return {
     proxmox_list_targets: buildListTargetsHandler(clientPool),
     ...liveRo,
-    ...buildWave3RuntimeHandlers(config, deps),
+    ...buildWave3RuntimeHandlers(config, clientPool, deps),
     ...liveMutations,
   };
 }
@@ -288,6 +315,25 @@ async function startStdioRuntime(
   };
 }
 
+function buildStreamableHttpOptions(
+  config: RuntimeConfig,
+  auth: HttpAuthConfig,
+  handlers: Record<string, ToolHandlerFn>
+) {
+  return {
+    auth,
+    serverOptions: {
+      inventory: config.inventory,
+      toolsetProfile: config.toolsetProfile,
+      allowWrites: config.allowWrites,
+      handlers,
+    },
+    ...(auth.jwtIssuer ? { authorizationServers: [auth.jwtIssuer] } : {}),
+    ...(config.httpAllowedHosts ? { allowedHosts: config.httpAllowedHosts } : {}),
+    ...(config.httpAllowedClientCidrs ? { allowedClientCidrs: config.httpAllowedClientCidrs } : {}),
+  };
+}
+
 async function startHttpRuntime(
   config: RuntimeConfig,
   handlers: Record<string, ToolHandlerFn>
@@ -299,17 +345,9 @@ async function startHttpRuntime(
       EXIT_GUARDRAIL
     );
   }
-  const httpServer = createStreamableHttpServer({
-    auth: config.httpAuth,
-    serverOptions: {
-      inventory: config.inventory,
-      toolsetProfile: config.toolsetProfile,
-      allowWrites: config.allowWrites,
-      handlers,
-    },
-    ...(config.httpAllowedHosts ? { allowedHosts: config.httpAllowedHosts } : {}),
-    ...(config.httpAllowedClientCidrs ? { allowedClientCidrs: config.httpAllowedClientCidrs } : {}),
-  });
+  const httpServer = createStreamableHttpServer(
+    buildStreamableHttpOptions(config, config.httpAuth, handlers)
+  );
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
     httpServer.listen(config.httpPort, config.httpHost, () => {

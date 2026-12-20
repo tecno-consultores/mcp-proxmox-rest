@@ -9,6 +9,17 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
+### Agregado
+- **Callbacks Safe Mode en Vivo por Defecto (`REQ-027`):** Se incorporó `src/proxmox/liveSafeMode.ts` y `ProxmoxRestClient.putJson`, cableados por defecto en `src/runtime/bootstrap.ts` (`safeModeCallbacksFactory`) para que `proxmox_apply_planned_change` ejecute snapshot previo de VM/LXC (o respaldo de configuración), mutaciones `POST`/`PUT` con polling UPID, verificación post-fix por `GET` y rollback automático, bloqueando *fail-closed* rutas en lista negra y destinos `pdm` de solo lectura.
+- **Auditoría CIS Completa de 30 Directivas y Telemetría Profunda PVE/PBS (`REQ-028`):** Se creó `src/proxmox/liveCisCollector.ts` evaluando en vivo las `30` directivas canónicas PVE + PBS (HTTP `403` -> `FAIL_CLOSED` exacto), y se amplió `src/proxmox/liveCollector.ts` para recolectar discos/SMART, salud Ceph, snapshots de VMs/LXC, respaldos PBS, correlación automática PVE↔PBS en inventario y detección multi-componente de CVEs (`pve-manager`, `qemu`, `ceph`) desde `/nodes/{node}/apt/versions`.
+- **Descubrimiento Remoto OIDC JWKS Multi-Tenant (`REQ-029`):** Se añadió `src/security/oidcJwks.ts`, `verifyJwtWithKey` / `extractJwtHeaderKid` en `src/security/jwtVerifier.ts` y `authenticateHttpRequestAsync` en `src/security/rbac.ts` + `src/mcp/httpTransport.ts` con verificación remota `ES256`/`RS256` por `kid`, caché acotada (`<= 3600s`), guardia HTTPS/SSRF, bloqueo *fail-closed* bajo `PROXMOX_OFFLINE=true` y metadatos RFC 9728 `authorization_servers`.
+- **Proxmox Datacenter Manager (PDM) Solo Lectura y Playbooks Curados de Semaphore (`REQ-030`):** Soporte `kind: 'pdm'` en `src/config/inventory.ts` (puerto `8443`, rechazo *fail-closed* de `allow_writes: true`), esquema `PDMAPIToken` en `src/proxmox/restClient.ts`, descubrimiento RO en `src/proxmox/liveCollector.ts` y `4` playbooks curados de Semaphore por dominio CIS (`CURATED_SEMAPHORE_PLAYBOOKS`) en `src/services/remediationExport.ts`.
+- **Subcomandos CLI de Producción (`REQ-031`):** `doctor` valida inventario `0600`, variables de secretos faltantes y sondeo HTTPS `--live`; `export-compliance` ejecuta auditoría CIS viva con respaldo `--offline-baseline`; `install-skill` copia `assets/SKILL.md` completo; y `completion` genera scripts ejecutables para `bash`, `zsh` y `fish`.
+- **Official MCP Registry, Pipeline OIDC y Fixtures de Paridad (`REQ-032`):** Manifiesto `server.json` (`io.github.tecno-consultores/mcp-proxmox-rest` `v1.1.0`), publicador Docker Rule Zero `scripts/publicar-mcp.sh`, actualización de `.github/workflows/release.yml` (paridad de manifiestos, npmjs OIDC Trusted Publishing + respaldo `NPM_TOKEN` y `mcp-publisher v1.8.16` verificado por SHA-256), fixtures sanitizados PVE 8.3 / PBS 3.2 (`tests/fixtures/proxmoxFleetFixtures.ts`) y restauración de permisos `+x` (`100755`) en `scripts/*.sh`.
+- **Certificación QA-11X Enterprise (`v1.1.0`):** `32/32` requisitos EARS `PASS`, `63/63` pruebas en `17` suites (`99.93%` líneas / `97.94%`+ ramas / `99.77%` funciones), **`80.63%` Stryker MSI** en `37` archivos mutados, `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `v1.1.0` verificado.
+
 ## [1.0.0] - 2026-12-19
 
 ### Agregado

@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import { readSecureFileUtf8Sync, type SecureFileReadOptions } from './fileGuard.js';
 import { verifyPemJwt, type JwtSupportedAlg, type VerifiedJwtClaims } from './jwtVerifier.js';
+import { OidcJwksVerifier } from './oidcJwks.js';
+import type { TargetUrlPolicy } from './ssrfGuard.js';
 
 export const TOOLSET_PROFILE_NAMES = [
   'full',
@@ -28,7 +30,7 @@ export const MCP_SCOPES = [
 ] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 
-export type AuthMethod = 'bearer_token' | 'scoped_token_env' | 'jwt_pem';
+export type AuthMethod = 'bearer_token' | 'scoped_token_env' | 'jwt_pem' | 'jwt_oidc_jwks';
 
 export interface ScopedPrincipal {
   readonly principalId: string;
@@ -44,6 +46,10 @@ export interface HttpAuthConfig {
   readonly defaultToolsetProfile?: ToolsetProfileName;
   readonly scopedTokensFile?: string;
   readonly jwtPubkeyFile?: string;
+  readonly oidcJwksUrl?: string;
+  readonly oidcJwksVerifier?: OidcJwksVerifier;
+  readonly oidcOfflineMode?: boolean;
+  readonly oidcUrlPolicy?: TargetUrlPolicy;
   readonly jwtAlg?: JwtSupportedAlg;
   readonly jwtIssuer?: string;
   readonly jwtAudience?: string;
@@ -149,7 +155,8 @@ function resolveJwtProfile(
 
 function buildPrincipalFromJwt(
   claims: VerifiedJwtClaims,
-  defaultProfile: ToolsetProfileName
+  defaultProfile: ToolsetProfileName,
+  authMethod: 'jwt_pem' | 'jwt_oidc_jwks' = 'jwt_pem'
 ): ScopedPrincipal | null {
   if (!ROLE_SET.has(claims.role)) {
     return null;
@@ -160,7 +167,7 @@ function buildPrincipalFromJwt(
   }
   return {
     principalId: claims.principalId,
-    authMethod: 'jwt_pem',
+    authMethod,
     role: claims.role as OperatorRole,
     scopes,
     toolsetProfile: resolveJwtProfile(claims.toolsetProfile, defaultProfile),
@@ -266,6 +273,46 @@ function tryAuthenticateStaticBearer(
   };
 }
 
+function hasOidcConfig(config: HttpAuthConfig): boolean {
+  return Boolean(config.oidcJwksUrl && config.jwtIssuer && config.jwtAudience);
+}
+
+function buildOidcVerifier(config: HttpAuthConfig): OidcJwksVerifier {
+  return new OidcJwksVerifier({
+    jwksUrl: config.oidcJwksUrl!,
+    issuer: config.jwtIssuer!,
+    audience: config.jwtAudience!,
+    expectedAlg: config.jwtAlg ?? 'RS256',
+    offlineMode: config.oidcOfflineMode ?? false,
+    ...(config.oidcUrlPolicy ? { urlPolicy: config.oidcUrlPolicy } : {}),
+    ...(config.nowSeconds ? { nowMs: () => config.nowSeconds!() * 1000 } : {}),
+  });
+}
+
+function resolveOidcVerifier(config: HttpAuthConfig): OidcJwksVerifier | null {
+  if (config.oidcJwksVerifier !== undefined) {
+    return config.oidcJwksVerifier;
+  }
+  return hasOidcConfig(config) ? buildOidcVerifier(config) : null;
+}
+
+async function tryAuthenticateOidcJwks(
+  token: string,
+  config: HttpAuthConfig,
+  defaultProfile: ToolsetProfileName
+): Promise<ScopedPrincipal | null> {
+  const verifier = resolveOidcVerifier(config);
+  if (verifier === null) {
+    return null;
+  }
+  try {
+    const claims = await verifier.verifyToken(token);
+    return claims === null ? null : buildPrincipalFromJwt(claims, defaultProfile, 'jwt_oidc_jwks');
+  } catch {
+    return null;
+  }
+}
+
 export function authenticateHttpRequest(
   authHeader: string | undefined,
   config: HttpAuthConfig
@@ -280,4 +327,20 @@ export function authenticateHttpRequest(
     tryAuthenticateJwt(credential, config, defaultProfile) ??
     tryAuthenticateStaticBearer(credential, config, defaultProfile)
   );
+}
+
+export async function authenticateHttpRequestAsync(
+  authHeader: string | undefined,
+  config: HttpAuthConfig
+): Promise<ScopedPrincipal | null> {
+  const syncPrincipal = authenticateHttpRequest(authHeader, config);
+  if (syncPrincipal !== null) {
+    return syncPrincipal;
+  }
+  const credential = extractBearerValue(authHeader);
+  if (credential === null) {
+    return null;
+  }
+  const defaultProfile = config.defaultToolsetProfile ?? 'full';
+  return tryAuthenticateOidcJwks(credential, config, defaultProfile);
 }

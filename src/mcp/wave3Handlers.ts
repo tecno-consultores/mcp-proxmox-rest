@@ -18,11 +18,18 @@ import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
 import { generateRemediationBundle } from '../services/remediationExport.js';
 import type { ToolOutputEnvelope } from './outputEnvelope.js';
 
+export type SafeModeCallbacksFactory = (
+  target: FleetTarget,
+  plan: SignedRemediationPlan,
+  params: Record<string, unknown>
+) => SafeModeCallbacks;
+
 export interface Wave3HandlersDeps {
   readonly planSigningSecret: string;
   readonly approvalMode?: ApprovalMode;
   readonly semaphoreClient?: SemaphoreRestClient;
   readonly safeModeCallbacks?: SafeModeCallbacks;
+  readonly safeModeCallbacksFactory?: SafeModeCallbacksFactory;
   readonly nowMs?: () => number;
 }
 
@@ -51,6 +58,18 @@ function okEnvelope(
   return { ok: true, tool, status: 'OK', summary, data, warnings: [...warnings] };
 }
 
+function resolveCallbacksForApply(
+  target: FleetTarget,
+  plan: SignedRemediationPlan,
+  params: Record<string, unknown>,
+  deps: Wave3HandlersDeps
+): SafeModeCallbacks | undefined {
+  if (deps.safeModeCallbacks !== undefined) {
+    return deps.safeModeCallbacks;
+  }
+  return deps.safeModeCallbacksFactory?.(target, plan, params);
+}
+
 function handleApplyPlannedChange(
   args: Record<string, unknown>,
   ctx: ProxmoxServerContext,
@@ -72,14 +91,15 @@ function handleApplyPlannedChange(
     ...(ctx.principal ? { principal: ctx.principal } : {}),
     requiredScope: 'proxmox:mutate',
   });
-  if (deps.safeModeCallbacks === undefined) {
+  const callbacks = resolveCallbacksForApply(target, plan, params, deps);
+  if (callbacks === undefined) {
     return failEnvelope(
       'proxmox_apply_planned_change',
       'NOT_CONFIGURED',
       'Safe Mode callbacks not configured.'
     );
   }
-  return runSafeApply(plan, params, deps);
+  return runSafeApply(plan, params, deps, callbacks);
 }
 
 function extractApprovalFlags(params: Record<string, unknown>) {
@@ -117,13 +137,14 @@ function formatSafeApplyEnvelope(
 async function runSafeApply(
   plan: SignedRemediationPlan,
   params: Record<string, unknown>,
-  deps: Wave3HandlersDeps
+  deps: Wave3HandlersDeps,
+  callbacks: SafeModeCallbacks
 ): Promise<ToolOutputEnvelope> {
   const receipt = await executeSafeModePlan(
     plan,
     deps.planSigningSecret,
     buildSafeExecutionRequest(params, deps),
-    deps.safeModeCallbacks!
+    callbacks
   );
   return formatSafeApplyEnvelope(plan.planId, receipt);
 }

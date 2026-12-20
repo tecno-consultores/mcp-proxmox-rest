@@ -7,7 +7,9 @@ import {
   CLI_SUBCOMMANDS,
   runCompletion,
   runDoctor,
+  runDoctorAsync,
   runExportCompliance,
+  runExportComplianceAsync,
   runInitInventory,
   runInstallSkill,
   runLifecycleInfo,
@@ -261,6 +263,12 @@ async function runDirectMain(): Promise<void> {
   if (args[0] === 'serve') {
     await runDirectServe(args.slice(1), io);
     return;
+  }
+  if (args[0] === 'doctor' && args.includes('--live')) {
+    process.exit(await runDoctorAsync(args.slice(1), io));
+  }
+  if (args[0] === 'export-compliance') {
+    process.exit(await runExportComplianceAsync(args.slice(1), io));
   }
   process.exit(runCli(args, io));
 }

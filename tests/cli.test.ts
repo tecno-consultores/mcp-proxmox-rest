@@ -80,6 +80,9 @@ describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-T
       zero_ssh: true,
       zero_external_db: true,
       subcommands: 9,
+      inventory_status: 'NOT_CONFIGURED',
+      targets: 0,
+      missing_secret_envs: [],
     });
 
     const cfgRes = captureCli(['mcp-config'], false);
@@ -122,30 +125,23 @@ describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-T
     expect(fs.statSync(invPath).mode & 0o777).toBe(0o600);
     expect(fs.readFileSync(invPath, 'utf8')).toBe(invStdout.out);
 
-    // install-skill stdout and file
-    const expectedSkill = [
-      '# mcp-proxmox-rest Skill',
-      'Use read-only diagnostic tools first (`proxmox_run_360_diagnostics`, `proxmox_run_cis_audit`).',
-      'Always plan via `proxmox_plan_remediation` before any Safe Mode mutation.',
-    ].join('\n');
-    expect(captureCli(['install-skill'], false).out).toBe(`${expectedSkill}\n`);
+    // install-skill stdout and file (copies full bundled assets/SKILL.md)
+    const expectedSkill = fs.readFileSync(path.resolve(process.cwd(), 'assets/SKILL.md'), 'utf8');
+    expect(captureCli(['install-skill'], false).out).toBe(expectedSkill);
     const skillDir = path.join(dir, 'nested', 'skill');
     const skillRes = captureCli(['install-skill', '--dir', skillDir], false);
     expect(skillRes.code).toBe(EXIT_SUCCESS);
     const skillPath = path.join(skillDir, 'SKILL.md');
     expect(skillRes.out).toBe(`Installed SKILL.md to ${skillPath}\n`);
-    expect(fs.readFileSync(skillPath, 'utf8')).toBe(`${expectedSkill}\n`);
+    expect(fs.readFileSync(skillPath, 'utf8')).toBe(expectedSkill);
 
-    // completion bash/zsh/fish and unsupported shell
-    const cmds = CLI_SUBCOMMANDS.join(' ');
-    expect(captureCli(['completion'], false).out).toBe(
-      `# bash completion for mcp-proxmox-rest\n# commands: ${cmds}\n`
+    // completion bash/zsh/fish executable scripts and unsupported shell
+    expect(captureCli(['completion'], false).out).toContain(
+      'complete -F _mcp_proxmox_rest_completions mcp-proxmox-rest'
     );
-    expect(captureCli(['completion', 'zsh'], false).out).toBe(
-      `# zsh completion for mcp-proxmox-rest\n# commands: ${cmds}\n`
-    );
-    expect(captureCli(['completion', 'fish'], false).out).toBe(
-      `# fish completion for mcp-proxmox-rest\n# commands: ${cmds}\n`
+    expect(captureCli(['completion', 'zsh'], false).out).toContain('#compdef mcp-proxmox-rest');
+    expect(captureCli(['completion', 'fish'], false).out).toContain(
+      'complete -c mcp-proxmox-rest -f -n "__fish_use_subcommand" -a "serve"'
     );
     const badShell = captureCli(['completion', 'csh'], false);
     expect(badShell.code).toBe(EXIT_CONFIG);

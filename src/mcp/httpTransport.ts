@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { PACKAGE_VERSION } from '../version.js';
 import {
   MCP_SCOPES,
-  authenticateHttpRequest,
+  authenticateHttpRequestAsync,
   type HttpAuthConfig,
   type ScopedPrincipal,
 } from '../security/rbac.js';
@@ -170,7 +170,7 @@ async function handleMcpEndpoint(
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
   }
-  const principal = authenticateHttpRequest(req.headers.authorization, options.auth);
+  const principal = await authenticateHttpRequestAsync(req.headers.authorization, options.auth);
   if (principal === null) {
     const origin = options.resourceOrigin ?? 'http://127.0.0.1';
     sendJson(

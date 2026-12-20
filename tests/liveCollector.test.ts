@@ -378,7 +378,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     expect(snap.failedTaskCount).toBe(1);
 
     const cis = await collectLiveCisInput(pveClient, PVE_TARGET);
-    expect(cis.forbiddenEndpoints).toEqual(['access_tokens']);
+    expect(cis.forbiddenEndpoints).toEqual(['access_tokens', 'access_users']);
     expect(cis.checks['PVE-SEC-04']).toBe(true);
     expect(cis.checks['PVE-SEC-03']).toBe(true);
     expect(cis.checks['PVE-HA-01']).toBe(true);
@@ -460,7 +460,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     ]);
 
     const pbsCis403 = await collectLiveCisInput(pbsClient, PBS_TARGET);
-    expect(pbsCis403.forbiddenEndpoints).toEqual(['pbs_datastore']);
+    expect(pbsCis403.forbiddenEndpoints).toEqual(['pbs_coverage']);
 
     const pbsOkClient = new ProxmoxRestClient(PBS_TARGET, 'pbs-sec', {
       fetchFn: async (url) =>

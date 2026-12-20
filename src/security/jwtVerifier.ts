@@ -6,12 +6,15 @@ import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 
 export type JwtSupportedAlg = 'ES256' | 'RS256';
 
-export interface JwtVerifierConfig {
-  readonly publicKeyPem: string;
+export interface JwtClaimValidationConfig {
   readonly expectedAlg: JwtSupportedAlg;
   readonly issuer: string;
   readonly audience: string;
   readonly nowSeconds?: () => number;
+}
+
+export interface JwtVerifierConfig extends JwtClaimValidationConfig {
+  readonly publicKeyPem: string;
 }
 
 export interface VerifiedJwtClaims {
@@ -120,7 +123,7 @@ function extractPrincipalId(payload: Record<string, unknown>): string | null {
 
 function isIssuerAndWindowValid(
   payload: Record<string, unknown>,
-  config: JwtVerifierConfig
+  config: JwtClaimValidationConfig
 ): boolean {
   const nowSec = config.nowSeconds ? config.nowSeconds() : Math.floor(Date.now() / 1000);
   return (
@@ -153,7 +156,7 @@ function extractRole(payload: Record<string, unknown>): string {
 
 function validateClaims(
   payload: Record<string, unknown>,
-  config: JwtVerifierConfig
+  config: JwtClaimValidationConfig
 ): VerifiedJwtClaims | null {
   if (!isIssuerAndWindowValid(payload, config)) {
     return null;
@@ -180,14 +183,32 @@ export function createPublicKeyObject(pem: string, expectedAlg: JwtSupportedAlg)
   return key;
 }
 
+export function extractJwtHeaderKid(token: string): string | undefined {
+  const parsed = parseJwtSections(token);
+  const kid = parsed?.header.kid;
+  return typeof kid === 'string' && kid.trim().length > 0 ? kid.trim() : undefined;
+}
+
+export function verifyJwtWithKey(
+  token: string,
+  key: crypto.KeyObject,
+  config: JwtClaimValidationConfig
+): VerifiedJwtClaims | null {
+  const parsed = parseJwtSections(token);
+  if (parsed === null || parsed.header.alg !== config.expectedAlg) {
+    return null;
+  }
+  if (!verifySignature(parsed.signingInput, parsed.sigSeg, key, config.expectedAlg)) {
+    return null;
+  }
+  return validateClaims(parsed.payload, config);
+}
+
 export function verifyPemJwt(token: string, config: JwtVerifierConfig): VerifiedJwtClaims | null {
   const parsed = parseJwtSections(token);
   if (parsed === null || parsed.header.alg !== config.expectedAlg) {
     return null;
   }
   const key = createPublicKeyObject(config.publicKeyPem, config.expectedAlg);
-  if (!verifySignature(parsed.signingInput, parsed.sigSeg, key, config.expectedAlg)) {
-    return null;
-  }
-  return validateClaims(parsed.payload, config);
+  return verifyJwtWithKey(token, key, config);
 }
