@@ -983,7 +983,7 @@ targets:
     expect(srv.packages[0]?.version).toBe('1.1.0');
     expect(calm.metadata[0]?.['qa-11x'].version).toBe('1.1.0');
     expect(releaseYml).toContain('mcp-publisher');
-    expect(releaseYml).toContain('npm publish --provenance');
+    expect(releaseYml).toContain('pnpm publish --provenance');
 
     for (const script of [
       'scripts/qa.sh',

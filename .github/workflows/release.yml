@@ -111,7 +111,9 @@ jobs:
           docker run --rm --restart=no \
             --security-opt=no-new-privileges:true --cap-drop=ALL \
             -u "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e NPM_CONFIG_UPDATE_NOTIFIER=false \
+            -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
+            -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
+            -e NPM_CONFIG_UPDATE_NOTIFIER=false \
             -e CI -e NODE_AUTH_TOKEN -e GITHUB_ACTIONS \
             -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -e GITHUB_WORKFLOW_REF -e GITHUB_REPOSITORY -e GITHUB_REPOSITORY_ID \
@@ -126,8 +128,9 @@ jobs:
                 printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
                 chmod 600 /tmp/.npmrc
                 export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
+                export npm_config_userconfig=/tmp/.npmrc
               fi
-              npm publish --provenance --access public --ignore-scripts
+              pnpm publish --provenance --access public --no-git-checks --ignore-scripts
             '
 
       - name: Publish server.json to Official MCP Registry (tags only)

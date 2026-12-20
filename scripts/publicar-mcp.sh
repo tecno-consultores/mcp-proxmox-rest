@@ -81,7 +81,9 @@ publish_npm() {
   docker run --rm --restart=no \
     --security-opt=no-new-privileges:true --cap-drop=ALL \
     -u "${QA_UID}:${QA_GID}" \
-    -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e NODE_AUTH_TOKEN="${NPM_TOKEN}" \
+    -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
+    -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
+    -e NODE_AUTH_TOKEN="${NPM_TOKEN}" \
     -v "${REPO_ROOT}:/app:ro" -w /app "${NODE_IMAGE}" \
     bash -euo pipefail -c '
       umask 077
@@ -89,7 +91,8 @@ publish_npm() {
       printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
       chmod 600 /tmp/.npmrc
       export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
-      npm publish --access public --ignore-scripts
+      export npm_config_userconfig=/tmp/.npmrc
+      pnpm publish --access public --no-git-checks --ignore-scripts
     '
 }
 
