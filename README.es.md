@@ -15,6 +15,7 @@ Gemelo arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/te
 
 Los `26` requisitos EARS (`REQ-001..REQ-026`) y las **`26/26` tools MCP en vivo** están implementados, conectados a los colectores HTTPS REST PVE/PBS y al arranque real `serve --stdio`/`serve --http`, y certificados bajo QA-11X Enterprise (`54/54` pruebas en `15` suites, `99.95%` cobertura de líneas / `98.42%` ramas / `100%` funciones, `81.26%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `7/6/3` verificado).
 
+- **Documentación Técnica en Vivo (`docs-11x`):** [docs-11x.tecnoconsultores.net/es/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/) ([EN](https://docs-11x.tecnoconsultores.net/proxmox-mcp/))
 - **Blueprint Arquitectónico:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
 - **Specs Aprobadas (`26/26` `PASS`):**
   - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
