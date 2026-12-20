@@ -704,5 +704,6 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
     expect(releaseWf).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');
     expect(releaseWf).toContain('ghcr.io/');
     expect(releaseWf).toContain('--provenance');
+    expect(releaseWf).not.toMatch(/^\s*if:.*secrets\./m);
   });
 });
