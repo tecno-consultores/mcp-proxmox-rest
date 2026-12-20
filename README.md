@@ -11,16 +11,18 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v1.0.0` — QA-11X Enterprise Certified)
+## Status (`v1.0.0` GA — QA-11X Enterprise Certified)
 
-All `20` EARS requirements (`REQ-001..REQ-020`) across Waves 1, 2A, 2B, and 3 are implemented and certified under QA-11X Enterprise (`48/48` tests across `13` suites, `99.94%` line / `98.60%` branch / `100%` function coverage, `86.26%` Stryker MSI, `0` ESLint warnings with `CC <= 5`, `0` Trivy HIGH/CRITICAL findings, and FINOS CALM `7/6/3` verified).
+All `26` EARS requirements (`REQ-001..REQ-026`) and all **`26/26` live MCP tools** are implemented, wired to live PVE/PBS HTTPS REST collectors & `serve --stdio`/`serve --http`, and certified under QA-11X Enterprise (`54/54` tests across `15` suites, `99.95%` line / `98.42%` branch / `100%` function coverage, `81.26%` Stryker MSI, `0` ESLint warnings with `CC <= 5`, `0` Trivy HIGH/CRITICAL findings, and FINOS CALM `7/6/3` verified).
 
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
-- **Approved Feature Specs (`20/20` `PASS`):**
+- **Approved Feature Specs (`26/26` `PASS`):**
   - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
   - [v020-mcp-surface-rbac-and-http.spec.md](docs/specs/features/v020-mcp-surface-rbac-and-http.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
   - [v025-diagnostics-audit-drift-and-migration.spec.md](docs/specs/features/v025-diagnostics-audit-drift-and-migration.spec.md) (`REQ-011..REQ-016`)
   - [v030-safemode-semaphore-sarif-and-cli.spec.md](docs/specs/features/v030-safemode-semaphore-sarif-and-cli.spec.md) (`REQ-017..REQ-020`)
+  - [v101-live-runtime-collector-and-release.spec.md](docs/specs/features/v101-live-runtime-collector-and-release.spec.md) (`REQ-021..REQ-026`)
+- **Production Deployment:** [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Release Workflow](.github/workflows/release.yml)
 - **Master v1.0.0 Spec Index:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` by Wave specs `v010`/`v020`/`v025`/`v030`)
 - **FINOS CALM Trust-Boundary Model:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **Architecture Decision Records:** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md)

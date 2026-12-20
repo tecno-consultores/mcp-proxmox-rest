@@ -14,6 +14,7 @@ import {
 import { TargetCircuitBreaker, type CircuitSnapshot } from './circuitBreaker.js';
 
 export type RestAuthScheme = 'pve' | 'pbs' | 'semaphore';
+export type RestHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 export interface RestFetchResponse {
   readonly status: number;
@@ -26,6 +27,7 @@ export type RestFetchFn = (
   init: {
     readonly method: string;
     readonly headers: Readonly<Record<string, string>>;
+    readonly body?: string;
     readonly signal: AbortSignal;
     readonly dispatcher?: Dispatcher;
   }
@@ -155,25 +157,56 @@ export class ProxmoxRestClient {
     this.dispatcher = createPinnedTlsDispatcher(target.tlsFingerprintSha256);
   }
 
+  public getTarget(): FleetTarget {
+    return this.target;
+  }
+
   public getCircuitSnapshot(): CircuitSnapshot {
     return this.config.breaker.getSnapshot();
   }
 
   public async getJson(apiPath: string): Promise<unknown> {
+    return this.requestJson('GET', apiPath);
+  }
+
+  public async postJson(
+    apiPath: string,
+    body?: Readonly<Record<string, unknown>>
+  ): Promise<unknown> {
+    return this.requestJson('POST', apiPath, body);
+  }
+
+  public async deleteJson(apiPath: string): Promise<unknown> {
+    return this.requestJson('DELETE', apiPath);
+  }
+
+  public async requestJson(
+    method: RestHttpMethod,
+    apiPath: string,
+    body?: Readonly<Record<string, unknown>>
+  ): Promise<unknown> {
     const targetUrl = buildApiUrl(this.target.host, apiPath);
     validateTargetUrl(targetUrl, this.config.urlPolicy);
     this.config.breaker.assertCanExecute();
-    return this.executeRequest('GET', targetUrl);
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    return this.executeRequest(method, targetUrl, serializedBody);
   }
 
-  private async executeRequest(method: string, targetUrl: string): Promise<unknown> {
+  private async executeRequest(
+    method: RestHttpMethod,
+    targetUrl: string,
+    serializedBody?: string
+  ): Promise<unknown> {
+    const headers: Record<string, string> = {
+      Authorization: this.authHeader,
+      Accept: 'application/json',
+      ...(serializedBody !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    };
     try {
       const response = await this.config.fetchFn(targetUrl, {
         method,
-        headers: {
-          Authorization: this.authHeader,
-          Accept: 'application/json',
-        },
+        headers,
+        ...(serializedBody !== undefined ? { body: serializedBody } : {}),
         signal: AbortSignal.timeout(this.config.timeoutMs),
         dispatcher: this.dispatcher,
       });

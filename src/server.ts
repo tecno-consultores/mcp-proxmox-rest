@@ -3,7 +3,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { CLI_VERSION } from './cli.js';
+import { PACKAGE_VERSION } from './version.js';
 import type { FleetInventory, FleetTarget } from './config/inventory.js';
 import {
   ToolOutputEnvelopeSchema,
@@ -149,7 +149,7 @@ export function createProxmoxMcpServer(options: ProxmoxServerOptions = {}): McpS
   const ctx = buildServerContext(options);
   const server = new McpServer({
     name: '@sinfallas/mcp-proxmox-rest',
-    version: CLI_VERSION,
+    version: PACKAGE_VERSION,
   });
   registerAuthorizedTools(server, ctx, options.handlers);
   return server;

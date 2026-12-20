@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Hardened non-root production Streamable HTTP deployment for homelab & enterprise fleets.
+# Prerequisites:
+#   1) cp .env.example .env && chmod 0600 .env   (fill PVE/PBS secrets & PROXMOX_HTTP_TOKEN >= 32 chars)
+#   2) mkdir -p config && docker compose run --rm mcp-proxmox-rest init-inventory > config/proxmox.yaml
+#   3) chmod 0600 config/proxmox.yaml
+#   4) docker compose up -d
+
+services:
+  mcp-proxmox-rest:
+    image: ghcr.io/tecno-consultores/mcp-proxmox-rest:1.0.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mcp-proxmox-rest
+    user: '10001:10001'
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: '1.0'
+    pids_limit: 128
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PROXMOX_INVENTORY_FILE: /config/proxmox.yaml
+      PROXMOX_TOOLSET_PROFILE: ${PROXMOX_TOOLSET_PROFILE:-sre-ro}
+      PROXMOX_ALLOW_WRITES: ${PROXMOX_ALLOW_WRITES:-false}
+      PROXMOX_APPROVAL_MODE: ${PROXMOX_APPROVAL_MODE:-code-only}
+      PROXMOX_OFFLINE: ${PROXMOX_OFFLINE:-false}
+      PROXMOX_HTTP_HOST: 0.0.0.0
+      PROXMOX_HTTP_PORT: '8787'
+      PROXMOX_HTTP_ALLOWED_HOSTS: ${PROXMOX_HTTP_ALLOWED_HOSTS:-127.0.0.1,localhost}
+    ports:
+      - '127.0.0.1:${PROXMOX_HTTP_PORT:-8787}:8787'
+    volumes:
+      - '${PROXMOX_INVENTORY_HOST_PATH:-./config/proxmox.yaml}:/config/proxmox.yaml:ro'
+    command: ['serve', '--http', '--host', '0.0.0.0', '--port', '8787']
+    healthcheck:
+      test: ['CMD', 'node', '/app/dist/cli.js', 'doctor']
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

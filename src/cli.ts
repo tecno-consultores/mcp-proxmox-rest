@@ -14,6 +14,14 @@ import {
   runMcpConfig,
 } from './cli/commands.js';
 import {
+  loadRuntimeConfigFromEnv,
+  startMcpRuntime,
+  type EnvMap,
+  type RunningMcpRuntime,
+  type RuntimeTransportMode,
+  type StartRuntimeOptions,
+} from './runtime/bootstrap.js';
+import {
   EXIT_CONFIG,
   EXIT_GUARDRAIL,
   EXIT_SUCCESS,
@@ -27,6 +35,13 @@ export interface CliRuntimeIo {
   readonly isTTY: boolean;
   readonly stdout: (chunk: string) => void;
   readonly stderr: (chunk: string) => void;
+}
+
+export interface ServeFlags {
+  readonly mode: RuntimeTransportMode;
+  readonly host?: string;
+  readonly port?: number;
+  readonly checkOnly: boolean;
 }
 
 const HELP_TOKENS: ReadonlySet<string> = new Set(['--help', '-h', 'help']);
@@ -64,6 +79,80 @@ function assertNoSecretCliFlags(argv: readonly string[]): void {
       EXIT_GUARDRAIL
     );
   }
+}
+
+function getFlagArg(args: readonly string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : undefined;
+}
+
+function parseOptionalPort(args: readonly string[]): number | undefined {
+  const rawPort = getFlagArg(args, '--port');
+  if (rawPort === undefined) {
+    return undefined;
+  }
+  const parsed = Number(rawPort);
+  return Number.isInteger(parsed) ? parsed : undefined;
+}
+
+export function parseServeFlags(args: readonly string[]): ServeFlags {
+  const host = getFlagArg(args, '--host');
+  const port = parseOptionalPort(args);
+  return {
+    mode: args.includes('--http') ? 'http' : 'stdio',
+    checkOnly: args.includes('--check'),
+    ...(host !== undefined ? { host } : {}),
+    ...(port !== undefined ? { port } : {}),
+  };
+}
+
+function buildServeConfig(env: EnvMap, flags: ServeFlags) {
+  const baseConfig = loadRuntimeConfigFromEnv(env);
+  return {
+    ...baseConfig,
+    ...(flags.host !== undefined ? { httpHost: flags.host } : {}),
+    ...(flags.port !== undefined ? { httpPort: flags.port } : {}),
+  };
+}
+
+function emitServeCheckSummary(
+  io: CliRuntimeIo,
+  flags: ServeFlags,
+  config: ReturnType<typeof buildServeConfig>
+): void {
+  io.stdout(
+    `${JSON.stringify(
+      {
+        status: 'READY',
+        mode: flags.mode,
+        profile: config.toolsetProfile,
+        allow_writes: config.allowWrites,
+        targets: config.inventory.targets.length,
+      },
+      null,
+      2
+    )}\n`
+  );
+}
+
+export async function runServeAsync(
+  args: readonly string[],
+  io: CliRuntimeIo,
+  env: EnvMap = process.env,
+  overrides: Pick<StartRuntimeOptions, 'deps' | 'stdioTransport'> = {}
+): Promise<RunningMcpRuntime | null> {
+  assertNoSecretCliFlags(args);
+  const flags = parseServeFlags(args);
+  const config = buildServeConfig(env, flags);
+  if (flags.checkOnly) {
+    emitServeCheckSummary(io, flags, config);
+    return null;
+  }
+  const runtime = await startMcpRuntime({ mode: flags.mode, config, ...overrides });
+  const endpoint =
+    runtime.mode === 'http' ? `http://${config.httpHost}:${String(runtime.port)}/mcp` : 'stdio';
+  io.stderr(`mcp-proxmox-rest v${CLI_VERSION} serving MCP on ${endpoint}\n`);
+  return runtime;
 }
 
 function shouldShowHelp(argv: readonly string[], isTTY: boolean): boolean {
@@ -135,13 +224,49 @@ function isDirectEntrypoint(): boolean {
   return import.meta.url === pathToFileURL(entry).href;
 }
 
-if (isDirectEntrypoint()) {
-  const exitCode = runCli(process.argv.slice(2), {
+function attachShutdownSignals(runtime: RunningMcpRuntime): void {
+  const shutdown = (): void => {
+    void runtime.close().finally(() => process.exit(EXIT_SUCCESS));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+function reportCliFatalError(error: unknown, io: CliRuntimeIo): never {
+  const code = error instanceof ProxmoxSecurityError ? error.exitCode : EXIT_CONFIG;
+  const message = error instanceof Error ? error.message : String(error);
+  io.stderr(`ERROR: ${message}\n`);
+  process.exit(code);
+}
+
+async function runDirectServe(args: readonly string[], io: CliRuntimeIo): Promise<void> {
+  try {
+    const runtime = await runServeAsync(args, io);
+    if (runtime === null) {
+      process.exit(EXIT_SUCCESS);
+    }
+    attachShutdownSignals(runtime);
+  } catch (error) {
+    reportCliFatalError(error, io);
+  }
+}
+
+async function runDirectMain(): Promise<void> {
+  const args = process.argv.slice(2);
+  const io: CliRuntimeIo = {
     isTTY: Boolean(process.stdin.isTTY),
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
-  });
-  process.exit(exitCode);
+  };
+  if (args[0] === 'serve') {
+    await runDirectServe(args.slice(1), io);
+    return;
+  }
+  process.exit(runCli(args, io));
+}
+
+if (isDirectEntrypoint()) {
+  void runDirectMain();
 }
 // Stryker restore all
 /* v8 ignore stop */

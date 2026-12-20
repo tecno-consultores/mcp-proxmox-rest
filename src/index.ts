@@ -198,3 +198,41 @@ export {
 } from './services/complianceExport.js';
 export { createWave3Handlers, type Wave3HandlersDeps } from './mcp/wave3Handlers.js';
 export { CLI_SUBCOMMANDS } from './cli/commands.js';
+export { PACKAGE_VERSION } from './version.js';
+export {
+  MAX_UPID_POLLS,
+  pollUpidTask,
+  type UpidPollOptions,
+  type UpidPollResult,
+} from './proxmox/upidPoller.js';
+export {
+  TargetClientPool,
+  collectLiveCisInput,
+  collectLiveComponents,
+  collectLiveFleetSnapshot,
+  collectLiveTaskLogs,
+  type TargetClientPoolOptions,
+  type TaskLogsCollection,
+  type TaskLogsQueryOptions,
+} from './proxmox/liveCollector.js';
+export {
+  createLiveRoHandlers,
+  resolveContextTarget,
+  type LiveRoHandlersDeps,
+} from './mcp/liveRoHandlers.js';
+export {
+  createLiveMutationHandlers,
+  type LiveMutationHandlersDeps,
+} from './mcp/liveMutationHandlers.js';
+export {
+  createFullRuntimeHandlers,
+  loadRuntimeConfigFromEnv,
+  startMcpRuntime,
+  type EnvMap,
+  type FullRuntimeHandlersDeps,
+  type RunningMcpRuntime,
+  type RuntimeConfig,
+  type RuntimeTransportMode,
+  type StartRuntimeOptions,
+} from './runtime/bootstrap.js';
+export { parseServeFlags, runServeAsync, type ServeFlags } from './cli.js';

@@ -3,7 +3,7 @@
 
 import * as http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CLI_VERSION } from '../cli.js';
+import { PACKAGE_VERSION } from '../version.js';
 import {
   MCP_SCOPES,
   authenticateHttpRequest,
@@ -150,7 +150,7 @@ function handlePublicGetRoute(
     sendJson(res, 200, {
       status: 'ok',
       service: '@sinfallas/mcp-proxmox-rest',
-      version: CLI_VERSION,
+      version: PACKAGE_VERSION,
     });
     return true;
   }
