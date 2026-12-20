@@ -9,7 +9,7 @@
 
 services:
   mcp-proxmox-rest:
-    image: ghcr.io/tecno-consultores/mcp-proxmox-rest:1.0.0
+    image: mcp-proxmox-rest:local
     build:
       context: .
       dockerfile: Dockerfile

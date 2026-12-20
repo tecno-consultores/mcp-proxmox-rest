@@ -9,6 +9,10 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+### Cambiado
+- Se reemplazó la referencia obsoleta `ghcr.io/tecno-consultores/mcp-proxmox-rest:1.0.0` en `docker-compose.yml` por `mcp-proxmox-rest:local` acorde con la política 100% local Docker Regla Cero.
+- Se actualizaron `SECURITY.md` y `SECURITY.es.md` para reflejar `v1.1.x (GA)`, PDM solo lectura (`:8443`), tag protegido `pinned`, `34` patrones de redacción y descubrimiento OIDC JWKS.
+
 ## [1.1.0] - 2026-12-20
 
 ### Agregado
