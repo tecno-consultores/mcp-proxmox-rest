@@ -25,6 +25,54 @@ export interface StreamableHttpServerOptions {
 const DEFAULT_ALLOWED_HOSTS: readonly string[] = Object.freeze(['127.0.0.1', 'localhost', '[::1]']);
 const MAX_BODY_BYTES = 1_048_576;
 
+export const OSHP_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+});
+
+class HttpRedMetrics {
+  private requestsTotal = 0;
+  private errorsTotal = 0;
+  private durationMsSum = 0;
+  private durationMsCount = 0;
+
+  public record(statusCode: number, durationMs: number): void {
+    this.requestsTotal += 1;
+    if (statusCode >= 400) {
+      this.errorsTotal += 1;
+    }
+    this.durationMsSum += Math.max(0, durationMs);
+    this.durationMsCount += 1;
+  }
+
+  public renderPrometheus(): string {
+    return [
+      '# HELP mcp_proxmox_http_requests_total Total HTTP requests handled.',
+      '# TYPE mcp_proxmox_http_requests_total counter',
+      `mcp_proxmox_http_requests_total ${this.requestsTotal}`,
+      '# HELP mcp_proxmox_http_errors_total Total HTTP 4xx/5xx error responses.',
+      '# TYPE mcp_proxmox_http_errors_total counter',
+      `mcp_proxmox_http_errors_total ${this.errorsTotal}`,
+      '# HELP mcp_proxmox_http_request_duration_ms_sum Cumulative HTTP request duration in ms.',
+      '# TYPE mcp_proxmox_http_request_duration_ms_sum counter',
+      `mcp_proxmox_http_request_duration_ms_sum ${this.durationMsSum.toFixed(3)}`,
+      '# HELP mcp_proxmox_http_request_duration_ms_count Observed HTTP request count.',
+      '# TYPE mcp_proxmox_http_request_duration_ms_count counter',
+      `mcp_proxmox_http_request_duration_ms_count ${this.durationMsCount}`,
+      '',
+    ].join('\n');
+  }
+}
+
+function applyOshpHeaders(res: http.ServerResponse): void {
+  for (const [header, value] of Object.entries(OSHP_SECURITY_HEADERS)) {
+    res.setHeader(header, value);
+  }
+}
+
 function sendJson(
   res: http.ServerResponse,
   status: number,
@@ -32,11 +80,24 @@ function sendJson(
   extraHeaders: Readonly<Record<string, string>> = {}
 ): void {
   res.writeHead(status, {
+    ...OSHP_SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     ...extraHeaders,
   });
   res.end(JSON.stringify(body));
+}
+
+function sendUnauthorized(res: http.ServerResponse, options: StreamableHttpServerOptions): void {
+  const origin = options.resourceOrigin ?? 'http://127.0.0.1';
+  sendJson(
+    res,
+    401,
+    { error: 'UNAUTHORIZED' },
+    {
+      'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+    }
+  );
 }
 
 export function normalizeHostHeader(rawHost: string | undefined): string {
@@ -161,6 +222,29 @@ function handlePublicGetRoute(
   return false;
 }
 
+async function handleMetricsEndpoint(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  options: StreamableHttpServerOptions,
+  metrics: HttpRedMetrics
+): Promise<void> {
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+    return;
+  }
+  const principal = await authenticateHttpRequestAsync(req.headers.authorization, options.auth);
+  if (principal === null) {
+    sendUnauthorized(res, options);
+    return;
+  }
+  res.writeHead(200, {
+    ...OSHP_SECURITY_HEADERS,
+    'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(metrics.renderPrometheus());
+}
+
 async function handleMcpEndpoint(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -172,15 +256,7 @@ async function handleMcpEndpoint(
   }
   const principal = await authenticateHttpRequestAsync(req.headers.authorization, options.auth);
   if (principal === null) {
-    const origin = options.resourceOrigin ?? 'http://127.0.0.1';
-    sendJson(
-      res,
-      401,
-      { error: 'UNAUTHORIZED' },
-      {
-        'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
-      }
-    );
+    sendUnauthorized(res, options);
     return;
   }
   await handleAuthorizedMcpPost(req, res, principal, options);
@@ -203,17 +279,18 @@ function extractPathname(rawUrl: string | undefined): string {
   return qIdx === -1 ? value : value.slice(0, qIdx);
 }
 
-async function routeHttpRequest(
+async function dispatchAuthorizedPath(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  options: StreamableHttpServerOptions
+  options: StreamableHttpServerOptions,
+  metrics: HttpRedMetrics
 ): Promise<void> {
-  if (!isRequestSourceAllowed(req, options)) {
-    sendJson(res, 403, { error: 'FORBIDDEN_HOST_OR_CLIENT' });
-    return;
-  }
   const pathname = extractPathname(req.url);
   if (req.method === 'GET' && handlePublicGetRoute(pathname, res, options)) {
+    return;
+  }
+  if (pathname === '/metrics') {
+    await handleMetricsEndpoint(req, res, options, metrics);
     return;
   }
   if (pathname === '/mcp') {
@@ -223,9 +300,28 @@ async function routeHttpRequest(
   sendJson(res, 404, { error: 'NOT_FOUND' });
 }
 
+async function routeHttpRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  options: StreamableHttpServerOptions,
+  metrics: HttpRedMetrics
+): Promise<void> {
+  applyOshpHeaders(res);
+  if (!isRequestSourceAllowed(req, options)) {
+    sendJson(res, 403, { error: 'FORBIDDEN_HOST_OR_CLIENT' });
+    return;
+  }
+  await dispatchAuthorizedPath(req, res, options, metrics);
+}
+
 export function createStreamableHttpServer(options: StreamableHttpServerOptions): http.Server {
+  const metrics = new HttpRedMetrics();
   return http.createServer((req, res) => {
-    void routeHttpRequest(req, res, options).catch(() => {
+    const startedAt = performance.now();
+    res.once('finish', () => {
+      metrics.record(res.statusCode, performance.now() - startedAt);
+    });
+    void routeHttpRequest(req, res, options, metrics).catch(() => {
       /* v8 ignore next 3 */
       if (!res.headersSent) {
         sendJson(res, 500, { error: 'INTERNAL_SERVER_ERROR' });

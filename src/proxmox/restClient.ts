@@ -4,7 +4,7 @@
 import type * as tls from 'node:tls';
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import type { FleetTarget } from '../config/inventory.js';
-import { EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { redactString } from '../security/redactor.js';
 import {
   validateTargetUrl,
@@ -172,6 +172,13 @@ export class ProxmoxRestClient {
     return this.requestJson('GET', apiPath);
   }
 
+  public async getText(apiPath: string, maxBytes = 8 * 1024 * 1024): Promise<string> {
+    const targetUrl = buildApiUrl(this.target.host, apiPath);
+    validateTargetUrl(targetUrl, this.config.urlPolicy);
+    this.config.breaker.assertCanExecute();
+    return this.executeTextRequest(targetUrl, maxBytes);
+  }
+
   public async postJson(
     apiPath: string,
     body?: Readonly<Record<string, unknown>>
@@ -240,5 +247,50 @@ export class ProxmoxRestClient {
     const payload = parseJsonPayload(bodyText, status);
     this.config.breaker.recordSuccess();
     return payload;
+  }
+
+  private async executeTextRequest(targetUrl: string, maxBytes: number): Promise<string> {
+    try {
+      const response = await this.config.fetchFn(targetUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: this.authHeader,
+          Accept: 'text/javascript, text/plain, */*',
+          'Accept-Encoding': 'gzip',
+        },
+        signal: AbortSignal.timeout(this.config.timeoutMs),
+        dispatcher: this.dispatcher,
+      });
+      const bodyText = await response.text();
+      return this.handleTextResponse(response.status, response.ok, bodyText, maxBytes);
+    } catch (error) {
+      this.config.breaker.recordFailure();
+      throw toRedactedTransportError(error);
+    }
+  }
+
+  private handleTextResponse(
+    status: number,
+    ok: boolean,
+    bodyText: string,
+    maxBytes: number
+  ): string {
+    if (!ok) {
+      const safeSnippet = redactString(bodyText.slice(0, 200));
+      throw new ProxmoxSecurityError(
+        'TRANSPORT_ERROR',
+        `HTTP ${status} from target '${this.target.id}': ${safeSnippet}`,
+        EXIT_TRANSPORT
+      );
+    }
+    if (Buffer.byteLength(bodyText, 'utf8') > maxBytes) {
+      throw new ProxmoxSecurityError(
+        'RESPONSE_TOO_LARGE',
+        `Target response exceeded ${maxBytes} bytes.`,
+        EXIT_GUARDRAIL
+      );
+    }
+    this.config.breaker.recordSuccess();
+    return bodyText;
   }
 }

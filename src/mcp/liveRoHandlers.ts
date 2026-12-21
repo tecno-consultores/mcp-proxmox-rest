@@ -33,12 +33,24 @@ import {
   type FleetDiagnosticInput,
 } from '../services/diagnostics.js';
 import { auditVmwareMigration, type VmwareMigrationInput } from '../services/vmwareMigration.js';
+import {
+  ProxmoxDocsCache,
+  getProxmoxDocTopic,
+  searchProxmoxDocs,
+  type DocsGroundingDeps,
+  type ProxmoxDocKindFilter,
+  type ProxmoxDocProduct,
+  type ProxmoxDocProductFilter,
+} from '../services/docsGrounding.js';
 import type { ToolOutputEnvelope } from './outputEnvelope.js';
 
 export interface LiveRoHandlersDeps {
   readonly clientPool: TargetClientPool;
   readonly cveOptions?: CveCheckOptions;
   readonly diffOptions?: ConfigDiffOptions;
+  readonly docsCache?: ProxmoxDocsCache;
+  readonly docsFetchFn?: typeof fetch;
+  readonly docsOffline?: boolean;
   readonly nowMs?: () => number;
 }
 
@@ -318,10 +330,157 @@ function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string
   };
 }
 
+function asDocArgString(
+  args: Record<string, unknown>,
+  params: Record<string, unknown>,
+  key: string
+): string {
+  const top = asString(args[key], '').trim();
+  return top !== '' ? top : asString(params[key], '').trim();
+}
+
+function asDocArgNumber(
+  args: Record<string, unknown>,
+  params: Record<string, unknown>,
+  key: string
+): number | undefined {
+  return asOptionalNumber(args[key]) ?? asOptionalNumber(params[key]);
+}
+
+function findPveDocsTarget(
+  ctx: ProxmoxServerContext,
+  requestedId: string
+): FleetTarget | undefined {
+  if (requestedId !== '') {
+    const exact = ctx.inventory.targets.find((t) => t.id === requestedId);
+    return exact?.kind === 'pve' ? exact : undefined;
+  }
+  return ctx.inventory.targets.find((t) => t.kind === 'pve');
+}
+
+function resolveLocalPveSchemaFetcher(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  deps: LiveRoHandlersDeps
+): (() => Promise<string>) | undefined {
+  const requestedId = asString(args.target_id, '').trim();
+  if (requestedId === '' && deps.docsOffline !== true) {
+    return undefined;
+  }
+  const pveTarget = findPveDocsTarget(ctx, requestedId);
+  if (pveTarget === undefined) {
+    return undefined;
+  }
+  return () => deps.clientPool.getClient(pveTarget).getText('/pve-docs/api-viewer/apidoc.js');
+}
+
+function buildDocsGroundingDeps(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  deps: LiveRoHandlersDeps
+): DocsGroundingDeps {
+  const localSchemaFetcher = resolveLocalPveSchemaFetcher(args, ctx, deps);
+  return {
+    ...(deps.docsFetchFn ? { fetchFn: deps.docsFetchFn } : {}),
+    ...(localSchemaFetcher ? { localSchemaFetcher } : {}),
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+  };
+}
+
+function parseProductFilter(raw: string): ProxmoxDocProductFilter | undefined {
+  return raw === 'all' || raw === 'pve' || raw === 'pbs' ? raw : undefined;
+}
+
+function parseSingleProduct(raw: string): ProxmoxDocProduct | undefined {
+  return raw === 'pve' || raw === 'pbs' ? raw : undefined;
+}
+
+function parseKindFilter(raw: string): ProxmoxDocKindFilter | undefined {
+  return raw === 'all' || raw === 'api' || raw === 'guide' ? raw : undefined;
+}
+
+function extractCommonDocsFields(
+  args: Record<string, unknown>,
+  params: Record<string, unknown>,
+  offline: boolean
+): { readonly method?: string; readonly targetId?: string; readonly offline?: boolean } {
+  const method = asDocArgString(args, params, 'method');
+  const targetId = asString(args.target_id, '').trim();
+  return {
+    ...(method !== '' ? { method } : {}),
+    ...(targetId !== '' ? { targetId } : {}),
+    ...(offline ? { offline: true } : {}),
+  };
+}
+
+function buildDocsSearchParams(
+  args: Record<string, unknown>,
+  offline: boolean
+): Parameters<typeof searchProxmoxDocs>[1] {
+  const params = asParams(args);
+  const product = parseProductFilter(asDocArgString(args, params, 'product'));
+  const kind = parseKindFilter(asDocArgString(args, params, 'kind'));
+  const maxResults = asDocArgNumber(args, params, 'max_results');
+  return {
+    query: asDocArgString(args, params, 'query'),
+    ...(product ? { product } : {}),
+    ...(kind ? { kind } : {}),
+    ...(maxResults !== undefined ? { maxResults } : {}),
+    ...extractCommonDocsFields(args, params, offline),
+  };
+}
+
+function buildDocsTopicParams(
+  args: Record<string, unknown>,
+  offline: boolean
+): Parameters<typeof getProxmoxDocTopic>[1] {
+  const params = asParams(args);
+  const product = parseSingleProduct(asDocArgString(args, params, 'product'));
+  const maxCharacters = asDocArgNumber(args, params, 'max_characters');
+  return {
+    docPathOrUrl: asDocArgString(args, params, 'doc_path_or_url'),
+    ...(product ? { product } : {}),
+    ...(maxCharacters !== undefined ? { maxCharacters } : {}),
+    ...extractCommonDocsFields(args, params, offline),
+  };
+}
+
+function buildDocsGroundingHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
+  const cache = deps.docsCache ?? new ProxmoxDocsCache();
+  const offline = deps.docsOffline === true;
+  return {
+    proxmox_search_docs: async (args, ctx) => {
+      const data = await searchProxmoxDocs(
+        cache,
+        buildDocsSearchParams(args, offline),
+        buildDocsGroundingDeps(args, ctx, deps)
+      );
+      return okEnvelope(
+        'proxmox_search_docs',
+        `Returned ${String(data.total_returned)} Proxmox doc match(es) (${String(data.source)}).`,
+        data
+      );
+    },
+    proxmox_get_doc_topic: async (args, ctx) => {
+      const data = await getProxmoxDocTopic(
+        cache,
+        buildDocsTopicParams(args, offline),
+        buildDocsGroundingDeps(args, ctx, deps)
+      );
+      return okEnvelope(
+        'proxmox_get_doc_topic',
+        `Fetched Proxmox ${String(data.kind)} documentation topic.`,
+        data
+      );
+    },
+  };
+}
+
 export function createLiveRoHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
   return {
     ...buildDiagnosticRoHandlers(deps),
     ...buildPbsAndQueryHandlers(deps),
     ...buildAuditAndMigrationHandlers(deps),
+    ...buildDocsGroundingHandlers(deps),
   };
 }

@@ -1,0 +1,57 @@
+{
+  "rules_sets": [
+    {
+      "kind": "layers",
+      "root": "src",
+      "layers": ["cli", "runtime", "mcp", "semaphore", "config", "security"]
+    },
+    {
+      "kind": "forbidden",
+      "rules": [
+        {
+          "source": "src/security",
+          "forbidden": [
+            "src/config",
+            "src/services",
+            "src/proxmox",
+            "src/semaphore",
+            "src/mcp",
+            "src/runtime",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/config",
+          "forbidden": [
+            "src/services",
+            "src/proxmox",
+            "src/semaphore",
+            "src/mcp",
+            "src/runtime",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/services",
+          "forbidden": ["src/semaphore", "src/mcp", "src/runtime", "src/cli", "src/server.ts", "src/cli.ts"]
+        },
+        {
+          "source": "src/proxmox",
+          "forbidden": ["src/semaphore", "src/mcp", "src/runtime", "src/cli", "src/server.ts", "src/cli.ts"]
+        },
+        {
+          "source": "src/semaphore",
+          "forbidden": ["src/mcp", "src/runtime", "src/cli", "src/server.ts", "src/cli.ts"]
+        },
+        {
+          "source": "src/mcp",
+          "forbidden": ["src/runtime", "src/cli", "src/cli.ts"]
+        }
+      ]
+    }
+  ]
+}

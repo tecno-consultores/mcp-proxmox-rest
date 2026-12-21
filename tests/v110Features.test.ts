@@ -975,13 +975,13 @@ targets:
     ) as { metadata: Array<{ 'qa-11x': { version: string } }> };
     const publisherSh = fs.readFileSync(path.join(root, 'scripts/publicar-mcp.sh'), 'utf8');
 
-    expect(PACKAGE_VERSION).toBe('1.1.0');
-    expect(pkg.version).toBe('1.1.0');
-    expect(srv.version).toBe('1.1.0');
+    expect(PACKAGE_VERSION).toBe('1.2.0');
+    expect(pkg.version).toBe(PACKAGE_VERSION);
+    expect(srv.version).toBe(PACKAGE_VERSION);
     expect(srv.name).toBe(pkg.mcpName);
     expect(srv.packages[0]?.registryType).toBe('npm');
-    expect(srv.packages[0]?.version).toBe('1.1.0');
-    expect(calm.metadata[0]?.['qa-11x'].version).toBe('1.1.0');
+    expect(srv.packages[0]?.version).toBe(PACKAGE_VERSION);
+    expect(calm.metadata[0]?.['qa-11x'].version).toBe(PACKAGE_VERSION);
     expect(fs.existsSync(path.join(root, '.github/workflows/release.yml'))).toBe(false);
     expect(fs.existsSync(path.join(root, '.gitlab-ci.yml'))).toBe(false);
     expect(publisherSh).toContain('mcp-publisher');
@@ -993,6 +993,7 @@ targets:
       'scripts/limpieza.sh',
       'scripts/verificar-secretos.sh',
       'scripts/publicar-mcp.sh',
+      'scripts/actualizar-grafos-graphify.sh',
     ]) {
       expect(fs.statSync(path.join(root, script)).mode & 0o111).toBeGreaterThan(0);
     }

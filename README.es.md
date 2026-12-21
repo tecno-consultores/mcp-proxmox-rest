@@ -11,19 +11,20 @@ Gemelo arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/te
 
 ---
 
-## Estado (`v1.1.0` GA — Certificado QA-11X Enterprise)
+## Estado (`v1.2.0` GA — Certificado QA-11X Enterprise)
 
-Los `32` requisitos EARS (`REQ-001..REQ-032`) y las **`26/26` tools MCP en vivo** están implementados, conectados a los colectores HTTPS REST PVE/PBS/PDM, callbacks Safe Mode en vivo por defecto, autenticación HTTP OIDC JWKS multi-tenant, subcomandos CLI de producción y manifiesto `server.json` del Official MCP Registry, certificados bajo QA-11X Enterprise (`63/63` pruebas en `17` suites, `99.93%` cobertura de líneas / `97.94%`+ ramas / `99.77%` funciones, `80.63%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `7/6/3` verificado).
+Los `41` requisitos EARS (`REQ-001..REQ-041`) y las **`28/28` tools MCP en vivo** están implementados, conectados a los colectores HTTPS REST PVE/PBS/PDM, grounding oficial de documentación PVE/PBS (`apidoc.js` + capítulos HTML con soporte *air-gap* desde nodo PVE local), callbacks Safe Mode en vivo por defecto, autenticación HTTP OIDC JWKS multi-tenant con cabeceras OWASP OSHP y telemetría Prometheus RED `/metrics`, subcomandos CLI de producción y manifiesto `server.json` del Official MCP Registry, certificados bajo QA-11X Enterprise (`84/84` pruebas en `21` suites, `99.89%` cobertura de líneas / `97.87%` ramas / `99.65%` funciones, `81.14%` Stryker MSI, `0` warnings ESLint con `CC <= 5`, `0` hallazgos STIG/OWASP, `0` hallazgos Trivy HIGH/CRITICAL y FINOS CALM `8/7/3` verificado).
 
 - **Documentación Técnica en Vivo (`docs-11x`):** [docs-11x.tecnoconsultores.net/es/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/) ([EN](https://docs-11x.tecnoconsultores.net/proxmox-mcp/))
 - **Blueprint Arquitectónico:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
-- **Specs Aprobadas (`32/32` `PASS`):**
+- **Specs Aprobadas (`41/41` `PASS`):**
   - [v010-foundation-security-and-clients.spec.md](docs/specs/features/v010-foundation-security-and-clients.spec.md) (`REQ-001..005`, `REQ-008`, `REQ-010`)
   - [v020-mcp-transport-rbac-and-profiles.spec.md](docs/specs/features/v020-mcp-transport-rbac-and-profiles.spec.md) (`REQ-006`, `REQ-007`, `REQ-009`)
   - [v025-ro-diagnostics-cis-cve-drift-migration.spec.md](docs/specs/features/v025-ro-diagnostics-cis-cve-drift-migration.spec.md) (`REQ-011..REQ-016`)
   - [v030-safemode-semaphore-sarif-and-cli.spec.md](docs/specs/features/v030-safemode-semaphore-sarif-and-cli.spec.md) (`REQ-017..REQ-020`)
   - [v101-live-runtime-collector-and-release.spec.md](docs/specs/features/v101-live-runtime-collector-and-release.spec.md) (`REQ-021..REQ-026`)
   - [v110-live-runtime-cli-oidc-pdm-and-registry.spec.md](docs/specs/features/v110-live-runtime-cli-oidc-pdm-and-registry.spec.md) (`REQ-027..REQ-032`)
+  - [v120-proxmox-docs-grounding.spec.md](docs/specs/features/v120-proxmox-docs-grounding.spec.md) (`REQ-033..REQ-041`)
 - **Despliegue Producción y MCP Registry (100% Docker Local):** [server.json](server.json) · [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Publicador Docker Local](scripts/publicar-mcp.sh)
 - **Índice Maestro v1.0.0:** [docs/specs/features/v100-mcp-proxmox-rest-core.spec.md](docs/specs/features/v100-mcp-proxmox-rest-core.spec.md) (`SUPERSEDED` por oleadas `v010`/`v020`/`v025`/`v030`)
 - **Modelo FINOS CALM:** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
@@ -35,9 +36,10 @@ Los `32` requisitos EARS (`REQ-001..REQ-032`) y las **`26/26` tools MCP en vivo*
 
 ---
 
-## Capacidades `v1.1.0`
+## Capacidades `v1.2.0`
 
-- **26 Tools SRE orientadas a intención (`21` RO/plan/export + `5` mutaciones *opt-in fail-closed*)** organizadas en **5 perfiles** (`full`, `sre-ro`, `secops-audit`, `pbs-backup`, `vmware-migration`).
+- **28 Tools SRE orientadas a intención (`23` RO/plan/export + `5` mutaciones *opt-in fail-closed*)** organizadas en **5 perfiles** (`full`, `sre-ro`, `secops-audit`, `pbs-backup`, `vmware-migration`).
+- **Grounding de Documentación Oficial Proxmox (API + Manuales):** parser sin `eval` para esquemas `apidoc.js` de PVE y PBS, caché en memoria `24h` con coalescing, respaldo *air-gap* contra el nodo PVE local (`:8006/pve-docs/api-viewer/apidoc.js`) y extracción HTML anti-SSRF (`proxmox_search_docs`, `proxmox_get_doc_topic`).
 - **Diagnóstico de Flota Multi-Clúster:** quorum Corosync, salud Ceph/ZFS/SMART, discos huérfanos, snapshots vencidos, margen HA N+1 y cobertura real RPO/verify en PBS.
 - **Benchmark CIS/Hardening PVE + PBS (30 directivas) e Inteligencia CVE NVD:** *fail-closed* en HTTP `403`, soporte *air-gap* (`PROXMOX_OFFLINE=true`) y detección de *drift* firmada con Ed25519.
 - **Auditoría de Migración VMware → Proxmox:** validación pre/post migración (VirtIO/SCSI/EFI, VLAN/SDN, storage, guest-agent, primer backup PBS).

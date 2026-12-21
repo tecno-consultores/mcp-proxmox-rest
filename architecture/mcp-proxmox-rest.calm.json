@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.24",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -25,7 +25,7 @@
       "unique-id": "mcp-proxmox-rest-server",
       "node-type": "service",
       "name": "mcp-proxmox-rest Runtime (@sinfallas/mcp-proxmox-rest)",
-      "description": "Stateless TypeScript/Node >=20.19 MCP server and CLI lifecycle manager (26 tools: 21 RO/plan/export + 5 opt-in fail-closed mutations), zero external DB, zero SSH, strict Zod output validation, circuit breakers, SSRF guard, and recursive secret redaction."
+      "description": "Stateless TypeScript/Node >=20.19 MCP server and CLI lifecycle manager (28 tools: 23 RO/plan/export + 5 opt-in fail-closed mutations), official PVE/PBS API docs grounding, OWASP OSHP headers, Prometheus RED telemetry, zero external DB, zero SSH, strict Zod output validation, circuit breakers, SSRF guard, and recursive secret redaction."
     },
     {
       "unique-id": "local-fleet-inventory",
@@ -56,6 +56,12 @@
       "node-type": "system",
       "name": "Opt-In NIST NVD v2.0 CVE Feed (Air-Gap Bypassable)",
       "description": "Optional external NVD v2.0 CPE feed merged with bundled offline PVE/PBS CVE advisories; completely disabled when PROXMOX_OFFLINE=true."
+    },
+    {
+      "unique-id": "proxmox-docs-portal",
+      "node-type": "system",
+      "name": "Official Proxmox VE & PBS Docs Portal (Air-Gap & Local-Node Bypassable)",
+      "description": "Optional read-only HTTPS access to pve.proxmox.com/pve-docs/ and pbs.proxmox.com/docs/ (apidoc.js JSON schema and HTML chapters) protected by strict DNS/SSRF guards and bypassed via local PVE node or offline index when PROXMOX_OFFLINE=true."
     }
   ],
   "relationships": [
@@ -118,6 +124,16 @@
           "destination": { "node": "nvd-cve-feed" }
         }
       }
+    },
+    {
+      "unique-id": "rel-mcp-to-proxmox-docs",
+      "description": "Opt-in HTTPS read-only lookup of official PVE/PBS apidoc.js schemas and Admin Guide chapters guarded by strict DNS/SSRF allowlists and disabled in air-gap mode (PROXMOX_OFFLINE=true).",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "proxmox-docs-portal" }
+        }
+      }
     }
   ],
   "controls": {
@@ -146,7 +162,7 @@
     },
     "fail-closed-readonly-and-safe-mode": {
       "enabled": true,
-      "description": "Enforce read-only default (21/26 tools) and fail-closed triple-lock Safe Mode mutations with pre-change snapshot/backup, protected-tag lock, IaC drift guard, and rollback.",
+      "description": "Enforce read-only default (23/28 tools) and fail-closed triple-lock Safe Mode mutations with pre-change snapshot/backup, protected-tag lock, IaC drift guard, and rollback.",
       "requirements": [
         {
           "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
@@ -185,13 +201,15 @@
         "mcp-proxmox-rest-server",
         "proxmox-ve-fleet",
         "proxmox-backup-server",
-        "nvd-cve-feed"
+        "nvd-cve-feed",
+        "proxmox-docs-portal"
       ],
       "relationships": [
         "rel-client-to-mcp",
         "rel-mcp-to-pve",
         "rel-mcp-to-pbs",
-        "rel-mcp-to-nvd"
+        "rel-mcp-to-nvd",
+        "rel-mcp-to-proxmox-docs"
       ]
     }
   }

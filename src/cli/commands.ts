@@ -18,6 +18,11 @@ import {
   EXIT_TRANSPORT,
   ProxmoxSecurityError,
 } from '../security/errors.js';
+import {
+  MAX_APIDOC_BYTES,
+  assertAllowedApiDocUrl,
+  safeExternalFetch,
+} from '../security/externalFetch.js';
 import { evaluateCisAudit } from '../services/cisAudit.js';
 import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
 
@@ -205,10 +210,32 @@ async function probeTargetVersion(
   }
 }
 
+type DocsReachability = boolean | 'skipped_offline';
+
+async function probeDocsReachability(
+  offline: boolean,
+  docsFetchFn?: typeof fetch
+): Promise<DocsReachability> {
+  if (offline) {
+    return 'skipped_offline';
+  }
+  try {
+    const res = await safeExternalFetch(assertAllowedApiDocUrl('pve'), {
+      timeoutMs: 5_000,
+      maxBytes: MAX_APIDOC_BYTES,
+      ...(docsFetchFn ? { fetchFn: docsFetchFn } : {}),
+    });
+    return res.status === 200;
+  } catch {
+    return false;
+  }
+}
+
 function buildDoctorLiveReport(
   inv: InventoryAuditResult,
   probes: readonly LiveProbeEntry[],
-  allReachable: boolean
+  allReachable: boolean,
+  docsReachable: DocsReachability
 ): Record<string, unknown> {
   return {
     status: allReachable ? 'OK' : 'DEGRADED',
@@ -218,6 +245,7 @@ function buildDoctorLiveReport(
     subcommands: CLI_SUBCOMMANDS.length,
     inventory_status: inv.status,
     targets: inv.targets,
+    docs_reachable: docsReachable,
     live_probes: probes,
   };
 }
@@ -226,21 +254,54 @@ function shouldRunLiveDoctor(args: readonly string[], inv: InventoryAuditResult)
   return args.includes('--live') && inv.inventory !== undefined && inv.status !== 'ERROR';
 }
 
+export interface DoctorAsyncOptions {
+  readonly clientOptions?: ProxmoxRestClientOptions;
+  readonly docsFetchFn?: typeof fetch;
+}
+
+function isDoctorOffline(args: readonly string[], env: CliEnvMap): boolean {
+  return args.includes('--offline') || getEnvTrimmed(env, 'PROXMOX_OFFLINE') === 'true';
+}
+
+function isDoctorAsyncOptions(
+  input: ProxmoxRestClientOptions | DoctorAsyncOptions
+): input is DoctorAsyncOptions {
+  return 'clientOptions' in input || 'docsFetchFn' in input;
+}
+
+function resolveDoctorAsyncOptions(
+  input: ProxmoxRestClientOptions | DoctorAsyncOptions | undefined
+): DoctorAsyncOptions {
+  if (input === undefined) {
+    return {};
+  }
+  return isDoctorAsyncOptions(input) ? input : { clientOptions: input };
+}
+
 export async function runDoctorAsync(
   args: readonly string[],
   io: SubcommandIo,
   env?: CliEnvMap,
-  clientOptions?: ProxmoxRestClientOptions
+  clientOptions?: ProxmoxRestClientOptions | DoctorAsyncOptions
 ): Promise<number> {
   const effectiveEnv = env ?? process.env;
   const inv = inspectInventoryForDoctor(effectiveEnv);
   if (!shouldRunLiveDoctor(args, inv)) {
     return runDoctor(io, effectiveEnv);
   }
-  const pool = new TargetClientPool({ env: effectiveEnv, clientOptions: clientOptions ?? {} });
-  const probes = await Promise.all(inv.inventory!.targets.map((t) => probeTargetVersion(t, pool)));
+  const resolved = resolveDoctorAsyncOptions(clientOptions);
+  const pool = new TargetClientPool({
+    env: effectiveEnv,
+    clientOptions: resolved.clientOptions ?? {},
+  });
+  const [probes, docsReachable] = await Promise.all([
+    Promise.all(inv.inventory!.targets.map((t) => probeTargetVersion(t, pool))),
+    probeDocsReachability(isDoctorOffline(args, effectiveEnv), resolved.docsFetchFn),
+  ]);
   const allReachable = probes.every((p) => p.reachable);
-  io.stdout(`${JSON.stringify(buildDoctorLiveReport(inv, probes, allReachable), null, 2)}\n`);
+  io.stdout(
+    `${JSON.stringify(buildDoctorLiveReport(inv, probes, allReachable, docsReachable), null, 2)}\n`
+  );
   return allReachable ? EXIT_SUCCESS : EXIT_TRANSPORT;
 }
 

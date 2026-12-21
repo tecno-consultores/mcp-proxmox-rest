@@ -30,6 +30,6 @@
 
 | REQ-ID | Priority | Status | Implementation | Verification Test | Notes |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| REQ-006 | MUST | PASS | `src/server.ts:L148` | `tests/serverContract.test.ts:L49` | Exact `26` tools (`21` RO + `5` mutations), annotations, Zod dual `content`+`structuredContent` |
+| REQ-006 | MUST | PASS | `src/server.ts:L155` | `tests/serverContract.test.ts:L49` | Original `26`-tool surface expanded to `28` (`23` RO + `5` mutations) via approved `v1.2.0` `REQ-035` (`DELTA-APPROVED`) |
 | REQ-007 | MUST | PASS | `src/mcp/toolCatalog.ts:L324` | `tests/serverContract.test.ts:L81` | `5` profiles intersected with RBAC principal scopes (`QA-CONTRACT-SDK-01`) |
 | REQ-009 | MUST | PASS | `src/mcp/httpTransport.ts:L226` | `tests/httpTransport.test.ts:L64` | Stateless Streamable HTTP `/mcp`, `/healthz`, RFC 9728, Host/CIDR, ES256/RS256 JWT & scoped tokens |

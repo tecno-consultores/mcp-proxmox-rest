@@ -46,7 +46,7 @@ async function connectTestClient(options: ProxmoxServerOptions) {
 }
 
 describe('REQ-006 & REQ-007: MCP SDK InMemoryTransport contract (QA-CONTRACT-SDK-01)', () => {
-  it('REQ-006: exposes exactly 26 tools (21 RO/plan/export + 5 mutations) with explicit annotations', async () => {
+  it('REQ-006: exposes exactly 28 tools (23 RO/plan/export + 5 mutations) with explicit annotations', async () => {
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(MAX_MCP_TOOLS);
     expect(MUTATION_TOOL_NAMES.size).toBe(5);
 
@@ -56,7 +56,7 @@ describe('REQ-006 & REQ-007: MCP SDK InMemoryTransport contract (QA-CONTRACT-SDK
     });
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(26);
+      expect(listed.tools).toHaveLength(28);
       for (const tool of listed.tools) {
         expect(tool.annotations).toBeDefined();
         expect(tool.outputSchema).toBeDefined();
@@ -96,6 +96,8 @@ describe('REQ-006 & REQ-007: MCP SDK InMemoryTransport contract (QA-CONTRACT-SDK
       const listed = await secClient.listTools();
       const names = listed.tools.map((t) => t.name);
       expect(names).toContain('proxmox_run_cis_audit');
+      expect(names).toContain('proxmox_search_docs');
+      expect(names).toContain('proxmox_get_doc_topic');
       expect(names).not.toContain('proxmox_apply_planned_change');
       expect(names).not.toContain('proxmox_semaphore_run_template');
     } finally {

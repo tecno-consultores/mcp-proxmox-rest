@@ -176,8 +176,8 @@ function buildLiveMockFetch(mutations: Array<{ method: string; url: string }>): 
   };
 }
 
-describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootstrap & CLI serve', () => {
-  it('REQ-022 & REQ-023: wires all 26/26 MCP tools with zero NOT_CONFIGURED stubs and enforces Safe Mode gates', async () => {
+describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootstrap & CLI serve', () => {
+  it('REQ-022 & REQ-023: wires all 28/28 MCP tools with zero NOT_CONFIGURED stubs and enforces Safe Mode gates', async () => {
     const dir = makeTempDir();
     const baselinePath = path.join(dir, 'golden.json');
     saveGoldenSnapshot0600(baselinePath, { quorate: true });
@@ -201,7 +201,7 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
       nowMs: () => 1_766_000_000_000,
     });
 
-    // Verify 100% of ALL_TOOL_DESCRIPTORS (26/26) have registered handlers
+    // Verify 100% of ALL_TOOL_DESCRIPTORS (28/28) have registered handlers
     expect(Object.keys(handlers)).toHaveLength(ALL_TOOL_DESCRIPTORS.length);
     for (const desc of ALL_TOOL_DESCRIPTORS) {
       expect(handlers[desc.name]).toBeDefined();
@@ -223,7 +223,7 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
     await client.connect(ct);
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(26);
+      expect(listed.tools).toHaveLength(28);
 
       // Exercise all 9 newly wired RO tools + list_targets + query_readonly + 360 + cis + cves + diff + blast + vmware
       const roCalls: Array<{ name: string; args: Record<string, unknown> }> = [
@@ -602,7 +602,7 @@ describe('REQ-022..REQ-026: Full 26/26 live MCP tools, stdio/HTTP runtime bootst
     expect(edgeCfg.allowedCidrs).toBeUndefined();
     expect(edgeCfg.approvalMode).toBe('auto');
     expect(edgeCfg.semaphoreClient).toBeDefined();
-    expect(Object.keys(createFullRuntimeHandlers(loaded))).toHaveLength(26);
+    expect(Object.keys(createFullRuntimeHandlers(loaded))).toHaveLength(28);
 
     // Live HTTP runtime with explicit httpAllowedHosts & httpAllowedClientCidrs
     const restrictedHttp = await startMcpRuntime({

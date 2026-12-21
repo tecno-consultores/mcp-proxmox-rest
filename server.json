@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-proxmox-rest",
   "title": "Proxmox VE & PBS REST MCP",
-  "description": "Zero-trust Proxmox VE/PBS/PDM HTTPS REST MCP: 26 tools, 30 CIS, Safe Mode, OIDC JWKS & SARIF.",
-  "version": "1.1.0",
+  "description": "Zero-trust Proxmox VE/PBS/PDM HTTPS REST MCP: 28 tools, API docs grounding, 30 CIS, Safe Mode, OIDC JWKS & SARIF.",
+  "version": "1.2.0",
   "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-proxmox-rest",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -53,7 +53,7 @@
         },
         {
           "name": "PROXMOX_OFFLINE",
-          "description": "Disable external HTTPS calls (NVD CVE feed, remote OIDC JWKS) for air-gapped environments.",
+          "description": "Disable external HTTPS calls (NVD CVE feed, remote OIDC JWKS, public Proxmox docs) for air-gapped environments.",
           "isRequired": false,
           "isSecret": false,
           "default": "false",

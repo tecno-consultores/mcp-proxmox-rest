@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
 
-.PHONY: help lint unit mutation security pack clean all \
+.PHONY: help lint unit mutation security pack chaos clean all \
 	qa-install qa-lock qa-build qa-lint qa-format qa-typecheck qa-unit \
-	qa-mutation qa-security qa-pack qa-all
+	qa-mutation qa-security qa-pack qa-chaos qa-all
 
 NODE_IMAGE := sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
 QA_UID := $(shell id -u)
@@ -32,7 +32,8 @@ help:
 	@echo "  make qa-unit         Run Vitest suite with >=95% per-file coverage thresholds"
 	@echo "  make qa-mutation     Run Stryker mutation testing (MSI >= 80%)"
 	@echo "  make qa-security     Run pnpm audit --prod, offline secret scan & Trivy IaC/CVE audit"
-	@echo "  make qa-pack         Verify npm pack --dry-run and isolated .tgz CLI smoke test"
+	@echo "  make qa-chaos        Run L12 Chaos fault-injection & Prometheus RED telemetry suite"
+	@echo "  make qa-pack         Verify npm pack --dry-run and isolated --prod (--no-dev) .tgz CLI smoke test"
 	@echo "  make qa-all          Run full QA-11X Wave gate (lint, format, unit, pack)"
 	@echo "  make clean           Clean L1 ephemeral caches (preserving reports/ and dist/)"
 
@@ -66,6 +67,9 @@ qa-security:
 	bash ./scripts/verificar-secretos.sh
 	bash ./scripts/auditar-infra.sh
 
+qa-chaos:
+	QA_UID="$(QA_UID)" QA_GID="$(QA_GID)" docker compose -f docker-compose.chaos.yml run --rm -T qa-chaos
+
 qa-pack: qa-build
 	$(COMPOSE_RUN) qa-runner sh -c '\
 		pnpm pack --dry-run && \
@@ -76,17 +80,19 @@ qa-pack: qa-build
 		tar -xzf "$$TGZ" -C "$$TMP_DIR/extract" && \
 		test -f "$$TMP_DIR/extract/package/dist/cli.js" && \
 		test -f "$$TMP_DIR/extract/package/README.md" && \
-		ln -s /app/node_modules "$$TMP_DIR/extract/package/node_modules" && \
+		node -e "const fs=require(\"node:fs\"),path=require(\"node:path\"),pkg=JSON.parse(fs.readFileSync(\"/app/package.json\",\"utf8\")),out=\"$$TMP_DIR/extract/package/node_modules\";fs.mkdirSync(out,{recursive:true});for(const dep of Object.keys(pkg.dependencies||{})){const src=fs.realpathSync(path.join(\"/app/node_modules\",dep)),dst=path.join(out,dep);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.symlinkSync(src,dst);}if(fs.existsSync(path.join(out,\"vitest\"))||fs.existsSync(path.join(out,\"typescript\")))process.exit(1);" && \
 		"$$TMP_DIR/extract/package/dist/cli.js" --version && \
-		"$$TMP_DIR/extract/package/dist/cli.js" --help >/dev/null \
+		"$$TMP_DIR/extract/package/dist/cli.js" --help >/dev/null && \
+		node -e "import(\"$$TMP_DIR/extract/package/dist/index.js\").then(m=>{if(m.MAX_MCP_TOOLS!==28)process.exit(1);})" \
 	'
 
-qa-all: qa-lint qa-format qa-unit qa-pack
+qa-all: qa-lint qa-format qa-unit qa-chaos qa-pack
 
 lint: qa-lint
 unit: qa-unit
 mutation: qa-mutation
 security: qa-security
+chaos: qa-chaos
 pack: qa-pack
 all: qa-all
 

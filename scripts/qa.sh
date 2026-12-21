@@ -52,8 +52,14 @@ case "${cmd}" in
     ;;
   unit) compose_run pnpm run test:unit ;;
   mutation) run_mutation ;;
+  chaos)
+    (
+      cd "${REPO_ROOT}"
+      QA_UID="${QA_UID}" QA_GID="${QA_GID}" docker compose -f docker-compose.chaos.yml run --rm -T qa-chaos
+    )
+    ;;
   pack)
-    compose_run sh -c 'pnpm run build && pnpm pack --dry-run && node dist/cli.js --version && node dist/cli.js --help >/dev/null'
+    compose_run sh -c 'pnpm run build && pnpm pack --dry-run && TMP_DIR=$(mktemp -d /tmp/mcp-proxmox-prod.XXXXXX) && trap "rm -rf $TMP_DIR" EXIT && TGZ=$(pnpm pack --pack-destination "$TMP_DIR" | tail -n 1) && mkdir -p "$TMP_DIR/extract" && tar -xzf "$TGZ" -C "$TMP_DIR/extract" && node -e "const fs=require(\"node:fs\"),path=require(\"node:path\"),pkg=JSON.parse(fs.readFileSync(\"/app/package.json\",\"utf8\")),out=\"$TMP_DIR/extract/package/node_modules\";fs.mkdirSync(out,{recursive:true});for(const dep of Object.keys(pkg.dependencies||{})){const src=fs.realpathSync(path.join(\"/app/node_modules\",dep)),dst=path.join(out,dep);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.symlinkSync(src,dst);}if(fs.existsSync(path.join(out,\"vitest\")))process.exit(1);" && "$TMP_DIR/extract/package/dist/cli.js" --version && "$TMP_DIR/extract/package/dist/cli.js" --help >/dev/null'
     ;;
   security)
     docker_net_run pnpm audit --prod --audit-level=high
@@ -64,11 +70,12 @@ case "${cmd}" in
     "${BASH_SOURCE[0]}" lint
     "${BASH_SOURCE[0]}" format
     "${BASH_SOURCE[0]}" unit
+    "${BASH_SOURCE[0]}" chaos
     "${BASH_SOURCE[0]}" pack
     ;;
   clean) bash "${REPO_ROOT}/scripts/limpieza.sh" ;;
   -h | --help | help)
-    echo "Usage: ./scripts/qa.sh <install|lock|build|typecheck|format|lint|unit|mutation|pack|security|all|clean>"
+    echo "Usage: ./scripts/qa.sh <install|lock|build|typecheck|format|lint|unit|mutation|chaos|pack|security|all|clean>"
     ;;
   *)
     echo "ERROR: Unknown stage '${cmd}'. Run './scripts/qa.sh --help'." >&2

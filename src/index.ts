@@ -101,6 +101,46 @@ export {
   type ToolStatus,
 } from './mcp/outputEnvelope.js';
 export {
+  DEFAULT_EXTERNAL_TIMEOUT_MS,
+  MAX_APIDOC_BYTES,
+  MAX_DOC_HTML_BYTES,
+  PBS_APIDOC_URL,
+  PBS_DOCS_ORIGIN,
+  PVE_APIDOC_URL,
+  PVE_DOCS_ORIGIN,
+  assertAllowedApiDocUrl,
+  assertAllowedProxmoxDocUrl,
+  isBlockedNonPublicIp,
+  safeExternalFetch,
+  type DnsLookupAllFn,
+  type SafeExternalFetchOptions,
+  type SafeExternalFetchResult,
+} from './security/externalFetch.js';
+export {
+  DOCS_INDEX_TTL_MS,
+  DOCS_NEGATIVE_TTL_MS,
+  OFFICIAL_GUIDE_CATALOG,
+  OFFLINE_PROXMOX_API_INDEX,
+  ProxmoxDocsCache,
+  extractApiSchemaJson,
+  extractReadableDocText,
+  getProxmoxDocTopic,
+  parseProxmoxApiDocJs,
+  searchProxmoxDocs,
+  type DocsGroundingDeps,
+  type GetProxmoxDocTopicParams,
+  type LoadedApiIndex,
+  type ProxmoxApiMethodDoc,
+  type ProxmoxDocEntry,
+  type ProxmoxDocKind,
+  type ProxmoxDocKindFilter,
+  type ProxmoxDocProduct,
+  type ProxmoxDocProductFilter,
+  type ProxmoxDocSource,
+  type SearchProxmoxDocsParams,
+} from './services/docsGrounding.js';
+export {
+  OSHP_SECURITY_HEADERS,
   createStreamableHttpServer,
   type StreamableHttpServerOptions,
 } from './mcp/httpTransport.js';
@@ -213,7 +253,12 @@ export {
   type ComplianceExportResult,
 } from './services/complianceExport.js';
 export { createWave3Handlers, type Wave3HandlersDeps } from './mcp/wave3Handlers.js';
-export { CLI_SUBCOMMANDS, runDoctorAsync, runExportComplianceAsync } from './cli/commands.js';
+export {
+  CLI_SUBCOMMANDS,
+  runDoctorAsync,
+  runExportComplianceAsync,
+  type DoctorAsyncOptions,
+} from './cli/commands.js';
 export { PACKAGE_VERSION } from './version.js';
 export { createLiveSafeModeCallbacks, type LiveSafeModeContext } from './proxmox/liveSafeMode.js';
 export { collectPbsCisFull, collectPveCisFull } from './proxmox/liveCisCollector.js';

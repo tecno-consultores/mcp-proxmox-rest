@@ -9,7 +9,7 @@ import {
   type ToolsetProfileName,
 } from '../security/rbac.js';
 
-export const MAX_MCP_TOOLS = 26;
+export const MAX_MCP_TOOLS = 28;
 
 export interface ToolDescriptor {
   readonly name: string;
@@ -248,6 +248,26 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     requiredScope: 'proxmox:read',
     isMutation: false,
     profiles: ['full'],
+  },
+  {
+    name: 'proxmox_search_docs',
+    title: 'Search Proxmox Official Docs & REST API Schema',
+    description:
+      'Search PVE/PBS REST API schema (apidoc.js with 24h cache, local node air-gap support & offline fallback) and official Admin Guide chapters.',
+    annotations: RO_OPEN_WORLD,
+    requiredScope: 'proxmox:read',
+    isMutation: false,
+    profiles: ['full', 'sre-ro', 'secops-audit', 'pbs-backup', 'vmware-migration'],
+  },
+  {
+    name: 'proxmox_get_doc_topic',
+    title: 'Get Proxmox API Endpoint or Admin Guide Topic',
+    description:
+      'Fetch structured PVE/PBS REST API endpoint contract or readable text from official pve-docs/pbs HTML chapters with anti-SSRF protection.',
+    annotations: RO_OPEN_WORLD,
+    requiredScope: 'proxmox:read',
+    isMutation: false,
+    profiles: ['full', 'sre-ro', 'secops-audit', 'pbs-backup', 'vmware-migration'],
   },
   {
     name: 'proxmox_apply_planned_change',

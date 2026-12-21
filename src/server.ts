@@ -39,6 +39,13 @@ const GenericToolInputShape = {
   dry_run: z.boolean().optional(),
   limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().min(0).optional(),
+  query: z.string().min(1).max(256).optional(),
+  doc_path_or_url: z.string().min(1).max(512).optional(),
+  product: z.enum(['all', 'pve', 'pbs']).optional(),
+  kind: z.enum(['all', 'api', 'guide']).optional(),
+  method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).optional(),
+  max_results: z.number().int().min(1).max(10).optional(),
+  max_characters: z.number().int().min(256).max(32_000).optional(),
   params: z.record(z.string(), z.unknown()).optional(),
 };
 

@@ -9,6 +9,23 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+- No unreleased changes pending.
+
+## [1.2.0] - 2026-12-21
+
+### Added
+- **Official Proxmox Documentation & REST API Schema Grounding (`REQ-033..REQ-037`):**
+  - Added zero-`eval` bracket-balanced `apiSchema` extractor (`src/services/docsGrounding.ts`, `83.63%` Stryker MSI) indexing official PVE (`pve.proxmox.com/pve-docs/api-viewer/apidoc.js`) and PBS (`pbs.proxmox.com/docs/api-viewer/apidoc.js`) REST API schemas with `24h` positive TTL, `5m` negative cooldown, in-flight request coalescing, canonical deep-links, curated offline index, and linear HTML chapter reader.
+  - Added hardened external docs fetch guard (`src/security/externalFetch.ts`, `79.62%` / `80.49%` cov MSI) enforcing HTTPS `:443`, strict `pve.proxmox.com`/`pbs.proxmox.com` prefix allowlist, gzip negotiation, DNS public-IP validation (IPv4 + IPv6 + hex-mapped IPv4), 3x-decoded/`NFKC` traversal rejection, bounded streaming caps (`<= 8 MiB` `apidoc.js`, `<= 2 MiB` HTML), safe redirects, and `PROXMOX_OFFLINE=true` fail-closed blocking.
+  - Expanded MCP tool surface (`26 -> 28` tools: `23` RO/plan/export + `5` opt-in mutations) adding `proxmox_search_docs` and `proxmox_get_doc_topic` (`RO_OPEN_WORLD`, `proxmox:read`, all `5` profiles) plus `ProxmoxRestClient.getText()` for air-gapped local PVE node `:8006/pve-docs/api-viewer/apidoc.js` grounding (`source: 'local_node'`).
+  - Added `docs_reachable` (`true`/`false`/`skipped_offline`) reachability probe to `mcp-proxmox-rest doctor --live` and updated bundled `assets/SKILL.md`.
+- **QA-11X Enterprise Full-Pyramid & Security Closure (`REQ-038..REQ-041`):**
+  - Added OWASP OSHP security headers (`SEC-08`: `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options`) on every Streamable HTTP response and authenticated Prometheus `0.0.4` RED `GET /metrics` telemetry in `src/mcp/httpTransport.ts` (`81.48%` MSI, dropping STIG/OWASP findings to `0`).
+  - Added executable offline non-root Graphify AST refresher (`scripts/actualizar-grafos-graphify.sh`, `100755`) and declarative architectural boundaries (`.agents/boundaries.json`).
+  - Added L12 chaos engineering Compose profile (`docker-compose.chaos.yml`, `make qa-chaos`, `./scripts/qa.sh chaos`), L13 trimodal fixtures (`tests/fixtures/trimodalFixtures.ts`: `virgin`, `nominal`, `degraded`), adversarial security suite (`tests/adversarialSecurity.unit.ts`), and production-only (`--prod`, zero `devDependencies`) `.tgz` tarball smoke verification in `Makefile` & `scripts/qa.sh`.
+  - Updated `package.json`, `src/version.ts`, `server.json` (`28 tools`), and `architecture/mcp-proxmox-rest.calm.json` (`8/7/3` with `proxmox-docs-portal`) to `1.2.0`.
+- **QA-11X Enterprise Certification (`v1.2.0`):** `41/41` EARS requirements `PASS`, `84/84` tests across `21` suites (`99.89%` lines / `97.87%` branches / `99.65%` functions), **`81.14%` Stryker MSI**, `0` ESLint warnings (`CC <= 5`), `0` STIG/OWASP findings, `0` Trivy HIGH/CRITICAL findings, and FINOS CALM `8/7/3` verified.
+
 ### Changed
 - Replaced stale `ghcr.io/tecno-consultores/mcp-proxmox-rest:1.0.0` reference in `docker-compose.yml` with local-build `mcp-proxmox-rest:local` matching the 100% local Rule-Zero Docker policy.
 - Updated `SECURITY.md` and `SECURITY.es.md` to reflect `v1.1.x (GA)`, read-only PDM (`:8443`), `pinned` protected tag, `34` redaction patterns, and OIDC JWKS discovery.

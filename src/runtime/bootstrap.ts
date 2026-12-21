@@ -22,6 +22,7 @@ import {
   type ToolsetProfileName,
 } from '../security/rbac.js';
 import { SemaphoreRestClient, type SemaphoreFetchFn } from '../semaphore/client.js';
+import { ProxmoxDocsCache } from '../services/docsGrounding.js';
 import { createProxmoxMcpServer, type ToolHandlerFn } from '../server.js';
 
 export type RuntimeTransportMode = 'stdio' | 'http';
@@ -48,6 +49,8 @@ export interface FullRuntimeHandlersDeps {
   readonly clientOptions?: ProxmoxRestClientOptions;
   readonly pollOptions?: UpidPollOptions;
   readonly safeModeCallbacks?: SafeModeCallbacks;
+  readonly docsCache?: ProxmoxDocsCache;
+  readonly docsFetchFn?: typeof fetch;
   readonly nowMs?: () => number;
 }
 
@@ -272,16 +275,27 @@ function buildWave3RuntimeHandlers(
   });
 }
 
+function buildLiveRoDeps(
+  config: RuntimeConfig,
+  clientPool: TargetClientPool,
+  deps: FullRuntimeHandlersDeps
+) {
+  return {
+    clientPool,
+    cveOptions: { offlineMode: config.offline },
+    docsCache: deps.docsCache ?? new ProxmoxDocsCache(),
+    docsOffline: config.offline,
+    ...(deps.docsFetchFn ? { docsFetchFn: deps.docsFetchFn } : {}),
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+  };
+}
+
 export function createFullRuntimeHandlers(
   config: RuntimeConfig,
   deps: FullRuntimeHandlersDeps = {}
 ): Record<string, ToolHandlerFn> {
   const clientPool = buildClientPool(config, deps);
-  const liveRo = createLiveRoHandlers({
-    clientPool,
-    cveOptions: { offlineMode: config.offline },
-    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
-  });
+  const liveRo = createLiveRoHandlers(buildLiveRoDeps(config, clientPool, deps));
   const liveMutations = createLiveMutationHandlers({
     clientPool,
     ...(deps.pollOptions ? { pollOptions: deps.pollOptions } : {}),
