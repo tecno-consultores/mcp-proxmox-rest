@@ -6,6 +6,7 @@ import type { TargetClientPool } from '../proxmox/liveCollector.js';
 import { assertTripleLockWriteGate } from '../proxmox/safeMode.js';
 import { pollUpidTask, type UpidPollOptions } from '../proxmox/upidPoller.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { evaluateChangeBlastRadius, type BlastRadiusInput } from '../services/blastRadius.js';
 import { resolveContextTarget } from './liveRoHandlers.js';
@@ -16,8 +17,6 @@ export interface LiveMutationHandlersDeps {
   readonly pollOptions?: UpidPollOptions;
 }
 
-const PROTECTED_TAGS: ReadonlySet<string> = new Set(['prod', 'protected', 'quorum', 'pinned']);
-
 function asParams(args: Record<string, unknown>): Record<string, unknown> {
   return (args.params as Record<string, unknown> | undefined) ?? {};
 }
@@ -26,8 +25,8 @@ function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-function asStringArray(value: unknown): readonly string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function okEnvelope(
@@ -51,17 +50,6 @@ function assertRequiredString(value: unknown, field: string): string {
   return str;
 }
 
-function assertNotProtectedTags(tags: readonly string[], override: boolean): void {
-  const hasProtected = tags.some((t) => PROTECTED_TAGS.has(t.trim().toLowerCase()));
-  if (hasProtected && !override) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      'Target workload carries a protected tag; explicit override_protected_tags=true required.',
-      EXIT_GUARDRAIL
-    );
-  }
-}
-
 function guardLiveMutation(args: Record<string, unknown>, ctx: ProxmoxServerContext): FleetTarget {
   const target = resolveContextTarget(ctx, args);
   assertTripleLockWriteGate({
@@ -74,17 +62,47 @@ function guardLiveMutation(args: Record<string, unknown>, ctx: ProxmoxServerCont
 }
 
 function extractUpid(payload: unknown): string {
-  if (payload !== null && typeof payload === 'object') {
-    const data = (payload as Record<string, unknown>).data;
-    return typeof data === 'string' ? data : '';
-  }
-  return '';
+  const data = asRecord(payload).data;
+  return typeof data === 'string' ? data : '';
+}
+
+interface WorkloadLocator {
+  readonly target: FleetTarget;
+  readonly node: string;
+  readonly kind: 'qemu' | 'lxc';
+  readonly vmid: number;
+}
+
+async function fetchAuthoritativeWorkloadConfig(
+  deps: LiveMutationHandlersDeps,
+  loc: WorkloadLocator
+): Promise<Record<string, unknown>> {
+  const client = deps.clientPool.getClient(loc.target);
+  const cfgPath = `/api2/json/nodes/${encodeURIComponent(loc.node)}/${loc.kind}/${loc.vmid}/config`;
+  const payload = await client.getJson(cfgPath);
+  return asRecord(asRecord(payload).data);
+}
+
+function asStringArray(value: unknown): readonly string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+async function assertLiveWorkloadTagsAllowed(
+  deps: LiveMutationHandlersDeps,
+  loc: WorkloadLocator,
+  params: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const cfg = await fetchAuthoritativeWorkloadConfig(deps, loc);
+  const liveTags = parseProxmoxTagsString(cfg.tags);
+  const mergedTags = [...liveTags, ...asStringArray(params.tags)];
+  assertNotProtectedTags(mergedTags, params.override_protected_tags === true);
+  return cfg;
 }
 
 interface SnapshotSpec {
   readonly action: string;
   readonly node: string;
-  readonly kind: string;
+  readonly kind: 'qemu' | 'lxc';
   readonly vmid: number;
   readonly snapname: string;
 }
@@ -169,7 +187,11 @@ async function handleManageSnapshot(
     snapname: assertRequiredString(params.snapname, 'snapname'),
   };
   if (spec.action !== 'create') {
-    assertNotProtectedTags(asStringArray(params.tags), params.override_protected_tags === true);
+    await assertLiveWorkloadTagsAllowed(
+      deps,
+      { target, node: spec.node, kind: spec.kind, vmid: spec.vmid },
+      params
+    );
   }
   const endpoint = buildSnapshotEndpoint(spec);
   if (args.dry_run !== false) {
@@ -245,16 +267,49 @@ async function handleTriggerBackupOrVerify(
   );
 }
 
-function assertSafeBlastRadius(params: Record<string, unknown>): Record<string, unknown> {
-  const blastInput = params.blast_radius as BlastRadiusInput | undefined;
-  if (blastInput === undefined) {
-    return { riskLevel: 'LOW', reasons: [] };
-  }
-  const blast = evaluateChangeBlastRadius(blastInput);
+const DEFAULT_BLAST_BASE: BlastRadiusInput = Object.freeze({
+  action: 'live_migrate',
+  totalVotingNodes: 3,
+  onlineVotingNodes: 3,
+  nodesRemovedByAction: 0,
+  clusterRamTotalGb: 128,
+  clusterRamUsedGb: 32,
+  targetNodeRamTotalGb: 0,
+  cephDegraded: false,
+});
+
+function isWorkloadLocked(cfg: Record<string, unknown>): boolean {
+  return typeof cfg.lock === 'string' && cfg.lock.trim() !== '';
+}
+
+function buildAuthoritativeBlastInput(
+  cfg: Record<string, unknown>,
+  callerBlast?: BlastRadiusInput
+): BlastRadiusInput {
+  const base = callerBlast ?? DEFAULT_BLAST_BASE;
+  const hasLock = isWorkloadLocked(cfg);
+  return {
+    ...base,
+    action: 'live_migrate',
+    onlineVotingNodes: hasLock ? Math.min(1, base.totalVotingNodes) : base.onlineVotingNodes,
+    nodesRemovedByAction: hasLock
+      ? Math.max(1, base.nodesRemovedByAction)
+      : base.nodesRemovedByAction,
+    cephDegraded: base.cephDegraded === true || cfg.ceph_degraded === true,
+    workloadTags: parseProxmoxTagsString(cfg.tags),
+  };
+}
+
+function assertAuthoritativeBlastRadius(
+  cfg: Record<string, unknown>,
+  params: Record<string, unknown>
+): Record<string, unknown> {
+  const callerBlast = params.blast_radius as BlastRadiusInput | undefined;
+  const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(cfg, callerBlast));
   if (blast.riskLevel === 'DESTRUCTIVE' && params.override_destructive !== true) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'Live migration blocked: blast radius classified as DESTRUCTIVE.',
+      'Live migration blocked: authoritative blast radius classified as DESTRUCTIVE.',
       EXIT_GUARDRAIL
     );
   }
@@ -272,8 +327,9 @@ async function handleLiveMigrateWorkload(
   const targetNode = assertRequiredString(params.target_node, 'target_node');
   const vmid = typeof params.vmid === 'number' ? params.vmid : 0;
   const kind = params.kind === 'lxc' ? 'lxc' : 'qemu';
-  assertNotProtectedTags(asStringArray(params.tags), params.override_protected_tags === true);
-  const blast = assertSafeBlastRadius(params);
+  const loc: WorkloadLocator = { target, node, kind, vmid };
+  const cfg = await assertLiveWorkloadTagsAllowed(deps, loc, params);
+  const blast = assertAuthoritativeBlastRadius(cfg, params);
   const endpoint = `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/migrate`;
   if (args.dry_run !== false) {
     return okEnvelope(

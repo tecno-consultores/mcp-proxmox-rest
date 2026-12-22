@@ -13,9 +13,14 @@ import { createWave3Handlers } from '../mcp/wave3Handlers.js';
 import { TargetClientPool } from '../proxmox/liveCollector.js';
 import { createLiveSafeModeCallbacks } from '../proxmox/liveSafeMode.js';
 import type { ProxmoxRestClientOptions } from '../proxmox/restClient.js';
-import type { ApprovalMode, SafeModeCallbacks } from '../proxmox/safeMode.js';
+import {
+  MIN_PLAN_SIGNING_SECRET_LENGTH,
+  type ApprovalMode,
+  type SafeModeCallbacks,
+} from '../proxmox/safeMode.js';
 import type { UpidPollOptions } from '../proxmox/upidPoller.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import {
   parseToolsetProfile,
   type HttpAuthConfig,
@@ -24,6 +29,7 @@ import {
 import { SemaphoreRestClient, type SemaphoreFetchFn } from '../semaphore/client.js';
 import { ProxmoxDocsCache } from '../services/docsGrounding.js';
 import { createProxmoxMcpServer, type ToolHandlerFn } from '../server.js';
+import { createRuntimeSecurityState, type RuntimeSecurityState } from './securityState.js';
 
 export type RuntimeTransportMode = 'stdio' | 'http';
 export type EnvMap = Readonly<Record<string, string | undefined>>;
@@ -42,6 +48,7 @@ export interface RuntimeConfig {
   readonly httpPort: number;
   readonly httpAllowedHosts?: readonly string[];
   readonly httpAllowedClientCidrs?: readonly string[];
+  readonly httpAuditLogFile?: string;
 }
 
 export interface FullRuntimeHandlersDeps {
@@ -49,6 +56,7 @@ export interface FullRuntimeHandlersDeps {
   readonly clientOptions?: ProxmoxRestClientOptions;
   readonly pollOptions?: UpidPollOptions;
   readonly safeModeCallbacks?: SafeModeCallbacks;
+  readonly securityState?: RuntimeSecurityState;
   readonly docsCache?: ProxmoxDocsCache;
   readonly docsFetchFn?: typeof fetch;
   readonly nowMs?: () => number;
@@ -199,19 +207,31 @@ function pickOptionalHttpAllowlists(
   };
 }
 
+function resolvePlanSigningSecret(env: EnvMap): string {
+  const rawSecret = nonEmptyEnv(env, 'PROXMOX_PLAN_SIGNING_SECRET');
+  if (rawSecret !== undefined && rawSecret.length < MIN_PLAN_SIGNING_SECRET_LENGTH) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `PROXMOX_PLAN_SIGNING_SECRET must be at least ${MIN_PLAN_SIGNING_SECRET_LENGTH} characters.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return rawSecret ?? crypto.randomBytes(32).toString('hex');
+}
+
 export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConfig {
-  const secret =
-    nonEmptyEnv(env, 'PROXMOX_PLAN_SIGNING_SECRET') ?? crypto.randomBytes(32).toString('hex');
   const offline = nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true';
+  const httpAuditLogFile = nonEmptyEnv(env, 'PROXMOX_HTTP_AUDIT_LOG_FILE');
   return {
     inventory: loadOptionalInventory(env),
     toolsetProfile: parseToolsetProfile(nonEmptyEnv(env, 'PROXMOX_TOOLSET_PROFILE') ?? 'sre-ro'),
     allowWrites: nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true',
     approvalMode: parseApprovalMode(nonEmptyEnv(env, 'PROXMOX_APPROVAL_MODE')),
     offline,
-    planSigningSecret: secret,
+    planSigningSecret: resolvePlanSigningSecret(env),
     httpHost: nonEmptyEnv(env, 'PROXMOX_HTTP_HOST') ?? '127.0.0.1',
     httpPort: parseHttpPort(nonEmptyEnv(env, 'PROXMOX_HTTP_PORT')),
+    ...(httpAuditLogFile ? { httpAuditLogFile } : {}),
     ...pickOptionalRuntimeExtras(env, offline),
   };
 }
@@ -256,11 +276,13 @@ function buildListTargetsHandler(clientPool: TargetClientPool): ToolHandlerFn {
 function buildWave3RuntimeHandlers(
   config: RuntimeConfig,
   clientPool: TargetClientPool,
-  deps: FullRuntimeHandlersDeps
+  deps: FullRuntimeHandlersDeps,
+  securityState: RuntimeSecurityState
 ): Record<string, ToolHandlerFn> {
   return createWave3Handlers({
     planSigningSecret: config.planSigningSecret,
     approvalMode: config.approvalMode,
+    nonceStore: securityState.nonceStore,
     safeModeCallbacksFactory: (target, plan, params) =>
       createLiveSafeModeCallbacks({
         target,
@@ -290,10 +312,24 @@ function buildLiveRoDeps(
   };
 }
 
+function resolveOrCreateSecurityState(
+  config: RuntimeConfig,
+  existing?: RuntimeSecurityState
+): RuntimeSecurityState {
+  if (existing !== undefined) {
+    return existing;
+  }
+  return createRuntimeSecurityState({
+    ...(config.httpAuth ? { httpAuth: config.httpAuth } : {}),
+    ...(config.httpAuditLogFile ? { auditLogFile: config.httpAuditLogFile } : {}),
+  });
+}
+
 export function createFullRuntimeHandlers(
   config: RuntimeConfig,
   deps: FullRuntimeHandlersDeps = {}
 ): Record<string, ToolHandlerFn> {
+  const securityState = resolveOrCreateSecurityState(config, deps.securityState);
   const clientPool = buildClientPool(config, deps);
   const liveRo = createLiveRoHandlers(buildLiveRoDeps(config, clientPool, deps));
   const liveMutations = createLiveMutationHandlers({
@@ -303,7 +339,7 @@ export function createFullRuntimeHandlers(
   return {
     proxmox_list_targets: buildListTargetsHandler(clientPool),
     ...liveRo,
-    ...buildWave3RuntimeHandlers(config, clientPool, deps),
+    ...buildWave3RuntimeHandlers(config, clientPool, deps, securityState),
     ...liveMutations,
   };
 }
@@ -329,20 +365,57 @@ async function startStdioRuntime(
   };
 }
 
+function preloadOptionalFile(
+  preloaded: string | undefined,
+  filePath: string | undefined,
+  fileOptions?: HttpAuthConfig['fileOptions']
+): string | undefined {
+  if (preloaded !== undefined) {
+    return preloaded;
+  }
+  return filePath ? readSecureFileUtf8Sync(filePath, fileOptions) : undefined;
+}
+
+function hydrateCachedHttpAuth(
+  auth: HttpAuthConfig,
+  securityState: RuntimeSecurityState
+): HttpAuthConfig {
+  const preloadedJwtPublicKeyPem = preloadOptionalFile(
+    auth.preloadedJwtPublicKeyPem,
+    auth.jwtPubkeyFile,
+    auth.fileOptions
+  );
+  const preloadedScopedTokensRaw = preloadOptionalFile(
+    auth.preloadedScopedTokensRaw,
+    auth.scopedTokensFile,
+    auth.fileOptions
+  );
+  return {
+    ...auth,
+    ...(preloadedJwtPublicKeyPem ? { preloadedJwtPublicKeyPem } : {}),
+    ...(preloadedScopedTokensRaw ? { preloadedScopedTokensRaw } : {}),
+    ...(securityState.oidcJwksVerifier ? { oidcJwksVerifier: securityState.oidcJwksVerifier } : {}),
+  };
+}
+
 function buildStreamableHttpOptions(
   config: RuntimeConfig,
   auth: HttpAuthConfig,
-  handlers: Record<string, ToolHandlerFn>
+  handlers: Record<string, ToolHandlerFn>,
+  securityState: RuntimeSecurityState
 ) {
+  const hydratedAuth = hydrateCachedHttpAuth(auth, securityState);
   return {
-    auth,
+    auth: hydratedAuth,
+    rateLimiter: securityState.rateLimiter,
+    ...(securityState.auditSink ? { auditSink: securityState.auditSink } : {}),
     serverOptions: {
       inventory: config.inventory,
       toolsetProfile: config.toolsetProfile,
       allowWrites: config.allowWrites,
       handlers,
     },
-    ...(auth.jwtIssuer ? { authorizationServers: [auth.jwtIssuer] } : {}),
+    ...(hydratedAuth.jwtIssuer ? { authorizationServers: [hydratedAuth.jwtIssuer] } : {}),
     ...(config.httpAllowedHosts ? { allowedHosts: config.httpAllowedHosts } : {}),
     ...(config.httpAllowedClientCidrs ? { allowedClientCidrs: config.httpAllowedClientCidrs } : {}),
   };
@@ -350,7 +423,8 @@ function buildStreamableHttpOptions(
 
 async function startHttpRuntime(
   config: RuntimeConfig,
-  handlers: Record<string, ToolHandlerFn>
+  handlers: Record<string, ToolHandlerFn>,
+  securityState: RuntimeSecurityState
 ): Promise<RunningMcpRuntime> {
   if (config.httpAuth === undefined) {
     throw new ProxmoxSecurityError(
@@ -360,7 +434,7 @@ async function startHttpRuntime(
     );
   }
   const httpServer = createStreamableHttpServer(
-    buildStreamableHttpOptions(config, config.httpAuth, handlers)
+    buildStreamableHttpOptions(config, config.httpAuth, handlers, securityState)
   );
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
@@ -381,9 +455,13 @@ async function startHttpRuntime(
 }
 
 export async function startMcpRuntime(options: StartRuntimeOptions): Promise<RunningMcpRuntime> {
-  const handlers = createFullRuntimeHandlers(options.config, options.deps);
+  const securityState = resolveOrCreateSecurityState(options.config, options.deps?.securityState);
+  const handlers = createFullRuntimeHandlers(options.config, {
+    ...options.deps,
+    securityState,
+  });
   if (options.mode === 'http') {
-    return startHttpRuntime(options.config, handlers);
+    return startHttpRuntime(options.config, handlers, securityState);
   }
   return startStdioRuntime(options.config, handlers, options.stdioTransport);
 }

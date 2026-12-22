@@ -4,8 +4,8 @@
 import * as crypto from 'node:crypto';
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { hasProtectedTags, isIacManagedTags } from '../security/policy.js';
 import { principalHasScope, type McpScope, type ScopedPrincipal } from '../security/rbac.js';
-import { isIacManagedTags } from '../services/diagnostics.js';
 
 export type ApprovalMode = 'auto' | 'elicitation-required' | 'code-only';
 
@@ -15,14 +15,21 @@ export interface SafeModePlanInput {
   readonly resourceId: string;
   readonly findingIds: readonly string[];
   readonly tags: readonly string[];
+  readonly method?: 'POST' | 'PUT';
+  readonly endpoint?: string;
+  readonly body?: Readonly<Record<string, unknown>>;
   readonly ttlSeconds?: number;
 }
 
 export interface SignedRemediationPlan {
   readonly planId: string;
+  readonly nonce: string;
   readonly targetId: string;
   readonly action: string;
   readonly resourceId: string;
+  readonly method: 'POST' | 'PUT';
+  readonly endpoint: string;
+  readonly bodySha256: string;
   readonly findingIds: readonly string[];
   readonly tags: readonly string[];
   readonly createdAtMs: number;
@@ -41,11 +48,21 @@ export interface TripleLockGateInput {
   readonly requiredScope: McpScope;
 }
 
+export interface NonceConsumer {
+  consumeOnce(input: {
+    readonly planId: string;
+    readonly nonce: string;
+    readonly expiresAtMs: number;
+    readonly nowMs: number;
+  }): void;
+}
+
 export interface SafeModeExecutionRequest {
   readonly approvalMode: ApprovalMode;
   readonly approvalCode?: string;
   readonly explicitApproved?: boolean;
   readonly overrideProtectedTags?: boolean;
+  readonly nonceStore?: NonceConsumer;
   readonly nowMs?: number;
 }
 
@@ -53,7 +70,7 @@ export interface SafeModeCallbacks {
   readonly takePreSnapshot: () => Promise<string>;
   readonly applyMutation: () => Promise<Record<string, unknown>>;
   readonly verifyPostFix: () => Promise<boolean>;
-  readonly rollback: (snapshotId: string) => Promise<void>;
+  readonly rollback: (snapshotId: string) => Promise<boolean | void>;
 }
 
 export interface SafeModeExecutionReceipt {
@@ -66,28 +83,133 @@ export interface SafeModeExecutionReceipt {
 }
 
 const MAX_PLAN_TTL_SECONDS = 300;
-const PROTECTED_TAGS: ReadonlySet<string> = new Set(['prod', 'protected', 'quorum', 'pinned']);
+export const MIN_PLAN_SIGNING_SECRET_LENGTH = 32;
+
+const CURATED_PLAN_DEFAULTS: Readonly<
+  Record<
+    string,
+    {
+      readonly method: 'POST' | 'PUT';
+      readonly endpoint: string;
+      readonly body: Readonly<Record<string, unknown>>;
+    }
+  >
+> = Object.freeze({
+  enable_datacenter_firewall: {
+    method: 'PUT',
+    endpoint: '/api2/json/cluster/firewall/options',
+    body: { enable: 1 },
+  },
+  enable_guest_firewall: {
+    method: 'PUT',
+    endpoint: '/api2/json/cluster/firewall/options',
+    body: { enable: 1 },
+  },
+});
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, canonicalizeValue(v)] as const);
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+export function computeBodySha256(body: Readonly<Record<string, unknown>> = {}): string {
+  const canonical = JSON.stringify(canonicalizeValue(body));
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+function assertStrongSigningSecret(secret: string): void {
+  if (secret.trim().length < MIN_PLAN_SIGNING_SECRET_LENGTH) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `PROXMOX_PLAN_SIGNING_SECRET must be at least ${MIN_PLAN_SIGNING_SECRET_LENGTH} characters.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
 
 function computePlanHmac(payload: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
 }
 
-function buildPlanCanonicalBody(
-  planId: string,
-  input: SafeModePlanInput,
-  createdAtMs: number,
-  expiresAtMs: number
-): string {
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+interface CanonicalPlanFields {
+  readonly planId: string;
+  readonly nonce: string;
+  readonly targetId: string;
+  readonly action: string;
+  readonly resourceId: string;
+  readonly method: 'POST' | 'PUT';
+  readonly endpoint: string;
+  readonly bodySha256: string;
+  readonly findingIds: readonly string[];
+  readonly tags: readonly string[];
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+function buildPlanCanonicalBody(fields: CanonicalPlanFields): string {
   return JSON.stringify({
-    planId,
-    targetId: input.targetId,
-    action: input.action,
-    resourceId: input.resourceId,
-    findingIds: [...input.findingIds],
-    tags: [...input.tags],
-    createdAtMs,
-    expiresAtMs,
+    planId: fields.planId,
+    nonce: fields.nonce,
+    targetId: fields.targetId,
+    action: fields.action,
+    resourceId: fields.resourceId,
+    method: fields.method,
+    endpoint: fields.endpoint,
+    bodySha256: fields.bodySha256,
+    findingIds: [...fields.findingIds],
+    tags: [...fields.tags],
+    createdAtMs: fields.createdAtMs,
+    expiresAtMs: fields.expiresAtMs,
   });
+}
+
+function resolvePlanMethod(
+  inputMethod: 'POST' | 'PUT' | undefined,
+  curatedMethod: 'POST' | 'PUT' | undefined
+): 'POST' | 'PUT' {
+  return inputMethod ?? curatedMethod ?? 'PUT';
+}
+
+function resolvePlanEndpoint(
+  inputEndpoint: string | undefined,
+  curatedEndpoint: string | undefined
+): string {
+  return (inputEndpoint ?? curatedEndpoint ?? '').trim();
+}
+
+function resolvePlanBody(
+  inputBody: Readonly<Record<string, unknown>> | undefined,
+  curatedBody: Readonly<Record<string, unknown>> | undefined
+): Readonly<Record<string, unknown>> {
+  return inputBody ?? curatedBody ?? {};
+}
+
+function resolvePlanActionSpec(input: SafeModePlanInput): {
+  readonly method: 'POST' | 'PUT';
+  readonly endpoint: string;
+  readonly bodySha256: string;
+} {
+  const curated = CURATED_PLAN_DEFAULTS[input.action];
+  const body = resolvePlanBody(input.body, curated?.body);
+  return {
+    method: resolvePlanMethod(input.method, curated?.method),
+    endpoint: resolvePlanEndpoint(input.endpoint, curated?.endpoint),
+    bodySha256: computeBodySha256(body),
+  };
 }
 
 function buildIacHclSnippet(targetId: string, resourceId: string, action: string): string {
@@ -106,28 +228,34 @@ export function createSignedRemediationPlan(
   signingSecret: string,
   nowMs = Date.now()
 ): SignedRemediationPlan {
+  assertStrongSigningSecret(signingSecret);
   const ttlSec = Math.min(
     Math.max(1, input.ttlSeconds ?? MAX_PLAN_TTL_SECONDS),
     MAX_PLAN_TTL_SECONDS
   );
   const expiresAtMs = nowMs + ttlSec * 1000;
-  const planSeed = `${input.targetId}:${input.resourceId}:${nowMs}`;
-  const hash16 = crypto.createHash('sha256').update(planSeed).digest('hex').slice(0, 16);
-  const planId = `plan_${hash16}`;
-  const canonical = buildPlanCanonicalBody(planId, input, nowMs, expiresAtMs);
-  const signatureHex = computePlanHmac(canonical, signingSecret);
-  const approvalCode = signatureHex.slice(0, 8).toUpperCase();
-  const protectedTagHit = input.tags.some((t) => PROTECTED_TAGS.has(t.trim().toLowerCase()));
-  const iacManaged = isIacManagedTags(input.tags);
-  const base: SignedRemediationPlan = {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const planSeed = `${input.targetId}:${input.resourceId}:${nowMs}:${nonce}`;
+  const planId = `plan_${crypto.createHash('sha256').update(planSeed).digest('hex').slice(0, 16)}`;
+  const actionSpec = resolvePlanActionSpec(input);
+  const fields: CanonicalPlanFields = {
     planId,
+    nonce,
     targetId: input.targetId,
     action: input.action,
     resourceId: input.resourceId,
+    ...actionSpec,
     findingIds: Object.freeze([...input.findingIds]),
     tags: Object.freeze([...input.tags]),
     createdAtMs: nowMs,
     expiresAtMs,
+  };
+  const signatureHex = computePlanHmac(buildPlanCanonicalBody(fields), signingSecret);
+  const approvalCode = signatureHex.slice(0, 8).toUpperCase();
+  const protectedTagHit = hasProtectedTags(input.tags);
+  const iacManaged = isIacManagedTags(input.tags);
+  const base: SignedRemediationPlan = {
+    ...fields,
     approvalCode,
     signatureHex,
     protectedTagHit,
@@ -167,6 +295,7 @@ function assertValidPlanSignatureAndTtl(
   signingSecret: string,
   nowMs: number
 ): void {
+  assertStrongSigningSecret(signingSecret);
   if (
     nowMs > plan.expiresAtMs ||
     plan.expiresAtMs - plan.createdAtMs > MAX_PLAN_TTL_SECONDS * 1000
@@ -177,7 +306,7 @@ function assertValidPlanSignatureAndTtl(
       EXIT_GUARDRAIL
     );
   }
-  const canonical = buildPlanCanonicalBody(plan.planId, plan, plan.createdAtMs, plan.expiresAtMs);
+  const canonical = buildPlanCanonicalBody(plan);
   const expected = Buffer.from(computePlanHmac(canonical, signingSecret), 'hex');
   const actual = Buffer.from(plan.signatureHex, 'hex');
   if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
@@ -189,13 +318,20 @@ function assertValidPlanSignatureAndTtl(
   }
 }
 
-function assertApprovalMode(plan: SignedRemediationPlan, req: SafeModeExecutionRequest): void {
-  if (req.approvalMode === 'code-only' && req.approvalCode !== plan.approvalCode) {
+function assertCodeOnlyApproval(plan: SignedRemediationPlan, req: SafeModeExecutionRequest): void {
+  const provided = req.approvalCode ?? '';
+  if (!constantTimeStringEqual(provided, plan.approvalCode)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       'Approval code mismatch under PROXMOX_APPROVAL_MODE=code-only.',
       EXIT_GUARDRAIL
     );
+  }
+}
+
+function assertApprovalMode(plan: SignedRemediationPlan, req: SafeModeExecutionRequest): void {
+  if (req.approvalMode === 'code-only') {
+    assertCodeOnlyApproval(plan, req);
   }
   if (req.approvalMode === 'elicitation-required' && req.explicitApproved !== true) {
     throw new ProxmoxSecurityError(
@@ -220,6 +356,22 @@ function assertApprovalAndProtection(
   }
 }
 
+async function performRollback(
+  callbacks: SafeModeCallbacks,
+  snapshotId: string,
+  reason: string,
+  warnings: string[]
+): Promise<boolean> {
+  const outcome = await callbacks.rollback(snapshotId);
+  const rolledBack = outcome !== false;
+  warnings.push(
+    rolledBack
+      ? `${reason}; automatically rolled back to ${snapshotId}.`
+      : `${reason}; automatic rollback was NOT performed (manual rollback required for ${snapshotId}).`
+  );
+  return rolledBack;
+}
+
 async function runMutationWithRollback(
   snapshotId: string,
   warnings: string[],
@@ -229,16 +381,24 @@ async function runMutationWithRollback(
     const result = await callbacks.applyMutation();
     const verified = await callbacks.verifyPostFix();
     if (!verified) {
-      await callbacks.rollback(snapshotId);
-      warnings.push(`Post-fix verification failed; automatically rolled back to ${snapshotId}.`);
-      return { applied: false, rolledBack: true, snapshotId, verified: false, warnings, result };
+      const rolledBack = await performRollback(
+        callbacks,
+        snapshotId,
+        'Post-fix verification failed',
+        warnings
+      );
+      return { applied: false, rolledBack, snapshotId, verified: false, warnings, result };
     }
     return { applied: true, rolledBack: false, snapshotId, verified: true, warnings, result };
   } catch (err) {
-    await callbacks.rollback(snapshotId);
     const msg = err instanceof Error ? err.message : String(err);
-    warnings.push(`Mutation failed (${msg}); automatically rolled back to ${snapshotId}.`);
-    return { applied: false, rolledBack: true, snapshotId, verified: false, warnings, result: {} };
+    const rolledBack = await performRollback(
+      callbacks,
+      snapshotId,
+      `Mutation failed (${msg})`,
+      warnings
+    );
+    return { applied: false, rolledBack, snapshotId, verified: false, warnings, result: {} };
   }
 }
 
@@ -248,8 +408,15 @@ export async function executeSafeModePlan(
   request: SafeModeExecutionRequest,
   callbacks: SafeModeCallbacks
 ): Promise<SafeModeExecutionReceipt> {
-  assertValidPlanSignatureAndTtl(plan, signingSecret, request.nowMs ?? Date.now());
+  const nowMs = request.nowMs ?? Date.now();
+  assertValidPlanSignatureAndTtl(plan, signingSecret, nowMs);
   assertApprovalAndProtection(plan, request);
+  request.nonceStore?.consumeOnce({
+    planId: plan.planId,
+    nonce: plan.nonce,
+    expiresAtMs: plan.expiresAtMs,
+    nowMs,
+  });
   const warnings: string[] = [];
   if (plan.iacManaged) {
     warnings.push(

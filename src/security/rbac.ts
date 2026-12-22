@@ -45,7 +45,9 @@ export interface HttpAuthConfig {
   readonly defaultRole?: OperatorRole;
   readonly defaultToolsetProfile?: ToolsetProfileName;
   readonly scopedTokensFile?: string;
+  readonly preloadedScopedTokensRaw?: string;
   readonly jwtPubkeyFile?: string;
+  readonly preloadedJwtPublicKeyPem?: string;
   readonly oidcJwksUrl?: string;
   readonly oidcJwksVerifier?: OidcJwksVerifier;
   readonly oidcOfflineMode?: boolean;
@@ -175,7 +177,15 @@ function buildPrincipalFromJwt(
 }
 
 function hasJwtConfig(config: HttpAuthConfig): boolean {
-  return Boolean(config.jwtPubkeyFile && config.jwtIssuer && config.jwtAudience);
+  const hasPem = Boolean(config.preloadedJwtPublicKeyPem || config.jwtPubkeyFile);
+  return Boolean(hasPem && config.jwtIssuer && config.jwtAudience);
+}
+
+function resolveJwtPublicKeyPem(config: HttpAuthConfig): string {
+  return (
+    config.preloadedJwtPublicKeyPem ??
+    readSecureFileUtf8Sync(config.jwtPubkeyFile!, config.fileOptions)
+  );
 }
 
 function tryAuthenticateJwt(
@@ -186,9 +196,8 @@ function tryAuthenticateJwt(
   if (!hasJwtConfig(config)) {
     return null;
   }
-  const publicKeyPem = readSecureFileUtf8Sync(config.jwtPubkeyFile!, config.fileOptions);
   const claims = verifyPemJwt(token, {
-    publicKeyPem,
+    publicKeyPem: resolveJwtPublicKeyPem(config),
     expectedAlg: config.jwtAlg ?? 'ES256',
     issuer: config.jwtIssuer!,
     audience: config.jwtAudience!,
@@ -223,15 +232,24 @@ function toScopedPrincipal(
   };
 }
 
+function resolveScopedTokensRaw(config: HttpAuthConfig): string | null {
+  if (config.preloadedScopedTokensRaw !== undefined) {
+    return config.preloadedScopedTokensRaw;
+  }
+  return config.scopedTokensFile
+    ? readSecureFileUtf8Sync(config.scopedTokensFile, config.fileOptions)
+    : null;
+}
+
 function tryAuthenticateScopedFile(
   token: string,
   config: HttpAuthConfig,
   defaultProfile: ToolsetProfileName
 ): ScopedPrincipal | null {
-  if (!config.scopedTokensFile) {
+  const raw = resolveScopedTokensRaw(config);
+  if (raw === null) {
     return null;
   }
-  const raw = readSecureFileUtf8Sync(config.scopedTokensFile, config.fileOptions);
   const parsed = ScopedTokensFileSchema.safeParse(parseYaml(raw));
   if (!parsed.success) {
     throw new ProxmoxSecurityError(

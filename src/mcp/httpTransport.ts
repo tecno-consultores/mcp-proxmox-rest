@@ -5,12 +5,17 @@ import * as http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { PACKAGE_VERSION } from '../version.js';
 import {
+  HttpSlidingWindowRateLimiter,
+  formatRedactedErrorLog,
+  type AuditSinkFn,
+} from '../security/httpSecurity.js';
+import {
   MCP_SCOPES,
   authenticateHttpRequestAsync,
   type HttpAuthConfig,
   type ScopedPrincipal,
 } from '../security/rbac.js';
-import { isIpv4InCidr } from '../security/ssrfGuard.js';
+import { isIpInCidr } from '../security/ssrfGuard.js';
 import { createProxmoxMcpServer, type ProxmoxServerOptions } from '../server.js';
 
 export interface StreamableHttpServerOptions {
@@ -20,10 +25,16 @@ export interface StreamableHttpServerOptions {
   readonly allowedClientCidrs?: readonly string[];
   readonly resourceOrigin?: string;
   readonly authorizationServers?: readonly string[];
+  readonly rateLimiter?: HttpSlidingWindowRateLimiter;
+  readonly auditSink?: AuditSinkFn;
+  readonly errorLogger?: (message: string) => void;
 }
 
 const DEFAULT_ALLOWED_HOSTS: readonly string[] = Object.freeze(['127.0.0.1', 'localhost', '[::1]']);
 const MAX_BODY_BYTES = 1_048_576;
+const HTTP_HEADERS_TIMEOUT_MS = 10_000;
+const HTTP_REQUEST_TIMEOUT_MS = 30_000;
+const HTTP_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 export const OSHP_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
@@ -65,6 +76,11 @@ class HttpRedMetrics {
       '',
     ].join('\n');
   }
+}
+
+interface RequestAuditState {
+  principalId: string;
+  error?: string;
 }
 
 function applyOshpHeaders(res: http.ServerResponse): void {
@@ -132,7 +148,14 @@ function isClientAllowed(
     return true;
   }
   const ip = normalizeRemoteIp(remoteAddress);
-  return allowedCidrs.some((cidr) => isIpv4InCidr(ip, cidr));
+  return allowedCidrs.some((cidr) => isIpInCidr(ip, cidr));
+}
+
+function isJsonContentType(contentType: string | undefined): boolean {
+  if (contentType === undefined) {
+    return false;
+  }
+  return contentType.split(';', 1)[0]!.trim().toLowerCase() === 'application/json';
 }
 
 function parseBufferedJson(chunks: readonly Buffer[]): unknown {
@@ -144,15 +167,17 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    req.on('data', (chunk: Buffer) => {
+    const onData = (chunk: Buffer): void => {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
+        req.off('data', onData);
+        req.pause();
         reject(new Error('PAYLOAD_TOO_LARGE'));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
-    });
+    };
+    req.on('data', onData);
     req.on('end', () => {
       try {
         resolve(parseBufferedJson(chunks));
@@ -174,18 +199,38 @@ function buildResourceMetadata(options: StreamableHttpServerOptions): Record<str
   };
 }
 
+const UNSET_BODY = Symbol('UNSET_BODY');
+
+function sendBodyParseError(res: http.ServerResponse, err: unknown): void {
+  const msg = (err as Error).message;
+  const isTooLarge = msg === 'PAYLOAD_TOO_LARGE';
+  sendJson(res, isTooLarge ? 413 : 400, { error: msg }, isTooLarge ? { connection: 'close' } : {});
+}
+
+async function parseMcpRequestBodyOrRespond(
+  req: http.IncomingMessage,
+  res: http.ServerResponse
+): Promise<unknown> {
+  if (!isJsonContentType(req.headers['content-type'])) {
+    sendJson(res, 415, { error: 'UNSUPPORTED_MEDIA_TYPE' });
+    return UNSET_BODY;
+  }
+  try {
+    return await readJsonBody(req);
+  } catch (err) {
+    sendBodyParseError(res, err);
+    return UNSET_BODY;
+  }
+}
+
 async function handleAuthorizedMcpPost(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   principal: ScopedPrincipal,
   options: StreamableHttpServerOptions
 ): Promise<void> {
-  let body: unknown;
-  try {
-    body = await readJsonBody(req);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'INVALID_JSON';
-    sendJson(res, msg === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: msg });
+  const body = await parseMcpRequestBodyOrRespond(req, res);
+  if (body === UNSET_BODY) {
     return;
   }
   const mcpServer = createProxmoxMcpServer({
@@ -222,44 +267,52 @@ function handlePublicGetRoute(
   return false;
 }
 
+interface HttpDispatchContext {
+  readonly options: StreamableHttpServerOptions;
+  readonly metrics: HttpRedMetrics;
+  readonly rateLimiter: HttpSlidingWindowRateLimiter;
+  readonly auditState: RequestAuditState;
+}
+
 async function handleMetricsEndpoint(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  options: StreamableHttpServerOptions,
-  metrics: HttpRedMetrics
+  ctx: HttpDispatchContext
 ): Promise<void> {
   if (req.method !== 'GET') {
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
   }
-  const principal = await authenticateHttpRequestAsync(req.headers.authorization, options.auth);
+  const principal = await authenticateHttpRequestAsync(req.headers.authorization, ctx.options.auth);
   if (principal === null) {
-    sendUnauthorized(res, options);
+    sendUnauthorized(res, ctx.options);
     return;
   }
+  ctx.auditState.principalId = principal.principalId;
   res.writeHead(200, {
     ...OSHP_SECURITY_HEADERS,
     'content-type': 'text/plain; version=0.0.4; charset=utf-8',
     'cache-control': 'no-store',
   });
-  res.end(metrics.renderPrometheus());
+  res.end(ctx.metrics.renderPrometheus());
 }
 
 async function handleMcpEndpoint(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  options: StreamableHttpServerOptions
+  ctx: HttpDispatchContext
 ): Promise<void> {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
   }
-  const principal = await authenticateHttpRequestAsync(req.headers.authorization, options.auth);
+  const principal = await authenticateHttpRequestAsync(req.headers.authorization, ctx.options.auth);
   if (principal === null) {
-    sendUnauthorized(res, options);
+    sendUnauthorized(res, ctx.options);
     return;
   }
-  await handleAuthorizedMcpPost(req, res, principal, options);
+  ctx.auditState.principalId = principal.principalId;
+  await handleAuthorizedMcpPost(req, res, principal, ctx.options);
 }
 
 function isRequestSourceAllowed(
@@ -282,19 +335,18 @@ function extractPathname(rawUrl: string | undefined): string {
 async function dispatchAuthorizedPath(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  options: StreamableHttpServerOptions,
-  metrics: HttpRedMetrics
+  ctx: HttpDispatchContext
 ): Promise<void> {
   const pathname = extractPathname(req.url);
-  if (req.method === 'GET' && handlePublicGetRoute(pathname, res, options)) {
+  if (req.method === 'GET' && handlePublicGetRoute(pathname, res, ctx.options)) {
     return;
   }
   if (pathname === '/metrics') {
-    await handleMetricsEndpoint(req, res, options, metrics);
+    await handleMetricsEndpoint(req, res, ctx);
     return;
   }
   if (pathname === '/mcp') {
-    await handleMcpEndpoint(req, res, options);
+    await handleMcpEndpoint(req, res, ctx);
     return;
   }
   sendJson(res, 404, { error: 'NOT_FOUND' });
@@ -303,29 +355,72 @@ async function dispatchAuthorizedPath(
 async function routeHttpRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  options: StreamableHttpServerOptions,
-  metrics: HttpRedMetrics
+  ctx: HttpDispatchContext
 ): Promise<void> {
   applyOshpHeaders(res);
-  if (!isRequestSourceAllowed(req, options)) {
+  if (!isRequestSourceAllowed(req, ctx.options)) {
     sendJson(res, 403, { error: 'FORBIDDEN_HOST_OR_CLIENT' });
     return;
   }
-  await dispatchAuthorizedPath(req, res, options, metrics);
+  const clientIp = normalizeRemoteIp(req.socket.remoteAddress);
+  if (!ctx.rateLimiter.allow(clientIp)) {
+    sendJson(res, 429, { error: 'TOO_MANY_REQUESTS' }, { 'retry-after': '60' });
+    return;
+  }
+  await dispatchAuthorizedPath(req, res, ctx);
+}
+
+function emitAuditOnFinish(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  startedAt: number,
+  ctx: HttpDispatchContext
+): void {
+  const durationMs = performance.now() - startedAt;
+  ctx.metrics.record(res.statusCode, durationMs);
+  ctx.options.auditSink?.({
+    ts: new Date().toISOString(),
+    method: req.method!,
+    path: extractPathname(req.url),
+    status: res.statusCode,
+    clientIp: normalizeRemoteIp(req.socket.remoteAddress),
+    principalId: ctx.auditState.principalId,
+    durationMs: Number(durationMs.toFixed(3)),
+    ...(ctx.auditState.error ? { error: ctx.auditState.error } : {}),
+  });
+}
+
+function handleRequestError(
+  err: unknown,
+  res: http.ServerResponse,
+  ctx: HttpDispatchContext
+): void {
+  const safeMsg = formatRedactedErrorLog(err);
+  ctx.auditState.error = safeMsg;
+  const logFn = ctx.options.errorLogger ?? ((msg: string) => process.stderr.write(`${msg}\n`));
+  logFn(`[mcp-proxmox-http] unhandled error: ${safeMsg}`);
+  /* v8 ignore next 3 */
+  if (!res.headersSent) {
+    sendJson(res, 500, { error: 'INTERNAL_SERVER_ERROR' });
+  }
 }
 
 export function createStreamableHttpServer(options: StreamableHttpServerOptions): http.Server {
   const metrics = new HttpRedMetrics();
-  return http.createServer((req, res) => {
+  const rateLimiter = options.rateLimiter ?? new HttpSlidingWindowRateLimiter();
+  const server = http.createServer((req, res) => {
     const startedAt = performance.now();
-    res.once('finish', () => {
-      metrics.record(res.statusCode, performance.now() - startedAt);
-    });
-    void routeHttpRequest(req, res, options, metrics).catch(() => {
-      /* v8 ignore next 3 */
-      if (!res.headersSent) {
-        sendJson(res, 500, { error: 'INTERNAL_SERVER_ERROR' });
-      }
-    });
+    const ctx: HttpDispatchContext = {
+      options,
+      metrics,
+      rateLimiter,
+      auditState: { principalId: 'anonymous' },
+    };
+    res.once('finish', () => emitAuditOnFinish(req, res, startedAt, ctx));
+    void routeHttpRequest(req, res, ctx).catch((err: unknown) => handleRequestError(err, res, ctx));
   });
+  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+  return server;
 }

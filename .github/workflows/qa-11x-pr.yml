@@ -33,8 +33,16 @@ jobs:
       - name: Install dependencies in ephemeral Docker
         run: ./scripts/qa.sh install
 
-      - name: Run QA-11X PR gate (lint, format, unit, pack)
+      - name: Run QA-11X PR gate (lint, format, unit, bats, dast, chaos, pack)
         run: ./scripts/qa.sh all
+
+      - name: Run Stryker mutation testing gate (MSI >= 80%)
+        run: ./scripts/qa.sh mutation
+
+      - name: Refresh Graphify AST & verify zero cycles / boundaries + CALM
+        run: |
+          ./scripts/actualizar-grafos-graphify.sh
+          npx -y @sinfallas/mcp-qa-11x@3.24.0 audit --mode calm --project-path . --architecture-path architecture/mcp-proxmox-rest.calm.json --profile generic
 
       - name: Dependency audit, secret scan & Trivy IaC/CVE audit
         run: ./scripts/qa.sh security

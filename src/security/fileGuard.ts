@@ -29,25 +29,6 @@ function assertWithinBaseDir(canonicalPath: string, allowedBaseDir?: string): vo
   }
 }
 
-function assertNotSymlinkAndRegularFile(filePath: string): fs.Stats {
-  const stats = fs.lstatSync(filePath);
-  if (stats.isSymbolicLink()) {
-    throw new ProxmoxSecurityError(
-      'SYMLINK_FORBIDDEN',
-      `Refusing symlink secret/config path: ${filePath}`,
-      EXIT_GUARDRAIL
-    );
-  }
-  if (!stats.isFile()) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      `Expected regular file for secret/config path: ${filePath}`,
-      EXIT_GUARDRAIL
-    );
-  }
-  return stats;
-}
-
 function assertPosixMode0600(filePath: string, mode: number, platform: NodeJS.Platform): void {
   if (platform === 'win32') {
     return;
@@ -63,21 +44,55 @@ function assertPosixMode0600(filePath: string, mode: number, platform: NodeJS.Pl
   }
 }
 
+function openRegularNoFollow(filePath: string): number {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  try {
+    return fs.openSync(filePath, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      throw new ProxmoxSecurityError(
+        'SYMLINK_FORBIDDEN',
+        `Refusing symlink secret/config path: ${filePath}`,
+        EXIT_GUARDRAIL
+      );
+    }
+    throw err;
+  }
+}
+
+function assertFdRegularFile(fd: number, filePath: string): fs.Stats {
+  const stats = fs.fstatSync(fd);
+  if (!stats.isFile()) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Expected regular file for secret/config path: ${filePath}`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return stats;
+}
+
 export function readSecureFileUtf8Sync(
   filePath: string,
   options: SecureFileReadOptions = {}
 ): string {
   const resolved = path.resolve(filePath);
-  const stats = assertNotSymlinkAndRegularFile(resolved);
-  const canonical = fs.realpathSync(resolved);
-  if (canonical !== resolved) {
-    throw new ProxmoxSecurityError(
-      'SYMLINK_FORBIDDEN',
-      `Path traverses a symlink ancestor: ${filePath}`,
-      EXIT_GUARDRAIL
-    );
+  const fd = openRegularNoFollow(resolved);
+  try {
+    const stats = assertFdRegularFile(fd, resolved);
+    const canonical = fs.realpathSync(resolved);
+    if (canonical !== resolved) {
+      throw new ProxmoxSecurityError(
+        'SYMLINK_FORBIDDEN',
+        `Path traverses a symlink ancestor: ${filePath}`,
+        EXIT_GUARDRAIL
+      );
+    }
+    assertWithinBaseDir(canonical, options.allowedBaseDir);
+    assertPosixMode0600(canonical, stats.mode, options.platform ?? process.platform);
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
   }
-  assertWithinBaseDir(canonical, options.allowedBaseDir);
-  assertPosixMode0600(canonical, stats.mode, options.platform ?? process.platform);
-  return fs.readFileSync(canonical, 'utf8');
 }

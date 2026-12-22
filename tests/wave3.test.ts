@@ -505,6 +505,14 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
             ]),
         };
       }
+      if (url.endsWith('/tasks/501') && init.method === 'GET') {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({ id: 501, template_id: 10, status: 'success', dry_run: true }),
+        };
+      }
       if (url.includes('project/999')) {
         return {
           status: 502,
@@ -577,7 +585,9 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       message: 'Approved apply',
     });
     expect(applyReceipt.mode).toBe('apply');
-    expect(JSON.parse(calls[2]!.body!)).toEqual({
+    expect(calls[2]!.method).toBe('GET');
+    expect(calls[2]!.url).toBe('https://semaphore.corp.local/api/project/1/tasks/501');
+    expect(JSON.parse(calls[3]!.body!)).toEqual({
       template_id: 10,
       dry_run: false,
       message: 'Approved apply',

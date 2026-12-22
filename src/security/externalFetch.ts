@@ -5,6 +5,11 @@ import * as dns from 'node:dns';
 import * as net from 'node:net';
 import { PACKAGE_VERSION } from '../version.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
+import {
+  extractEmbeddedIpv4FromV6,
+  isNonPublicIpv6BigInt,
+  parseIpv6ToBigInt,
+} from './ipv6Canonical.js';
 import { hasControlCharacters } from './redactor.js';
 
 export const PVE_DOCS_ORIGIN = 'https://pve.proxmox.com';
@@ -91,48 +96,16 @@ function stripIpv6Zone(raw: string): string {
   return idx === -1 ? raw : raw.slice(0, idx);
 }
 
-function formatIpv4FromWords(hi: number, lo: number): string {
-  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-}
-
-function parseHexMappedIpv4(hexTail: string): string | null {
-  const parts = hexTail.split(':');
-  if (parts.length !== 2) {
-    return null;
-  }
-  const hi = Number.parseInt(parts[0]!, 16);
-  const lo = Number.parseInt(parts[1]!, 16);
-  return Number.isNaN(hi) || Number.isNaN(lo) ? null : formatIpv4FromWords(hi, lo);
-}
-
-function extractMappedIpv4(lowerV6: string): string | null {
-  if (!lowerV6.startsWith('::ffff:')) {
-    return null;
-  }
-  const tail = lowerV6.slice(7);
-  return net.isIPv4(tail) ? tail : parseHexMappedIpv4(tail);
-}
-
-const BLOCKED_V6_PREFIXES: readonly string[] = Object.freeze([
-  'fc',
-  'fd',
-  'fe8',
-  'fe9',
-  'fea',
-  'feb',
-  'ff',
-  '64:ff9b:',
-  '2001:db8:',
-  '0:0:0:0:0:0:0:',
-]);
-
 function isBlockedIpv6(rawIp: string): boolean {
-  const clean = stripIpv6Zone(rawIp).toLowerCase();
-  if (clean.startsWith('::')) {
-    const mappedV4 = extractMappedIpv4(clean);
-    return mappedV4 !== null ? isBlockedIpv4(mappedV4) : true;
+  const v6 = parseIpv6ToBigInt(rawIp);
+  if (v6 === null) {
+    return true;
   }
-  return BLOCKED_V6_PREFIXES.some((prefix) => clean.startsWith(prefix));
+  const embeddedV4 = extractEmbeddedIpv4FromV6(v6);
+  if (embeddedV4 !== null) {
+    return isBlockedIpv4(embeddedV4);
+  }
+  return isNonPublicIpv6BigInt(v6);
 }
 
 export function isBlockedNonPublicIp(rawIp: string): boolean {

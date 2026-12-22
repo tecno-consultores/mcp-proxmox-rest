@@ -3,7 +3,7 @@
     {
       "kind": "layers",
       "root": "src",
-      "layers": ["cli", "runtime", "mcp", "semaphore", "config", "security"]
+      "layers": ["cli", "runtime", "mcp", "proxmox", "services", "semaphore", "config", "security"]
     },
     {
       "kind": "forbidden",
@@ -37,7 +37,15 @@
         },
         {
           "source": "src/services",
-          "forbidden": ["src/semaphore", "src/mcp", "src/runtime", "src/cli", "src/server.ts", "src/cli.ts"]
+          "forbidden": [
+            "src/proxmox",
+            "src/semaphore",
+            "src/mcp",
+            "src/runtime",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
         },
         {
           "source": "src/proxmox",

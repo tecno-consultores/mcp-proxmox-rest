@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type * as tls from 'node:tls';
-import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
+import { Agent, buildConnector, fetch as undiciFetch, type Dispatcher } from 'undici';
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { redactString } from '../security/redactor.js';
@@ -27,6 +27,7 @@ export type RestFetchFn = (
   init: {
     readonly method: string;
     readonly headers: Readonly<Record<string, string>>;
+    readonly redirect?: 'error';
     readonly body?: string;
     readonly signal: AbortSignal;
     readonly dispatcher?: Dispatcher;
@@ -41,6 +42,7 @@ export interface ProxmoxRestClientOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_JSON_RESPONSE_BYTES = 10 * 1024 * 1024;
 
 export function buildAuthHeader(scheme: RestAuthScheme, tokenId: string, secret: string): string {
   if (scheme === 'pve') {
@@ -87,9 +89,42 @@ export function buildPinnedTlsConnectOptions(
   };
 }
 
+function verifySocketOrDestroy(expectedFingerprint: string, socket: tls.TLSSocket): Error | null {
+  const pinErr = verifyPeerCertificateFingerprint(expectedFingerprint, socket.getPeerCertificate());
+  if (pinErr !== undefined) {
+    socket.destroy(pinErr);
+    return pinErr;
+  }
+  return null;
+}
+
+function handlePinnedConnect(
+  expectedFingerprint: string,
+  cb: buildConnector.Callback
+): buildConnector.Callback {
+  return (err, socket) => {
+    if (err !== null) {
+      cb(err, null);
+      return;
+    }
+    const pinErr = verifySocketOrDestroy(expectedFingerprint, socket as tls.TLSSocket);
+    if (pinErr !== null) {
+      cb(pinErr, null);
+      return;
+    }
+    cb(null, socket);
+  };
+}
+
 export function createPinnedTlsDispatcher(expectedFingerprint?: string): Dispatcher {
+  if (expectedFingerprint === undefined) {
+    return new Agent({ connect: buildPinnedTlsConnectOptions() });
+  }
+  const connector = buildConnector({ minVersion: 'TLSv1.2', rejectUnauthorized: false });
   return new Agent({
-    connect: buildPinnedTlsConnectOptions(expectedFingerprint),
+    connect: (opts, cb) => {
+      connector(opts, handlePinnedConnect(expectedFingerprint, cb));
+    },
   });
 }
 
@@ -223,6 +258,7 @@ export class ProxmoxRestClient {
       const response = await this.config.fetchFn(targetUrl, {
         method,
         headers,
+        redirect: 'error',
         ...(serializedBody !== undefined ? { body: serializedBody } : {}),
         signal: AbortSignal.timeout(this.config.timeoutMs),
         dispatcher: this.dispatcher,
@@ -244,6 +280,13 @@ export class ProxmoxRestClient {
         EXIT_TRANSPORT
       );
     }
+    if (Buffer.byteLength(bodyText, 'utf8') > MAX_JSON_RESPONSE_BYTES) {
+      throw new ProxmoxSecurityError(
+        'TRANSPORT_ERROR',
+        `JSON response from target '${this.target.id}' exceeded ${MAX_JSON_RESPONSE_BYTES} bytes.`,
+        EXIT_TRANSPORT
+      );
+    }
     const payload = parseJsonPayload(bodyText, status);
     this.config.breaker.recordSuccess();
     return payload;
@@ -253,6 +296,7 @@ export class ProxmoxRestClient {
     try {
       const response = await this.config.fetchFn(targetUrl, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           Authorization: this.authHeader,
           Accept: 'text/javascript, text/plain, */*',

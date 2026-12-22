@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as crypto from 'node:crypto';
 import * as net from 'node:net';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
+import { isIpv6BigIntInRange, parseIpv6ToBigInt } from './ipv6Canonical.js';
 import { hasControlCharacters } from './redactor.js';
 
 export interface TargetUrlPolicy {
@@ -27,9 +29,9 @@ export function normalizeTlsFingerprint(raw: string): string {
 }
 
 export function verifyTlsFingerprint(expectedRaw: string, actualRaw: string): void {
-  const expected = normalizeTlsFingerprint(expectedRaw);
-  const actual = normalizeTlsFingerprint(actualRaw);
-  if (expected !== actual) {
+  const expected = Buffer.from(normalizeTlsFingerprint(expectedRaw), 'hex');
+  const actual = Buffer.from(normalizeTlsFingerprint(actualRaw), 'hex');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
     throw new ProxmoxSecurityError(
       'TLS_PIN_MISMATCH',
       'Server TLS certificate SHA-256 fingerprint does not match pinned value.',
@@ -75,6 +77,36 @@ export function isIpv4InCidr(ip: string, cidr: string): boolean {
   }
   const mask = (~0 << (32 - prefix)) >>> 0;
   return (ipv4ToInt(ip) & mask) === (ipv4ToInt(network) & mask);
+}
+
+function isValidIpv6Prefix(prefix: number): boolean {
+  return Number.isInteger(prefix) && prefix >= 0 && prefix <= 128;
+}
+
+function parseIpv6CidrParts(cidr: string): readonly [bigint, number] | null {
+  const parts = cidr.split('/');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const netBig = parseIpv6ToBigInt(parts[0] ?? '');
+  const prefix = Number(parts[1]);
+  return netBig !== null && isValidIpv6Prefix(prefix) ? [netBig, prefix] : null;
+}
+
+export function isIpv6InCidr(ip: string, cidr: string): boolean {
+  const ipBig = parseIpv6ToBigInt(ip);
+  const parsed = parseIpv6CidrParts(cidr);
+  if (ipBig === null || parsed === null) {
+    return false;
+  }
+  return parsed[1] === 0 ? true : isIpv6BigIntInRange(ipBig, parsed[0], parsed[1]);
+}
+
+export function isIpInCidr(ip: string, cidr: string): boolean {
+  if (cidr.includes(':')) {
+    return isIpv6InCidr(ip, cidr);
+  }
+  return isIpv4InCidr(ip, cidr);
 }
 
 function parseRawUrl(rawUrl: string): URL {

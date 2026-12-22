@@ -36,6 +36,7 @@ export type SemaphoreFetchFn = (
   init: {
     readonly method: string;
     readonly headers: Readonly<Record<string, string>>;
+    readonly redirect?: 'error';
     readonly body?: string;
     readonly signal: AbortSignal;
   }
@@ -97,8 +98,34 @@ export class SemaphoreRestClient {
     }
   }
 
+  private async assertVerifiedDryRunTask(templateId: number, dryRunTaskId: number): Promise<void> {
+    const url = `${this.origin}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
+    const task = (await this.requestJson('GET', url)) as {
+      id?: number;
+      template_id?: number;
+      status?: string;
+      dry_run?: boolean;
+    };
+    const valid =
+      task.template_id === templateId && task.status === 'success' && task.dry_run === true;
+    if (!valid) {
+      throw new ProxmoxSecurityError(
+        'PERMISSION_DENIED',
+        `Semaphore dry_run_task_id ${dryRunTaskId} is not a completed --check run for template ${templateId}.`,
+        EXIT_GUARDRAIL
+      );
+    }
+  }
+
+  private async maybeVerifyDryRun(req: SemaphoreDispatchRequest): Promise<void> {
+    if (req.mode === 'apply' && req.dryRunTaskId !== undefined) {
+      await this.assertVerifiedDryRunTask(req.templateId, req.dryRunTaskId);
+    }
+  }
+
   public async dispatchTemplate(req: SemaphoreDispatchRequest): Promise<SemaphoreTaskReceipt> {
     this.assertDispatchAllowed(req);
+    await this.maybeVerifyDryRun(req);
     const url = `${this.origin}/api/project/${this.projectId}/tasks`;
     const body = JSON.stringify({
       template_id: req.templateId,
@@ -123,6 +150,7 @@ export class SemaphoreRestClient {
     const res = await this.fetchFn(url, {
       method,
       headers,
+      redirect: 'error',
       ...(body !== undefined ? { body } : {}),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -131,6 +159,13 @@ export class SemaphoreRestClient {
       throw new ProxmoxSecurityError(
         'TRANSPORT_ERROR',
         `Semaphore HTTP ${res.status}: ${redactString(text.slice(0, 200))}`,
+        EXIT_TRANSPORT
+      );
+    }
+    if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
+      throw new ProxmoxSecurityError(
+        'TRANSPORT_ERROR',
+        'Semaphore JSON response exceeded maximum size (4 MiB).',
         EXIT_TRANSPORT
       );
     }

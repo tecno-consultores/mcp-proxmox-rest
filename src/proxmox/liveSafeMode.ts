@@ -3,10 +3,16 @@
 
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
-import { redactUnknown } from '../security/redactor.js';
+import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
+import { hasControlCharacters, redactUnknown } from '../security/redactor.js';
 import type { TargetClientPool } from './liveCollector.js';
+import { decodePathUpToThree } from './readonlyGuard.js';
 import type { ProxmoxRestClient } from './restClient.js';
-import type { SafeModeCallbacks, SignedRemediationPlan } from './safeMode.js';
+import {
+  computeBodySha256,
+  type SafeModeCallbacks,
+  type SignedRemediationPlan,
+} from './safeMode.js';
 import { pollUpidTask, type UpidPollOptions } from './upidPoller.js';
 
 export interface LiveSafeModeContext {
@@ -33,8 +39,10 @@ interface GuestSnapshotTarget {
 }
 
 const FORBIDDEN_MUTATION_SEGMENTS: readonly RegExp[] = Object.freeze([
-  /\/access\/(ticket|password|tfa)/i,
-  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec)/i,
+  /\/access\/(ticket|password|tfa|users|acl|roles|openid|groups|domains)/i,
+  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec|agent\/file-write|agent\/set-user-password)/i,
+  /\/disks\/wipedisk/i,
+  /\/nodes\/[^/]+\/status$/i,
   /\.\./,
 ]);
 
@@ -70,22 +78,37 @@ function extractUpid(payload: unknown): string {
   return typeof data === 'string' ? data : '';
 }
 
+const UNSAFE_ENDPOINT_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
+
+function hasUnsafeEndpointChars(value: string): boolean {
+  return hasControlCharacters(value) || UNSAFE_ENDPOINT_TOKENS.some((tok) => value.includes(tok));
+}
+
 function assertSafeMutationEndpoint(endpoint: string): string {
-  if (!endpoint.startsWith('/api2/json/')) {
-    throw new ProxmoxSecurityError(
-      'INVALID_CONFIG',
-      `Safe Mode mutation endpoint '${endpoint}' must start with '/api2/json/'.`,
-      EXIT_CONFIG
-    );
-  }
-  if (FORBIDDEN_MUTATION_SEGMENTS.some((re) => re.test(endpoint))) {
+  const trimmed = endpoint.trim();
+  const decoded = decodePathUpToThree(trimmed).normalize('NFKC');
+  if (hasUnsafeEndpointChars(endpoint) || hasUnsafeEndpointChars(decoded)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Safe Mode mutation endpoint '${endpoint}' is blocked by security denylist.`,
+      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist (forbidden characters).`,
       EXIT_GUARDRAIL
     );
   }
-  return endpoint;
+  if (!decoded.startsWith('/api2/json/')) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Safe Mode mutation endpoint '${trimmed}' must start with '/api2/json/'.`,
+      EXIT_CONFIG
+    );
+  }
+  if (FORBIDDEN_MUTATION_SEGMENTS.some((re) => re.test(decoded))) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return decoded;
 }
 
 function buildExplicitMutationAction(
@@ -105,23 +128,45 @@ function buildExplicitMutationAction(
   };
 }
 
+function assertMatchesSignedPlan(
+  plan: SignedRemediationPlan,
+  action: ResolvedMutationAction
+): void {
+  const bodyHash = computeBodySha256(action.body);
+  if (
+    action.method !== plan.method ||
+    action.endpoint !== plan.endpoint ||
+    bodyHash !== plan.bodySha256
+  ) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode execution params do not match signed plan '${plan.planId}' (tampering blocked).`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 function resolveMutationAction(
   plan: SignedRemediationPlan,
   params: Readonly<Record<string, unknown>>
 ): ResolvedMutationAction {
   const explicitEndpoint = asString(params.endpoint);
+  let resolved: ResolvedMutationAction;
   if (explicitEndpoint !== '') {
-    return buildExplicitMutationAction(explicitEndpoint, params);
+    resolved = buildExplicitMutationAction(explicitEndpoint, params);
+  } else {
+    const curated = CURATED_ACTION_MAP[plan.action];
+    if (curated === undefined) {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        `Safe Mode action '${plan.action}' requires an explicit '/api2/json/...' endpoint in params.`,
+        EXIT_CONFIG
+      );
+    }
+    resolved = curated;
   }
-  const curated = CURATED_ACTION_MAP[plan.action];
-  if (curated === undefined) {
-    throw new ProxmoxSecurityError(
-      'INVALID_CONFIG',
-      `Safe Mode action '${plan.action}' requires an explicit '/api2/json/...' endpoint in params.`,
-      EXIT_CONFIG
-    );
-  }
-  return curated;
+  assertMatchesSignedPlan(plan, resolved);
+  return resolved;
 }
 
 function resolveGuestSnapshotTarget(
@@ -154,6 +199,18 @@ function buildSnapName(planId: string): string {
   return `pre_${safe}`;
 }
 
+async function assertAuthoritativeGuestProtection(
+  client: ProxmoxRestClient,
+  guest: GuestSnapshotTarget,
+  override: boolean
+): Promise<void> {
+  const cfgPath = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/config`;
+  const payload = await client.getJson(cfgPath);
+  const data = asRecord(asRecord(payload).data);
+  const liveTags = parseProxmoxTagsString(data.tags);
+  assertNotProtectedTags(liveTags, override);
+}
+
 async function takeGuestOrConfigSnapshot(
   client: ProxmoxRestClient,
   guest: GuestSnapshotTarget | null,
@@ -162,6 +219,11 @@ async function takeGuestOrConfigSnapshot(
 ): Promise<{ readonly snapshotId: string; readonly previousConfig: Record<string, unknown> }> {
   const snapName = buildSnapName(ctx.plan.planId);
   if (guest !== null) {
+    await assertAuthoritativeGuestProtection(
+      client,
+      guest,
+      ctx.params.override_protected_tags === true
+    );
     const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot`;
     const res = await client.postJson(ep, { snapname: snapName });
     await pollIfUpid(client, guest.node, res, ctx.pollOptions);
@@ -210,16 +272,18 @@ interface RollbackExecSpec {
   readonly pollOptions?: UpidPollOptions;
 }
 
-async function executeRollbackAction(spec: RollbackExecSpec): Promise<void> {
+async function executeRollbackAction(spec: RollbackExecSpec): Promise<boolean> {
   if (spec.guest !== null) {
     const ep = `/api2/json/nodes/${encodeURIComponent(spec.guest.node)}/${spec.guest.kind}/${spec.guest.vmid}/snapshot/${encodeURIComponent(spec.snapshotId)}/rollback`;
     const res = await spec.client.postJson(ep);
     await pollIfUpid(spec.client, spec.guest.node, res, spec.pollOptions);
-    return;
+    return true;
   }
   if (spec.action.method === 'PUT' && Object.keys(spec.previousConfig).length > 0) {
     await spec.client.putJson(spec.action.endpoint, spec.previousConfig);
+    return true;
   }
+  return false;
 }
 
 export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeCallbacks {

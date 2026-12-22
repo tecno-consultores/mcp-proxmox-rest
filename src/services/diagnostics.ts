@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { paginateList } from '../proxmox/readonlyGuard.js';
+import { paginateList } from '../security/pagination.js';
+import { isIacManagedTags } from '../security/policy.js';
+
+export { isIacManagedTags };
 
 export interface NodeTelemetry {
   readonly node: string;
@@ -87,17 +90,7 @@ export interface FleetDiagnosticInput {
 }
 
 const DAY_MS = 86_400_000;
-const IAC_TAG_PATTERNS: readonly string[] = Object.freeze([
-  'managed-by:opentofu',
-  'opentofu',
-  'terraform',
-  'iac',
-]);
 const ADMIN_PORTS: ReadonlySet<string> = new Set(['22', '8006', '8007']);
-
-export function isIacManagedTags(tags: readonly string[]): boolean {
-  return tags.some((tag) => IAC_TAG_PATTERNS.includes(tag.trim().toLowerCase()));
-}
 
 function classifyCertExpiryDays(certNotAfterEpochMs: number, nowMs: number): number {
   return Math.floor((certNotAfterEpochMs - nowMs) / DAY_MS);

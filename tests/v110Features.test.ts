@@ -271,6 +271,9 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
         resourceId: 'vm-101',
         findingIds: ['PVE-SEC-13'],
         tags: [],
+        method: 'POST',
+        endpoint: '/api2/json/nodes/pve1/qemu/101/config',
+        body: { agent: 1 },
       },
       secret,
       nowMs
@@ -297,10 +300,21 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
     expect((rollbackRes.data as { rolledBack: boolean }).rolledBack).toBe(true);
     expect(calls.some((c) => c.includes('/snapshot/pre_') && c.endsWith('/rollback'))).toBe(true);
 
-    // 3. Config PUT rollback when verify fails without VM snapshot
+    // 3. Config PUT rollback when verify fails without VM snapshot (fresh single-use plan)
     fwEnabled = 1;
+    const plan2 = createSignedRemediationPlan(
+      {
+        targetId: 'pve-01',
+        action: 'enable_datacenter_firewall',
+        resourceId: 'cluster-fw',
+        findingIds: ['PVE-SEC-04'],
+        tags: [],
+      },
+      secret,
+      nowMs
+    );
     const cfgRollbackRes = await handlers.proxmox_apply_planned_change!(
-      { params: { plan, approval_code: plan.approvalCode } },
+      { params: { plan: plan2, approval_code: plan2.approvalCode } },
       ctx
     );
     expect(cfgRollbackRes.ok).toBe(false);
@@ -345,7 +359,9 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       clientPool: pool,
       plan: guestPlan,
       params: {
+        method: 'POST',
         endpoint: '/api2/json/nodes/pve1/qemu/101/config',
+        body: { agent: 1 },
         kind: 'lxc',
         node: 'pve1',
         vmid: 101,
@@ -508,7 +524,9 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       audience: 'mcp-proxmox-rest',
       expectedAlg: 'RS256',
       cacheTtlSeconds: 600,
+      refreshCooldownMs: 0,
       nowMs: () => nowMs,
+      dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => {
         fetchCount += 1;
         return { ok: true, status: 200, text: async () => JSON.stringify({ keys: servedKeys }) };
@@ -568,6 +586,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       audience: 'mcp-proxmox-rest',
       expectedAlg: 'ES256',
       nowMs: () => nowMs,
+      dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => ({
         ok: true,
         status: 200,
@@ -590,11 +609,13 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
     expect((await ecVerifier.verifyToken(ecJwtNoKid))?.principalId).toBe('carol');
 
     // Wrong key type, bad JWK, HTTP 500, offline mode, and non-HTTPS fail closed
+    const publicDns = async () => [{ address: '93.184.216.34' }];
     const wrongKeyVerifier = new OidcJwksVerifier({
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
       expectedAlg: 'ES256',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({
         ok: true,
         status: 200,
@@ -607,6 +628,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({
         ok: true,
         status: 200,
@@ -619,6 +641,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({ ok: false, status: 503, text: async () => 'err' }),
     });
     expect(await httpErrVerifier.verifyToken(rsaJwt)).toBeNull();
@@ -627,6 +650,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({ ok: true, status: 200, text: async () => 'null' }),
     });
     expect(await nonObjVerifier.verifyToken(rsaJwt)).toBeNull();
@@ -669,6 +693,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({
         ok: true,
         status: 200,
@@ -680,6 +705,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp-proxmox-rest',
+      dnsLookupFn: publicDns,
       fetchFn: async () => ({
         ok: true,
         status: 200,

@@ -9,7 +9,11 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
-- Sin cambios pendientes sin liberar.
+### Seguridad y Endurecimiento (Ola 0 + Ola 1)
+- **Arquitectura Acíclica (`ARQ-02`):** Se extrajeron `src/security/policy.ts`, `src/security/pagination.ts`, `src/security/ipv6Canonical.ts`, `src/security/httpSecurity.ts` y `src/runtime/securityState.ts`; se dividió `src/services/docsGrounding.ts` en `docsCatalog.ts`, `docsSchemaParser.ts` y `docsGrounding.ts`; `verify_topological_health.py --metrics` certificado en `EXIT=0` (`0` ciclos, `0` violaciones de frontera).
+- **Safe Mode y Políticas Autoritativas (`SEG-02`, `SEG-03`, `SEG-04`):** Se firmaron `method`, `endpoint`, `bodySha256` y `nonce` atómico de un solo uso en planes HMAC (`>= 32` caracteres, `approvalCode` en tiempo constante, booleano real `rolledBack`), se consultan tags y blast radius autoritativamente desde `/config` de PVE y se endureció `readonlyGuard.ts` con decodificación 3x + `NFKC`.
+- **TLS 1.3 Pinning, OIDC JWKS, JWT, HTTP y FileGuard (`SEG-05..SEG-09`):** Se corrigió el pinning real SHA-256 TLS con `undici` `buildConnector` (`src/proxmox/restClient.ts`, validado en integración HTTPS TLS 1.3 real sin mocks), se añadió estado singleton `OidcJwksVerifier` con cooldown de 30s/límite 256 KiB/SSRF DNS, RSA `>= 2048`/EC `prime256v1`/rechazo `crit`/`nbf` numérico, `fileGuard.ts` atómico con `O_RDONLY | O_NOFOLLOW` + `fstatSync`, IPv6 canónico 128-bit + CIDR IPv6, rate-limit HTTP (`429`), `Content-Type` (`415`), `413` limpio, timeouts anti-Slowloris, sink NDJSON `0600`, verificación `GET` de `dryRunTaskId` en Semaphore y healthchecks `/healthz` reales.
+- **Cobertura Total y Seguridad LLM/MCP (`SEG-18`):** Se añadieron `tests/bats/scripts.bats` (`7/7` sobre `6/6` `scripts/*.sh` + gate `.env <= 0600`), `test/dast-audit.mjs`, `test/api_test.feature`, `test/load-test.mjs`, `tests/integration/realHttpsTlsAndOidc.int.test.ts`, gate Mode 1 `$0` Tool-Poisoning sobre `28/28` tools y `ai-evals/promptfooconfig.yaml` (`run_llm_red_team(mode="offline")` `5/5`). Certificado: `93/93` pruebas (`>= 95%` por archivo, `99.7%` líneas / `97.9%` ramas), `80.54%` Stryker MSI, `0` warnings ESLint, `0` hallazgos STIG/OWASP y FINOS CALM `8/7/3`.
 
 ## [1.2.0] - 2026-12-21
 

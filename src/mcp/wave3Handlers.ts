@@ -7,6 +7,7 @@ import {
   createSignedRemediationPlan,
   executeSafeModePlan,
   type ApprovalMode,
+  type NonceConsumer,
   type SafeModeCallbacks,
   type SafeModePlanInput,
   type SignedRemediationPlan,
@@ -30,6 +31,7 @@ export interface Wave3HandlersDeps {
   readonly semaphoreClient?: SemaphoreRestClient;
   readonly safeModeCallbacks?: SafeModeCallbacks;
   readonly safeModeCallbacksFactory?: SafeModeCallbacksFactory;
+  readonly nonceStore?: NonceConsumer;
   readonly nowMs?: () => number;
 }
 
@@ -114,6 +116,7 @@ function buildSafeExecutionRequest(params: Record<string, unknown>, deps: Wave3H
   return {
     approvalMode: deps.approvalMode ?? 'code-only',
     ...extractApprovalFlags(params),
+    ...(deps.nonceStore ? { nonceStore: deps.nonceStore } : {}),
     ...(deps.nowMs ? { nowMs: deps.nowMs() } : {}),
   };
 }

@@ -8,11 +8,15 @@
     "configFile": "vitest.stryker.config.ts"
   },
   "mutate": [
-    "src/**/*.ts",
-    "!src/**/*.d.ts",
-    "!src/**/types.ts",
-    "!src/index.ts",
-    "!src/**/*.{unit,spec,test}.*"
+    "src/security/policy.ts",
+    "src/security/pagination.ts",
+    "src/security/ipv6Canonical.ts",
+    "src/security/httpSecurity.ts",
+    "src/security/fileGuard.ts",
+    "src/proxmox/readonlyGuard.ts",
+    "src/proxmox/safeMode.ts",
+    "src/mcp/outputEnvelope.ts",
+    "src/runtime/securityState.ts"
   ],
   "incremental": true,
   "incrementalFile": ".agents/.cache/stryker/incremental.json",

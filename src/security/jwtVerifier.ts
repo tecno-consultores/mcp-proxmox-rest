@@ -3,6 +3,7 @@
 
 import * as crypto from 'node:crypto';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
+import { hasControlCharacters } from './redactor.js';
 
 export type JwtSupportedAlg = 'ES256' | 'RS256';
 
@@ -86,9 +87,27 @@ function isAudienceValid(audClaim: unknown, expectedAud: string): boolean {
   return Array.isArray(audClaim) && audClaim.includes(expectedAud);
 }
 
+const MIN_RSA_MODULUS_BITS = 2048;
+
+function isStrongEcKey(key: crypto.KeyObject): boolean {
+  return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+}
+
+function isStrongRsaKey(key: crypto.KeyObject): boolean {
+  const bits = key.asymmetricKeyDetails?.modulusLength ?? 0;
+  return key.asymmetricKeyType === 'rsa' && bits >= MIN_RSA_MODULUS_BITS;
+}
+
+export function isStrongJwtPublicKey(key: crypto.KeyObject, expectedAlg: JwtSupportedAlg): boolean {
+  return expectedAlg === 'ES256' ? isStrongEcKey(key) : isStrongRsaKey(key);
+}
+
 function isNotBeforeValid(nbf: unknown, nowSec: number): boolean {
-  if (typeof nbf !== 'number') {
+  if (nbf === undefined) {
     return true;
+  }
+  if (typeof nbf !== 'number' || !Number.isFinite(nbf)) {
+    return false;
   }
   return nowSec + JWT_SKEW_SECONDS >= nbf;
 }
@@ -114,7 +133,7 @@ function extractScopes(payload: Record<string, unknown>): readonly string[] {
 function extractPrincipalId(payload: Record<string, unknown>): string | null {
   for (const key of PRINCIPAL_CLAIMS) {
     const val = payload[key];
-    if (typeof val === 'string' && val.trim().length > 0) {
+    if (typeof val === 'string' && val.trim().length > 0 && !hasControlCharacters(val)) {
       return val.trim();
     }
   }
@@ -172,11 +191,10 @@ function validateClaims(
 
 export function createPublicKeyObject(pem: string, expectedAlg: JwtSupportedAlg): crypto.KeyObject {
   const key = crypto.createPublicKey(pem);
-  const expectedType = expectedAlg === 'ES256' ? 'ec' : 'rsa';
-  if (key.asymmetricKeyType !== expectedType) {
+  if (!isStrongJwtPublicKey(key, expectedAlg)) {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
-      `JWT public key type '${String(key.asymmetricKeyType)}' does not match ${expectedAlg}.`,
+      `JWT public key does not meet cryptographic requirements for ${expectedAlg} (RSA >= 2048 or EC P-256).`,
       EXIT_GUARDRAIL
     );
   }
@@ -189,13 +207,23 @@ export function extractJwtHeaderKid(token: string): string | undefined {
   return typeof kid === 'string' && kid.trim().length > 0 ? kid.trim() : undefined;
 }
 
+function isAcceptableHeader(
+  header: Record<string, unknown>,
+  expectedAlg: JwtSupportedAlg
+): boolean {
+  return header.alg === expectedAlg && header.crit === undefined;
+}
+
 export function verifyJwtWithKey(
   token: string,
   key: crypto.KeyObject,
   config: JwtClaimValidationConfig
 ): VerifiedJwtClaims | null {
   const parsed = parseJwtSections(token);
-  if (parsed === null || parsed.header.alg !== config.expectedAlg) {
+  if (parsed === null || !isAcceptableHeader(parsed.header, config.expectedAlg)) {
+    return null;
+  }
+  if (!isStrongJwtPublicKey(key, config.expectedAlg)) {
     return null;
   }
   if (!verifySignature(parsed.signingInput, parsed.sigSeg, key, config.expectedAlg)) {

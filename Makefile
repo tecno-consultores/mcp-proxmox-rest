@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
 
-.PHONY: help lint unit mutation security pack chaos clean all \
+.PHONY: help lint unit bats dast mutation security pack chaos clean all \
 	qa-install qa-lock qa-build qa-lint qa-format qa-typecheck qa-unit \
-	qa-mutation qa-security qa-pack qa-chaos qa-all
+	qa-bats qa-dast qa-mutation qa-security qa-pack qa-chaos qa-all
 
 NODE_IMAGE := sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
 QA_UID := $(shell id -u)
@@ -59,6 +59,12 @@ qa-format:
 qa-unit:
 	$(COMPOSE_RUN) qa-runner pnpm run test:unit
 
+qa-bats:
+	bash ./scripts/qa.sh bats
+
+qa-dast:
+	bash ./scripts/qa.sh dast
+
 qa-mutation:
 	$(COMPOSE_RUN) qa-runner sh -c 'if ! command -v ps >/dev/null 2>&1; then mkdir -p /tmp/bin && printf "%s\n" "#!/bin/sh" "ppid=\"\"; while [ \$$# -gt 0 ]; do if [ \"\$$1\" = \"--ppid\" ] && [ -n \"\$$2\" ]; then ppid=\"\$$2\"; shift 2; continue; fi; shift; done" "[ -z \"\$$ppid\" ] && exit 1; found=0" "for f in /proc/[0-9]*/stat; do [ -r \"\$$f\" ] || continue; line=\$$(cat \"\$$f\" 2>/dev/null) || continue; rest=\$${line##*) }; set -- \$$rest; if [ \"\$$2\" = \"\$$ppid\" ]; then pid=\$${f#/proc/}; echo \"\$${pid%/stat}\"; found=1; fi; done" "[ \"\$$found\" -eq 1 ] && exit 0 || exit 1" > /tmp/bin/ps && chmod +x /tmp/bin/ps && export PATH="/tmp/bin:$$PATH"; fi && pnpm run test:mutation'
 
@@ -86,10 +92,12 @@ qa-pack: qa-build
 		node -e "import(\"$$TMP_DIR/extract/package/dist/index.js\").then(m=>{if(m.MAX_MCP_TOOLS!==28)process.exit(1);})" \
 	'
 
-qa-all: qa-lint qa-format qa-unit qa-chaos qa-pack
+qa-all: qa-lint qa-format qa-unit qa-bats qa-dast qa-chaos qa-pack
 
 lint: qa-lint
 unit: qa-unit
+bats: qa-bats
+dast: qa-dast
 mutation: qa-mutation
 security: qa-security
 chaos: qa-chaos

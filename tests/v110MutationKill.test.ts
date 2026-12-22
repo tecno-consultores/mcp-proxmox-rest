@@ -93,6 +93,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
       env: { PVE_MUT_SECRET: 'secret-val' },
       clientOptions: { fetchFn },
     });
+    const testSigningSecret = 'test-signing-secret-0123456789abcdef';
     const basePlan = createSignedRemediationPlan(
       {
         targetId: 'pve-mut',
@@ -100,8 +101,11 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
         resourceId: 'lxc-205',
         findingIds: ['PVE-SEC-08'],
         tags: [],
+        method: 'POST',
+        endpoint: '/api2/json/nodes/pve2/lxc/205/config',
+        body: { unprivileged: 1 },
       },
-      'secret-key',
+      testSigningSecret,
       1_766_000_000_000
     );
     const weirdPlan = { ...basePlan, planId: 'plan-with.chars!12345678901234567890' };
@@ -125,11 +129,14 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     });
     const snapId = await lxcCb.takePreSnapshot();
     expect(snapId).toBe('pre_plan_with_chars_123456789012');
-    expect(calls[0]).toEqual({
-      method: 'POST',
-      path: '/api2/json/nodes/pve2/lxc/205/snapshot',
-      body: JSON.stringify({ snapname: snapId }),
-    });
+    expect(
+      calls.some(
+        (c) =>
+          c.method === 'POST' &&
+          c.path === '/api2/json/nodes/pve2/lxc/205/snapshot' &&
+          c.body === JSON.stringify({ snapname: snapId })
+      )
+    ).toBe(true);
 
     const applied = await lxcCb.applyMutation();
     expect(applied.method).toBe('POST');
@@ -137,17 +144,31 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     expect(applied.upid).toBe('UPID:pve2:apply1');
     expect(await lxcCb.verifyPostFix()).toBe(true);
 
-    await lxcCb.rollback(snapId);
+    expect(await lxcCb.rollback(snapId)).toBe(true);
     expect(
       calls.some((c) => c.path === `/api2/json/nodes/pve2/lxc/205/snapshot/${snapId}/rollback`)
     ).toBe(true);
 
-    // Config-only PUT with empty previousConfig does NOT issue rollback PUT; POST without guest skips PUT rollback
+    // Config-only PUT with empty previousConfig does NOT issue rollback PUT; POST without guest returns false
     calls.length = 0;
+    const cfgPlan = createSignedRemediationPlan(
+      {
+        targetId: 'pve-mut',
+        action: 'custom_cluster_opt',
+        resourceId: 'cluster-opt',
+        findingIds: ['PVE-SEC-08'],
+        tags: [],
+        method: 'PUT',
+        endpoint: '/api2/json/cluster/options',
+        body: { syslog: '10.0.0.5' },
+      },
+      testSigningSecret,
+      1_766_000_000_000
+    );
     const cfgCb = createLiveSafeModeCallbacks({
       target: PVE_TARGET,
       clientPool: pool,
-      plan: basePlan,
+      plan: cfgPlan,
       params: {
         node: 'pve2',
         vmid: 0,
@@ -165,15 +186,29 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     expect(cfgApplied.upid).toBeNull();
     expect(await cfgCb.verifyPostFix()).toBe(false);
     const putCountBefore = calls.filter((c) => c.method === 'PUT').length;
-    await cfgCb.rollback(cfgSnapId);
+    expect(await cfgCb.rollback(cfgSnapId)).toBe(false);
     expect(calls.filter((c) => c.method === 'PUT').length).toBe(putCountBefore);
 
-    // POST without guest skips rollback PUT even if previousConfig non-empty
+    // POST without guest skips rollback PUT and honestly returns false
     calls.length = 0;
+    const postNoGuestPlan = createSignedRemediationPlan(
+      {
+        targetId: 'pve-mut',
+        action: 'custom_post',
+        resourceId: 'lxc-205',
+        findingIds: ['PVE-SEC-08'],
+        tags: [],
+        method: 'POST',
+        endpoint: '/api2/json/nodes/pve2/lxc/205/config',
+        body: { onboot: 1 },
+      },
+      testSigningSecret,
+      1_766_000_000_000
+    );
     const postNoGuestCb = createLiveSafeModeCallbacks({
       target: PVE_TARGET,
       clientPool: pool,
-      plan: basePlan,
+      plan: postNoGuestPlan,
       params: {
         method: 'POST',
         endpoint: '/api2/json/nodes/pve2/lxc/205/config',
@@ -181,7 +216,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
       },
     });
     await postNoGuestCb.takePreSnapshot();
-    await postNoGuestCb.rollback('cfg_id');
+    expect(await postNoGuestCb.rollback('cfg_id')).toBe(false);
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
 
     // Verify denylist blocks path traversal & shell endpoints
@@ -324,6 +359,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
       expectedAlg: 'ES256',
       cacheTtlSeconds: 0,
       nowMs: () => nowMs,
+      dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => {
         fetches += 1;
         return { ok: true, status: 200, text: async () => JSON.stringify({ keys: [EC_JWK] }) };
@@ -347,6 +383,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
       expectedAlg: 'ES256',
       cacheTtlSeconds: 99_999,
       nowMs: () => nowMs,
+      dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => {
         fetches += 1;
         return { ok: true, status: 200, text: async () => JSON.stringify({ keys: [EC_JWK] }) };

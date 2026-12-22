@@ -9,7 +9,11 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
-- No unreleased changes pending.
+### Security & Hardening (Ola 0 + Ola 1)
+- **Acyclic Architecture (`ARQ-02`):** Extracted `src/security/policy.ts`, `src/security/pagination.ts`, `src/security/ipv6Canonical.ts`, `src/security/httpSecurity.ts`, and `src/runtime/securityState.ts`; split `src/services/docsGrounding.ts` into `docsCatalog.ts`, `docsSchemaParser.ts`, and `docsGrounding.ts`; verified `verify_topological_health.py --metrics` `EXIT=0` (`0` cycles, `0` boundary violations).
+- **Safe Mode & Authoritative Policy (`SEG-02`, `SEG-03`, `SEG-04`):** Bound `method`, `endpoint`, `bodySha256`, and single-use atomic `nonce` into signed Safe Mode HMAC plans (`>= 32`-char secret, constant-time `approvalCode`, truthful `rolledBack` boolean), enforced authoritative PVE `/config` tag/blast-radius lookups, and added 3x percent-decoding + `NFKC` delimiter blocking to `readonlyGuard.ts`.
+- **TLS 1.3 Pinning, OIDC JWKS, JWT, HTTP & FileGuard (`SEG-05..SEG-09`):** Fixed real `undici` TLS certificate SHA-256 pinning via `buildConnector` (`src/proxmox/restClient.ts`, verified by zero-mock real TLS 1.3 integration test), added singleton persistent `OidcJwksVerifier` with 30s anti-flood cooldown/256 KiB cap/DNS SSRF check, enforced RSA `>= 2048` / EC `prime256v1` / `crit` rejection / numeric `nbf`, migrated `fileGuard.ts` to atomic `O_RDONLY | O_NOFOLLOW` + `fstatSync`, added canonical 128-bit IPv6 SSRF + IPv6 CIDR matching, added HTTP rate-limiting (`429`), `Content-Type` (`415`), Slowloris timeouts, graceful `413` handling, `0600` NDJSON audit sink, Semaphore `dryRunTaskId` `GET` verification, and real `/healthz` container healthchecks.
+- **Full-Pyramid Verification & LLM/MCP Security (`SEG-18`):** Added `tests/bats/scripts.bats` (`7/7` covering `6/6` `scripts/*.sh` + `0600` `.env` gate), `test/dast-audit.mjs`, `test/api_test.feature`, `test/load-test.mjs`, `tests/integration/realHttpsTlsAndOidc.int.test.ts`, Mode 1 `$0` Tool-Poisoning gate across all `28/28` descriptors, and `ai-evals/promptfooconfig.yaml` (`run_llm_red_team(mode="offline")` `5/5` OWASP LLM checks). Verified `93/93` tests (`>= 95%` per-file, `99.7%` lines / `97.9%` branches), `80.54%` Stryker MSI, `0` ESLint warnings, `0` STIG/OWASP findings, and FINOS CALM `8/7/3` valid.
 
 ## [1.2.0] - 2026-12-21
 

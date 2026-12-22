@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { MAX_PAGINATION_LIMIT, normalizePagination, paginateList } from '../security/pagination.js';
 import { hasControlCharacters } from '../security/redactor.js';
 
-export const MAX_PAGINATION_LIMIT = 100;
+export { MAX_PAGINATION_LIMIT, normalizePagination, paginateList };
 
 export interface ReadonlyQueryPlan {
   readonly method: 'GET';
@@ -61,6 +62,53 @@ function assertGetVerb(method: string): void {
   }
 }
 
+function decodePathOnce(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Read-only API path contains malformed percent-encoding.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+export function decodePathUpToThree(raw: string): string {
+  let current = raw;
+  for (let i = 0; i < 3; i += 1) {
+    const next = decodePathOnce(current);
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+  return current;
+}
+
+const FORBIDDEN_PATH_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
+
+function hasForbiddenPathChars(value: string): boolean {
+  return FORBIDDEN_PATH_TOKENS.some((tok) => value.includes(tok));
+}
+
+function assertNoControlOrTraversal(trimmed: string, decoded: string): void {
+  if (hasControlCharacters(trimmed) || hasControlCharacters(decoded)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Read-only API path contains forbidden control characters.',
+      EXIT_GUARDRAIL
+    );
+  }
+  if (hasForbiddenPathChars(trimmed) || hasForbiddenPathChars(decoded)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Read-only API path contains forbidden traversal or delimiter characters.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 function assertSafeApiPathStructure(apiPath: string): string {
   if (hasControlCharacters(apiPath)) {
     throw new ProxmoxSecurityError(
@@ -70,21 +118,16 @@ function assertSafeApiPathStructure(apiPath: string): string {
     );
   }
   const trimmed = apiPath.trim();
-  if (trimmed.includes('..') || trimmed.includes('\\')) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      'Read-only API path contains forbidden path traversal.',
-      EXIT_GUARDRAIL
-    );
-  }
-  if (!trimmed.startsWith('/api2/json/')) {
+  const decoded = decodePathUpToThree(trimmed).normalize('NFKC');
+  assertNoControlOrTraversal(trimmed, decoded);
+  if (!decoded.startsWith('/api2/json/')) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `Read-only API path must start with '/api2/json/'; received '${trimmed}'.`,
       EXIT_GUARDRAIL
     );
   }
-  return trimmed;
+  return decoded;
 }
 
 function assertNotDenylisted(apiPath: string): void {
@@ -97,38 +140,6 @@ function assertNotDenylisted(apiPath: string): void {
       EXIT_GUARDRAIL
     );
   }
-}
-
-export function normalizePagination(
-  limit: number | undefined,
-  offset: number | undefined
-): { readonly limit: number; readonly offset: number } {
-  const safeLimit =
-    limit === undefined ? 50 : Math.min(Math.max(1, Math.trunc(limit)), MAX_PAGINATION_LIMIT);
-  const safeOffset = offset === undefined ? 0 : Math.max(0, Math.trunc(offset));
-  return { limit: safeLimit, offset: safeOffset };
-}
-
-export function paginateList<T>(
-  items: readonly T[],
-  limit?: number,
-  offset?: number
-): {
-  readonly items: readonly T[];
-  readonly total: number;
-  readonly limit: number;
-  readonly offset: number;
-  readonly hasMore: boolean;
-} {
-  const page = normalizePagination(limit, offset);
-  const slice = items.slice(page.offset, page.offset + page.limit);
-  return {
-    items: slice,
-    total: items.length,
-    limit: page.limit,
-    offset: page.offset,
-    hasMore: page.offset + slice.length < items.length,
-  };
 }
 
 export function assertReadonlyApiQuery(
