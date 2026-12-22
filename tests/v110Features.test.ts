@@ -1001,7 +1001,7 @@ targets:
     ) as { metadata: Array<{ 'qa-11x': { version: string } }> };
     const publisherSh = fs.readFileSync(path.join(root, 'scripts/publicar-mcp.sh'), 'utf8');
 
-    expect(PACKAGE_VERSION).toBe('1.2.0');
+    expect(PACKAGE_VERSION).toBe('1.2.1');
     expect(pkg.version).toBe(PACKAGE_VERSION);
     expect(srv.version).toBe(PACKAGE_VERSION);
     expect(srv.name).toBe(pkg.mcpName);

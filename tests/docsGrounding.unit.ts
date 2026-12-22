@@ -599,12 +599,12 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
     };
     const skill = fs.readFileSync(path.join(root, 'assets/SKILL.md'), 'utf8');
 
-    expect(PACKAGE_VERSION).toBe('1.2.0');
-    expect(pkg.version).toBe('1.2.0');
-    expect(srv.version).toBe('1.2.0');
+    expect(PACKAGE_VERSION).toBe('1.2.1');
+    expect(pkg.version).toBe('1.2.1');
+    expect(srv.version).toBe('1.2.1');
     expect(srv.description).toContain('28 tools');
-    expect(srv.packages[0]?.version).toBe('1.2.0');
-    expect(calm.metadata[0]?.['qa-11x'].version).toBe('1.2.0');
+    expect(srv.packages[0]?.version).toBe('1.2.1');
+    expect(calm.metadata[0]?.['qa-11x'].version).toBe('1.2.1');
     expect(calm.nodes.some((n) => n['unique-id'] === 'proxmox-docs-portal')).toBe(true);
     expect(skill).toContain('proxmox_search_docs');
     expect(skill).toContain('proxmox_get_doc_topic');

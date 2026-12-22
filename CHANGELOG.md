@@ -7,7 +7,7 @@
 
 All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this file (Keep a Changelog / SemVer).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-22
 
 ### Security & Hardening (Ola 0 + Ola 1)
 - **Acyclic Architecture (`ARQ-02`):** Extracted `src/security/policy.ts`, `src/security/pagination.ts`, `src/security/ipv6Canonical.ts`, `src/security/httpSecurity.ts`, and `src/runtime/securityState.ts`; split `src/services/docsGrounding.ts` into `docsCatalog.ts`, `docsSchemaParser.ts`, and `docsGrounding.ts`; verified `verify_topological_health.py --metrics` `EXIT=0` (`0` cycles, `0` boundary violations).

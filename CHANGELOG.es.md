@@ -7,7 +7,7 @@
 
 Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan en este archivo (Keep a Changelog / SemVer).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-22
 
 ### Seguridad y Endurecimiento (Ola 0 + Ola 1)
 - **Arquitectura Acíclica (`ARQ-02`):** Se extrajeron `src/security/policy.ts`, `src/security/pagination.ts`, `src/security/ipv6Canonical.ts`, `src/security/httpSecurity.ts` y `src/runtime/securityState.ts`; se dividió `src/services/docsGrounding.ts` en `docsCatalog.ts`, `docsSchemaParser.ts` y `docsGrounding.ts`; `verify_topological_health.py --metrics` certificado en `EXIT=0` (`0` ciclos, `0` violaciones de frontera).
