@@ -45,9 +45,11 @@ export interface WorkloadSummary {
 export interface FirewallRuleSummary {
   readonly scope: 'datacenter' | 'node' | 'guest';
   readonly enabled: boolean;
+  readonly direction?: 'in' | 'out';
   readonly action: 'ACCEPT' | 'DROP' | 'REJECT';
   readonly source: string;
   readonly dport: string;
+  readonly macro?: string;
 }
 
 export interface PbsDatastoreSummary {
@@ -61,6 +63,7 @@ export interface PbsDatastoreSummary {
 
 export interface BackupRecord {
   readonly vmid: number;
+  readonly namespace?: string;
   readonly lastBackupAgeHours: number;
   readonly verified: boolean;
 }
@@ -87,10 +90,17 @@ export interface FleetDiagnosticInput {
   readonly nowMs?: number;
   readonly rpoHours?: number;
   readonly staleSnapshotDays?: number;
+  readonly warnings?: readonly string[];
 }
 
 const DAY_MS = 86_400_000;
-const ADMIN_PORTS: ReadonlySet<string> = new Set(['22', '8006', '8007']);
+const ADMIN_PORT_NUMBERS: readonly number[] = Object.freeze([22, 8006, 8007]);
+const FIREWALL_MACRO_PORTS: Readonly<Record<string, readonly number[]>> = Object.freeze({
+  SSH: [22],
+  HTTPS: [443],
+  HTTP: [80],
+  PROXMOX: [8006],
+});
 
 function classifyCertExpiryDays(certNotAfterEpochMs: number, nowMs: number): number {
   return Math.floor((certNotAfterEpochMs - nowMs) / DAY_MS);
@@ -171,15 +181,51 @@ export function analyzeWorkloads(
   };
 }
 
-const OPEN_FW_SOURCES: ReadonlySet<string> = new Set(['0.0.0.0/0', '::/0', '']);
+const OPEN_FW_SOURCES: ReadonlySet<string> = new Set(['0.0.0.0/0', '::/0', '0.0.0.0', '']);
 
-function isBroadAdminRule(rule: FirewallRuleSummary): boolean {
+function portMatchesRange(port: number, loRaw: string, hiRaw: string): boolean {
+  const lo = Number.parseInt(loRaw, 10);
+  const hi = Number.parseInt(hiRaw, 10);
+  return Number.isInteger(lo) && Number.isInteger(hi) && port >= lo && port <= hi;
+}
+
+function portMatchesToken(port: number, token: string): boolean {
+  const trimmed = token.trim();
+  const sep = trimmed.includes(':') ? ':' : '-';
+  if (trimmed.includes(sep)) {
+    const [loRaw = '', hiRaw = ''] = trimmed.split(sep, 2);
+    return portMatchesRange(port, loRaw, hiRaw);
+  }
+  return Number.parseInt(trimmed, 10) === port;
+}
+
+export function firewallSpecMatchesPort(
+  dport: string,
+  macro: string | undefined,
+  port: number
+): boolean {
+  if (macro !== undefined && macro.trim() !== '') {
+    const macroPorts = FIREWALL_MACRO_PORTS[macro.trim().toUpperCase()] ?? [];
+    if (macroPorts.includes(port)) {
+      return true;
+    }
+  }
+  return dport.split(',').some((tok) => portMatchesToken(port, tok));
+}
+
+export function isOpenIngressFirewallRuleForPort(rule: FirewallRuleSummary, port: number): boolean {
+  const isInbound = rule.direction !== 'out';
   return (
     rule.enabled &&
+    isInbound &&
     rule.action === 'ACCEPT' &&
-    OPEN_FW_SOURCES.has(rule.source) &&
-    ADMIN_PORTS.has(rule.dport)
+    OPEN_FW_SOURCES.has(rule.source.trim()) &&
+    firewallSpecMatchesPort(rule.dport, rule.macro, port)
   );
+}
+
+function isBroadAdminRule(rule: FirewallRuleSummary): boolean {
+  return ADMIN_PORT_NUMBERS.some((port) => isOpenIngressFirewallRuleForPort(rule, port));
 }
 
 export function analyzeNetworkAndFirewall(

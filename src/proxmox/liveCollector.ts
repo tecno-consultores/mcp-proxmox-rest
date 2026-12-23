@@ -16,6 +16,7 @@ import type {
   StoragePoolStatus,
   WorkloadSummary,
 } from '../services/diagnostics.js';
+import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
 import { collectLiveCisForTarget, safeProbeJson } from './liveCisCollector.js';
 import { normalizePagination } from './readonlyGuard.js';
 import { ProxmoxRestClient, type ProxmoxRestClientOptions } from './restClient.js';
@@ -56,12 +57,14 @@ export class TargetClientPool {
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const MAX_SNAPSHOT_PROBES = 10;
+const MAX_GUEST_CONFIG_PROBES = 20;
 const MAX_PBS_STORE_PROBES = 5;
+const HEALTHY_SMART_STATES: ReadonlySet<string> = new Set(['PASSED', 'OK', 'UNKNOWN']);
 
 const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.freeze({
   'pve-manager': 'pve-manager',
   'pve-qemu-kvm': 'qemu',
-  'qemu-server': 'qemu',
+  'qemu-server': 'qemu-server',
   'ceph-common': 'ceph',
   ceph: 'ceph',
 });
@@ -97,7 +100,17 @@ function parseTags(raw: unknown): readonly string[] {
     .filter((t) => t.length > 0);
 }
 
-function mapNodeTelemetry(raw: Record<string, unknown>, nowMs: number): NodeTelemetry {
+function extractSoonestCertEpochMs(certsPayload: unknown): number {
+  const notAfterSecs = unwrapDataArray(certsPayload)
+    .map((c) => toNumber(c.notafter, 0))
+    .filter((sec) => sec > 0);
+  return notAfterSecs.length > 0 ? Math.min(...notAfterSecs) * 1000 : 0;
+}
+
+function mapNodeTelemetry(
+  raw: Record<string, unknown>,
+  certNotAfterEpochMs: number
+): NodeTelemetry {
   const maxMemBytes = Math.max(1, toNumber(raw.maxmem, 1));
   const memBytes = toNumber(raw.mem, 0);
   const gib = 1024 * 1024 * 1024;
@@ -108,7 +121,7 @@ function mapNodeTelemetry(raw: Record<string, unknown>, nowMs: number): NodeTele
     memRatio: memBytes / maxMemBytes,
     ramTotalGb: Math.round((maxMemBytes / gib) * 10) / 10,
     ramUsedGb: Math.round((memBytes / gib) * 10) / 10,
-    certNotAfterEpochMs: nowMs + 90 * DAY_MS,
+    certNotAfterEpochMs,
   };
 }
 
@@ -123,38 +136,124 @@ function mapStoragePool(raw: Record<string, unknown>): StoragePoolStatus {
   };
 }
 
+function deduplicateStorageResources(
+  resources: readonly Record<string, unknown>[]
+): readonly StoragePoolStatus[] {
+  const seenShared = new Set<string>();
+  return resources
+    .filter((r) => r.type === 'storage')
+    .filter((r) => {
+      const name = toString(r.storage, toString(r.id, 'storage'));
+      if (r.shared !== 1) {
+        return true;
+      }
+      if (seenShared.has(name)) {
+        return false;
+      }
+      seenShared.add(name);
+      return true;
+    })
+    .map(mapStoragePool);
+}
+
 function mapWorkload(raw: Record<string, unknown>): WorkloadSummary {
   const kind = raw.type === 'lxc' ? 'lxc' : 'qemu';
+  const lockRaw = toString(raw.lock).trim();
   return {
     vmid: toNumber(raw.vmid, 0),
     name: toString(raw.name, `${kind}-${toNumber(raw.vmid, 0)}`),
     node: toString(raw.node, 'unknown'),
     kind,
     status: raw.status === 'running' ? 'running' : 'stopped',
+    ...(lockRaw !== '' ? { locked: true } : {}),
     tags: parseTags(raw.tags),
   };
+}
+
+function parseQemuAgentEnabled(rawAgent: unknown): boolean {
+  if (typeof rawAgent === 'number') {
+    return rawAgent === 1;
+  }
+  const text = toString(rawAgent).trim();
+  return text === '1' || text.startsWith('1,') || text.includes('enabled=1');
+}
+
+function enrichWorkloadWithConfig(
+  base: WorkloadSummary,
+  cfg: Record<string, unknown>
+): WorkloadSummary {
+  const lockStr = toString(cfg.lock).trim();
+  const locked = base.locked === true || lockStr !== '';
+  if (base.kind === 'lxc') {
+    return {
+      ...base,
+      unprivileged: cfg.unprivileged !== 0,
+      ...(locked ? { locked: true } : {}),
+    };
+  }
+  return {
+    ...base,
+    guestAgentEnabled: parseQemuAgentEnabled(cfg.agent),
+    ...(locked ? { locked: true } : {}),
+  };
+}
+
+async function enrichWorkloadsFromConfigs(
+  client: ProxmoxRestClient,
+  workloads: readonly WorkloadSummary[],
+  warnings: string[]
+): Promise<readonly WorkloadSummary[]> {
+  if (workloads.length > MAX_GUEST_CONFIG_PROBES) {
+    warnings.push(
+      `Guest config inspection truncated to ${MAX_GUEST_CONFIG_PROBES} of ${workloads.length} workloads.`
+    );
+  }
+  const probed = workloads.slice(0, MAX_GUEST_CONFIG_PROBES);
+  const rest = workloads.slice(MAX_GUEST_CONFIG_PROBES);
+  const enriched = await Promise.all(
+    probed.map(async (w) => {
+      if (w.vmid <= 0 || w.node === 'unknown') {
+        return w;
+      }
+      const res = await safeProbeJson(
+        client,
+        PVE_COLLECTOR_ENDPOINTS.guestConfig(w.node, w.kind, w.vmid)
+      );
+      return res.ok ? enrichWorkloadWithConfig(w, unwrapDataObject(res.payload)) : w;
+    })
+  );
+  return [...enriched, ...rest];
 }
 
 function mapFirewallRule(raw: Record<string, unknown>): FirewallRuleSummary {
   const actionRaw = toString(raw.action, 'DROP').toUpperCase();
   const action = actionRaw === 'ACCEPT' || actionRaw === 'REJECT' ? actionRaw : 'DROP';
+  const macro = toString(raw.macro);
   return {
     scope: 'datacenter',
     enabled: raw.enable !== 0,
+    direction: toString(raw.type).toLowerCase() === 'out' ? 'out' : 'in',
     action,
     source: toString(raw.source, '0.0.0.0/0'),
     dport: toString(raw.dport, ''),
+    ...(macro !== '' ? { macro } : {}),
   };
 }
 
+function parseOptionalWearout(raw: unknown): number | undefined {
+  const text = typeof raw === 'number' ? String(raw) : toString(raw).trim();
+  return /^\d+$/.test(text) ? Number.parseInt(text, 10) : undefined;
+}
+
 function mapDiskStatus(raw: Record<string, unknown>): DiskStatus {
-  const wear = toNumber(raw.wearout, -1);
-  const used = toString(raw.used);
+  const wear = parseOptionalWearout(raw.wearout);
+  const used = toString(raw.used).trim().toLowerCase();
+  const isUnused = used === '' || used === 'unused';
   return {
     device: toString(raw.devpath, toString(raw.device, 'unknown')),
-    smartPassed: toString(raw.health, 'PASSED').toUpperCase() === 'PASSED',
-    ...(wear >= 0 ? { wearoutPercent: wear } : {}),
-    ...(used === '' && raw.orphan === true ? { orphan: true } : {}),
+    smartPassed: HEALTHY_SMART_STATES.has(toString(raw.health, 'PASSED').toUpperCase()),
+    ...(wear !== undefined ? { wearoutPercent: wear } : {}),
+    ...(isUnused ? { orphan: true } : {}),
   };
 }
 
@@ -207,14 +306,19 @@ function mapWorkloadSnapshotEntry(
 async function collectWorkloadSnapshots(
   client: ProxmoxRestClient,
   workloads: readonly WorkloadSummary[],
-  nowMs: number
+  nowMs: number,
+  warnings: string[]
 ): Promise<readonly SnapshotRecord[]> {
-  const candidates = workloads
-    .filter((w) => w.vmid > 0 && w.node !== 'unknown')
-    .slice(0, MAX_SNAPSHOT_PROBES);
+  const valid = workloads.filter((w) => w.vmid > 0 && w.node !== 'unknown');
+  if (valid.length > MAX_SNAPSHOT_PROBES) {
+    warnings.push(
+      `Snapshot inspection truncated to ${MAX_SNAPSHOT_PROBES} of ${valid.length} workloads.`
+    );
+  }
+  const candidates = valid.slice(0, MAX_SNAPSHOT_PROBES);
   const batches = await Promise.all(
     candidates.map(async (w) => {
-      const ep = `/api2/json/nodes/${encodeURIComponent(w.node)}/${w.kind}/${w.vmid}/snapshot`;
+      const ep = PVE_COLLECTOR_ENDPOINTS.guestSnapshot(w.node, w.kind, w.vmid);
       const res = await safeProbeJson(client, ep);
       return unwrapDataArray(res.payload)
         .map((s) => mapWorkloadSnapshotEntry(w.vmid, s, nowMs))
@@ -222,6 +326,26 @@ async function collectWorkloadSnapshots(
     })
   );
   return batches.flat();
+}
+
+async function collectPveNodeCerts(
+  client: ProxmoxRestClient,
+  rawNodes: readonly Record<string, unknown>[]
+): Promise<readonly NodeTelemetry[]> {
+  return Promise.all(
+    rawNodes.map(async (raw) => {
+      const nodeName = toString(raw.node, 'unknown');
+      if (raw.status !== 'online' || nodeName === 'unknown') {
+        return mapNodeTelemetry(raw, 0);
+      }
+      const certRes = await safeProbeJson(
+        client,
+        PVE_COLLECTOR_ENDPOINTS.nodeCertificatesInfo(nodeName)
+      );
+      const certMs = certRes.ok ? extractSoonestCertEpochMs(certRes.payload) : 0;
+      return mapNodeTelemetry(raw, certMs);
+    })
+  );
 }
 
 async function collectPveNodeExtras(
@@ -235,10 +359,9 @@ async function collectPveNodeExtras(
   if (onlineNode === undefined) {
     return { disks: [] };
   }
-  const encoded = encodeURIComponent(onlineNode.node);
   const [disksRes, cephRes] = await Promise.all([
-    safeProbeJson(client, `/api2/json/nodes/${encoded}/disks/list`),
-    safeProbeJson(client, `/api2/json/nodes/${encoded}/ceph/status`),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(onlineNode.node)),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(onlineNode.node)),
   ]);
   const cephHealth = cephRes.ok ? extractCephHealth(cephRes.payload) : undefined;
   return {
@@ -252,27 +375,32 @@ async function collectPveFleetSnapshot(
   nowMs: number
 ): Promise<FleetDiagnosticInput> {
   const [clusterRes, nodesRes, resList, fwOptRes, fwRulesRes, tasksRes] = await Promise.all([
-    safeProbeJson(client, '/api2/json/cluster/status'),
-    safeProbeJson(client, '/api2/json/nodes'),
-    safeProbeJson(client, '/api2/json/cluster/resources'),
-    safeProbeJson(client, '/api2/json/cluster/firewall/options'),
-    safeProbeJson(client, '/api2/json/cluster/firewall/rules'),
-    safeProbeJson(client, '/api2/json/cluster/tasks'),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterStatus),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterResources),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterFirewallOptions),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterFirewallRules),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks),
   ]);
   const resources = unwrapDataArray(resList.payload);
-  const nodes = unwrapDataArray(nodesRes.payload).map((n) => mapNodeTelemetry(n, nowMs));
-  const storagePools = resources.filter((r) => r.type === 'storage').map(mapStoragePool);
-  const workloads = resources.filter((r) => r.type === 'qemu' || r.type === 'lxc').map(mapWorkload);
+  const warnings: string[] = [];
+  const rawWorkloads = resources
+    .filter((r) => r.type === 'qemu' || r.type === 'lxc')
+    .map(mapWorkload);
+  const [nodes, workloads] = await Promise.all([
+    collectPveNodeCerts(client, unwrapDataArray(nodesRes.payload)),
+    enrichWorkloadsFromConfigs(client, rawWorkloads, warnings),
+  ]);
   const [extras, snapshots] = await Promise.all([
     collectPveNodeExtras(client, nodes),
-    collectWorkloadSnapshots(client, workloads, nowMs),
+    collectWorkloadSnapshots(client, workloads, nowMs, warnings),
   ]);
   return {
     quorate: extractQuorum(unwrapDataArray(clusterRes.payload)),
     nodes,
     failedTaskCount: countFailedTasks(unwrapDataArray(tasksRes.payload), nowMs),
     ...(extras.cephHealth !== undefined ? { cephHealth: extras.cephHealth } : {}),
-    storagePools,
+    storagePools: deduplicateStorageResources(resources),
     disks: extras.disks,
     workloads,
     datacenterFirewallEnabled: unwrapDataObject(fwOptRes.payload).enable === 1,
@@ -281,61 +409,164 @@ async function collectPveFleetSnapshot(
     backups: [],
     snapshots,
     nowMs,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
-function mapPbsDatastore(raw: Record<string, unknown>): PbsDatastoreSummary {
-  const total = Math.max(1, toNumber(raw.total, 1));
-  const used = toNumber(raw.used, 0);
+function computeDedupFactor(
+  gcStatus: Record<string, unknown>,
+  fallbackRaw: Record<string, unknown>
+): number {
+  const indexBytes = toNumber(gcStatus['index-data-bytes'], 0);
+  const diskBytes = toNumber(gcStatus['disk-bytes'], 0);
+  if (indexBytes > 0 && diskBytes > 0) {
+    return Math.round((indexBytes / diskBytes) * 100) / 100;
+  }
+  return toNumber(fallbackRaw['dedup-factor'], 1);
+}
+
+function computeVerifyAgeHours(
+  storeName: string,
+  verifyJobs: readonly Record<string, unknown>[],
+  nowMs: number
+): number {
+  const matching = verifyJobs.filter((j) => toString(j.store) === storeName);
+  const latestEnd = matching.reduce(
+    (max, j) => Math.max(max, toNumber(j['last-run-endtime'], 0)),
+    0
+  );
+  return latestEnd > 0 ? Math.max(0, Math.round((nowMs - latestEnd * 1000) / HOUR_MS)) : 0;
+}
+
+function computeGcAgeDays(gcData: Record<string, unknown>, nowMs: number): number {
+  const lastEnd = toNumber(gcData['last-run-endtime'], 0);
+  return lastEnd > 0 ? Math.max(0, Math.round((nowMs - lastEnd * 1000) / DAY_MS)) : 0;
+}
+
+interface PbsStoreContext {
+  readonly client: ProxmoxRestClient;
+  readonly verifyJobs: readonly Record<string, unknown>[];
+  readonly pruneStores: ReadonlySet<string>;
+  readonly nowMs: number;
+}
+
+function resolvePruneConfigured(
+  storeName: string,
+  pruneStores: ReadonlySet<string>,
+  rawUsage: Record<string, unknown>
+): boolean {
+  return pruneStores.size > 0 ? pruneStores.has(storeName) : rawUsage['prune-configured'] !== false;
+}
+
+async function buildPbsDatastoreSummary(
+  ctx: PbsStoreContext,
+  rawUsage: Record<string, unknown>
+): Promise<PbsDatastoreSummary> {
+  const storeName = toString(rawUsage.store, 'datastore');
+  const [statusRes, gcRes] = await Promise.all([
+    safeProbeJson(ctx.client, PBS_COLLECTOR_ENDPOINTS.datastoreStatus(storeName)),
+    safeProbeJson(ctx.client, PBS_COLLECTOR_ENDPOINTS.datastoreGc(storeName)),
+  ]);
+  const statusObj = statusRes.ok ? unwrapDataObject(statusRes.payload) : {};
+  const gcObj = gcRes.ok ? unwrapDataObject(gcRes.payload) : {};
+  const gcStatus = asRecord(statusObj['gc-status'] ?? rawUsage['gc-status'] ?? gcObj);
+  const total = Math.max(1, toNumber(rawUsage.total, toNumber(statusObj.total, 1)));
+  const used = toNumber(rawUsage.used, toNumber(statusObj.used, 0));
   return {
-    name: toString(raw.store, 'datastore'),
+    name: storeName,
     usedRatio: used / total,
-    dedupFactor: toNumber(raw['dedup-factor'], 1),
-    lastVerifyAgeHours: toNumber(raw['last-verify-age-hours'], 0),
-    pruneConfigured: raw['prune-configured'] !== false,
-    gcLastAgeDays: toNumber(raw['gc-last-age-days'], 0),
+    dedupFactor: computeDedupFactor(gcStatus, rawUsage),
+    lastVerifyAgeHours: computeVerifyAgeHours(storeName, ctx.verifyJobs, ctx.nowMs),
+    pruneConfigured: resolvePruneConfigured(storeName, ctx.pruneStores, rawUsage),
+    gcLastAgeDays: computeGcAgeDays(gcObj, ctx.nowMs),
   };
 }
 
-function mapPbsBackupSnapshot(raw: Record<string, unknown>, nowMs: number): BackupRecord | null {
+interface ParsedPbsSnapshot {
+  readonly key: string;
+  readonly backupTimeSec: number;
+  readonly record: BackupRecord;
+}
+
+function parsePbsSnapshotEntry(
+  raw: Record<string, unknown>,
+  nowMs: number
+): ParsedPbsSnapshot | null {
   const vmid = Number.parseInt(toString(raw['backup-id']), 10);
   if (!Number.isInteger(vmid) || vmid <= 0) {
     return null;
   }
-  const backupTimeMs = toNumber(raw['backup-time'], 0) * 1000;
-  const ageHours = backupTimeMs > 0 ? Math.max(0, Math.round((nowMs - backupTimeMs) / HOUR_MS)) : 0;
+  const ns = toString(raw.namespace).trim();
+  const backupTimeSec = toNumber(raw['backup-time'], 0);
+  const ageHours =
+    backupTimeSec > 0 ? Math.max(0, Math.round((nowMs - backupTimeSec * 1000) / HOUR_MS)) : 0;
   const verifyState = toString(asRecord(raw.verification).state).toLowerCase();
-  return { vmid, lastBackupAgeHours: ageHours, verified: verifyState === 'ok' };
+  const record: BackupRecord = {
+    vmid,
+    ...(ns !== '' ? { namespace: ns } : {}),
+    lastBackupAgeHours: ageHours,
+    verified: verifyState === 'ok',
+  };
+  return { key: `${ns}:${vmid}`, backupTimeSec, record };
+}
+
+function selectNewestSnapshots(entries: readonly ParsedPbsSnapshot[]): readonly BackupRecord[] {
+  const newest = new Map<string, ParsedPbsSnapshot>();
+  for (const item of entries) {
+    const prev = newest.get(item.key);
+    if (prev === undefined || item.backupTimeSec > prev.backupTimeSec) {
+      newest.set(item.key, item);
+    }
+  }
+  return [...newest.values()].map((entry) => entry.record);
 }
 
 async function collectPbsBackups(
   client: ProxmoxRestClient,
   datastores: readonly PbsDatastoreSummary[],
-  nowMs: number
+  nowMs: number,
+  warnings: string[]
 ): Promise<readonly BackupRecord[]> {
+  if (datastores.length > MAX_PBS_STORE_PROBES) {
+    warnings.push(
+      `PBS datastore snapshot inspection truncated to ${MAX_PBS_STORE_PROBES} of ${datastores.length} stores.`
+    );
+  }
   const stores = datastores.slice(0, MAX_PBS_STORE_PROBES);
   const batches = await Promise.all(
     stores.map(async (ds) => {
-      const ep = `/api2/json/admin/datastore/${encodeURIComponent(ds.name)}/snapshots`;
-      const res = await safeProbeJson(client, ep);
+      const res = await safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(ds.name));
       return unwrapDataArray(res.payload)
-        .map((entry) => mapPbsBackupSnapshot(entry, nowMs))
-        .filter((b): b is BackupRecord => b !== null);
+        .map((entry) => parsePbsSnapshotEntry(entry, nowMs))
+        .filter((b): b is ParsedPbsSnapshot => b !== null);
     })
   );
-  return batches.flat();
+  return selectNewestSnapshots(batches.flat());
 }
 
 async function collectPbsFleetSnapshot(
   client: ProxmoxRestClient,
   nowMs: number
 ): Promise<FleetDiagnosticInput> {
-  const [usageRes, tasksRes] = await Promise.all([
-    safeProbeJson(client, '/api2/json/status/datastore-usage'),
-    safeProbeJson(client, '/api2/json/nodes/localhost/tasks'),
+  const [usageRes, tasksRes, verifyRes, pruneRes] = await Promise.all([
+    safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.datastoreUsage),
+    safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.nodeTasks),
+    safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.adminVerify),
+    safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.adminPrune),
   ]);
-  const pbsDatastores = unwrapDataArray(usageRes.payload).map(mapPbsDatastore);
-  const backups = await collectPbsBackups(client, pbsDatastores, nowMs);
+  const verifyJobs = unwrapDataArray(verifyRes.payload);
+  const pruneStores = new Set(
+    unwrapDataArray(pruneRes.payload)
+      .map((p) => toString(p.store))
+      .filter((s) => s !== '')
+  );
+  const rawStores = unwrapDataArray(usageRes.payload);
+  const storeCtx: PbsStoreContext = { client, verifyJobs, pruneStores, nowMs };
+  const pbsDatastores = await Promise.all(
+    rawStores.map((raw) => buildPbsDatastoreSummary(storeCtx, raw))
+  );
+  const warnings: string[] = [];
+  const backups = await collectPbsBackups(client, pbsDatastores, nowMs, warnings);
   return {
     quorate: true,
     nodes: [],
@@ -349,6 +580,7 @@ async function collectPbsFleetSnapshot(
     backups,
     snapshots: [],
     nowMs,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -453,15 +685,17 @@ function deduplicateComponents(list: readonly DetectedComponent[]): readonly Det
 async function collectPveAptComponents(
   client: ProxmoxRestClient
 ): Promise<readonly DetectedComponent[]> {
-  const nodesRes = await safeProbeJson(client, '/api2/json/nodes');
+  const nodesRes = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes);
   const firstOnline = unwrapDataArray(nodesRes.payload).find(
     (n) => n.status === 'online' && toString(n.node) !== ''
   );
   if (firstOnline === undefined) {
     return [];
   }
-  const node = encodeURIComponent(toString(firstOnline.node));
-  const aptRes = await safeProbeJson(client, `/api2/json/nodes/${node}/apt/versions`);
+  const aptRes = await safeProbeJson(
+    client,
+    PVE_COLLECTOR_ENDPOINTS.nodeAptVersions(toString(firstOnline.node))
+  );
   const mapped = unwrapDataArray(aptRes.payload)
     .map(mapAptVersionRow)
     .filter((c): c is DetectedComponent => c !== null);
@@ -472,7 +706,7 @@ async function collectVersionFallback(
   client: ProxmoxRestClient,
   target: FleetTarget
 ): Promise<readonly DetectedComponent[]> {
-  const res = await safeProbeJson(client, '/api2/json/version');
+  const res = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.version);
   const version = res.ok ? toString(unwrapDataObject(res.payload).version).trim() : '';
   if (version === '') {
     return [];
@@ -506,7 +740,7 @@ export interface TaskLogsQueryOptions {
 }
 
 async function discoverFirstPveNode(client: ProxmoxRestClient): Promise<string> {
-  const nodesRes = await safeProbeJson(client, '/api2/json/nodes');
+  const nodesRes = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes);
   const firstNode = unwrapDataArray(nodesRes.payload).find(
     (row) => typeof row.node === 'string' && row.node.trim() !== ''
   );
@@ -540,7 +774,7 @@ export async function collectLiveTaskLogs(
 ): Promise<TaskLogsCollection> {
   const node = await resolveTaskNode(client, target, query);
   const { limit } = normalizePagination(query.limit, 0);
-  const base = `/api2/json/nodes/${encodeURIComponent(node)}/tasks`;
+  const base = PVE_COLLECTOR_ENDPOINTS.nodeTasks(node);
   const tasksRes = await client.getJson(`${base}?limit=${limit}`);
   const tasks = unwrapDataArray(tasksRes).map(
     (row) => redactUnknown(row) as Record<string, unknown>

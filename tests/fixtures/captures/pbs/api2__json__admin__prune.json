@@ -1,0 +1,15 @@
+{
+  "path": "/api2/json/admin/prune",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "prune-weekly",
+        "store": "pbs-main",
+        "schedule": "weekly",
+        "last-run-endtime": 1765827200,
+        "last-run-state": "OK"
+      }
+    ]
+  }
+}

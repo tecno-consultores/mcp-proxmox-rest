@@ -1,0 +1,12 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/qemu/101/config",
+  "status": 200,
+  "body": {
+    "data": {
+      "name": "app-01",
+      "agent": "1,fstrim_cloned_disks=1",
+      "tags": "prod",
+      "ostype": "l26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "path": "/api2/json/cluster/options",
+  "status": 200,
+  "body": {
+    "data": {
+      "keyboard": "en-us",
+      "email_from": "pve@example.invalid"
+    }
+  }
+}

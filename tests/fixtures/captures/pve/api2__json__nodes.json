@@ -1,0 +1,35 @@
+{
+  "path": "/api2/json/nodes",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "node": "pve-node-1",
+        "status": "online",
+        "cpu": 0.25,
+        "maxcpu": 16,
+        "mem": 17179869184,
+        "maxmem": 68719476736,
+        "uptime": 864000
+      },
+      {
+        "node": "pve-node-2",
+        "status": "online",
+        "cpu": 0.2,
+        "maxcpu": 16,
+        "mem": 17179869184,
+        "maxmem": 68719476736,
+        "uptime": 864000
+      },
+      {
+        "node": "pve-node-3",
+        "status": "online",
+        "cpu": 0.15,
+        "maxcpu": 16,
+        "mem": 17179869184,
+        "maxmem": 68719476736,
+        "uptime": 864000
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/lxc/201/firewall/options",
+  "status": 200,
+  "body": {
+    "data": {
+      "enable": 1,
+      "policy_in": "DROP"
+    }
+  }
+}

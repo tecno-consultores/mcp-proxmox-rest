@@ -1,0 +1,7 @@
+{
+  "path": "/api2/json/cluster/backup-info/not-backed-up",
+  "status": 200,
+  "body": {
+    "data": []
+  }
+}

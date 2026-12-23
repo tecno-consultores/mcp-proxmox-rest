@@ -1,0 +1,12 @@
+{
+  "path": "/api2/json/admin/datastore/pbs-main/gc",
+  "status": 200,
+  "body": {
+    "data": {
+      "last-run-endtime": 1765827200,
+      "last-run-state": "OK",
+      "index-data-bytes": 1120000000000,
+      "disk-bytes": 350000000000
+    }
+  }
+}

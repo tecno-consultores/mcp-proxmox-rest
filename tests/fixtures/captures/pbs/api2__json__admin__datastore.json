@@ -1,0 +1,12 @@
+{
+  "path": "/api2/json/admin/datastore",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "store": "pbs-main",
+        "path": "/mnt/datastore/pbs-main"
+      }
+    ]
+  }
+}

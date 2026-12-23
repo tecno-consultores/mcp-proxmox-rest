@@ -1,0 +1,28 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/apt/versions",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "Package": "pve-manager",
+        "Version": "8.2.2"
+      },
+      {
+        "Package": "pve-qemu-kvm",
+        "Version": "9.0.0-1"
+      },
+      {
+        "Package": "qemu-server",
+        "Version": "8.2.1"
+      },
+      {
+        "Package": "ceph-common",
+        "Version": "18.2.2-pve1"
+      },
+      {
+        "Package": "unrelated-pkg",
+        "Version": "1.0.0"
+      }
+    ]
+  }
+}

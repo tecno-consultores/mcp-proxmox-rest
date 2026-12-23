@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Real Docker Compose E2E override: production mcp-proxmox-rest container + real TLS 1.3 PVE capture replay (REQ-073).
+
+services:
+  proxmox-replay:
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
+    user: '${PROXMOX_UID:-10001}:${PROXMOX_GID:-10001}'
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: 'no'
+    mem_limit: 128m
+    cpus: '0.5'
+    pids_limit: 64
+    environment:
+      HOME: /tmp
+      REPLAY_CAPTURE_DIR: /captures/pve
+      REPLAY_TLS_KEY: /certs/key.pem
+      REPLAY_TLS_CERT: /certs/cert.pem
+      REPLAY_PORT: '8006'
+    volumes:
+      - ./tests/e2e/proxmox-replay-server.mjs:/app/replay.mjs:ro
+      - ./tests/fixtures/captures:/captures:ro
+      - '${E2E_CERTS_DIR}:/certs:ro'
+    command: ['node', '/app/replay.mjs']
+    networks:
+      - e2e-net
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "const https=require('node:https');https.get({host:'127.0.0.1',port:8006,path:'/healthz',rejectUnauthorized:false},(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1));",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  mcp-proxmox-rest:
+    container_name: mcp-proxmox-rest-e2e
+    user: '${PROXMOX_UID:-10001}:${PROXMOX_GID:-10001}'
+    restart: 'no'
+    depends_on:
+      proxmox-replay:
+        condition: service_healthy
+    environment:
+      PROXMOX_TOOLSET_PROFILE: full
+      PROXMOX_ALLOW_WRITES: 'false'
+      PROXMOX_APPROVAL_MODE: code-only
+      PROXMOX_OFFLINE: 'true'
+      PROXMOX_ALLOWED_CIDRS: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      PROXMOX_HTTP_ALLOWED_HOSTS: 127.0.0.1,localhost,mcp-proxmox-rest
+      PROXMOX_RBAC_TOKENS_FILE: /config/rbac.yaml
+      E2E_ADMIN_TOKEN: '${E2E_ADMIN_TOKEN}'
+      E2E_VIEWER_TOKEN: '${E2E_VIEWER_TOKEN}'
+      E2E_PVE_SECRET: '${E2E_PVE_SECRET}'
+    ports: !override
+      - '127.0.0.1:${E2E_HTTP_PORT:-18787}:8787'
+    volumes: !override
+      - '${E2E_CONFIG_DIR}:/config:ro'
+    networks:
+      - e2e-net
+    healthcheck:
+      interval: 2s
+      timeout: 3s
+      start_period: 2s
+      retries: 15
+
+networks:
+  e2e-net:
+    driver: bridge

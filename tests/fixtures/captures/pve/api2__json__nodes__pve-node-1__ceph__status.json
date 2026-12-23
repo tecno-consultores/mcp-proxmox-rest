@@ -1,0 +1,11 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/ceph/status",
+  "status": 200,
+  "body": {
+    "data": {
+      "health": {
+        "status": "HEALTH_OK"
+      }
+    }
+  }
+}

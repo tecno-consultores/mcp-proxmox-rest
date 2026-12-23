@@ -1,0 +1,11 @@
+{
+  "path": "/api2/json/version",
+  "status": 200,
+  "body": {
+    "data": {
+      "version": "8.3.2",
+      "release": "8.3",
+      "repoid": "abc12345"
+    }
+  }
+}

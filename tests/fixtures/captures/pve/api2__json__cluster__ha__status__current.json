@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/cluster/ha/status/current",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "vm:101",
+        "type": "service",
+        "state": "started",
+        "node": "pve-node-1"
+      }
+    ]
+  }
+}

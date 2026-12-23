@@ -1,0 +1,13 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/disks/zfs",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "name": "rpool",
+        "health": "ONLINE",
+        "size": 100000000000
+      }
+    ]
+  }
+}

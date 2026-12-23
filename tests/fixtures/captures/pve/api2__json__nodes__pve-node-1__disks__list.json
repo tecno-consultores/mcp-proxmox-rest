@@ -1,0 +1,32 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/disks/list",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "devpath": "/dev/nvme0n1",
+        "health": "PASSED",
+        "wearout": 12,
+        "used": "ZFS",
+        "type": "nvme",
+        "size": 500000000000
+      },
+      {
+        "devpath": "/dev/sda",
+        "health": "OK",
+        "wearout": "N/A",
+        "used": "LVM",
+        "type": "ssd",
+        "size": 500000000000
+      },
+      {
+        "devpath": "/dev/sdb",
+        "health": "UNKNOWN",
+        "wearout": "N/A",
+        "used": "",
+        "type": "hdd",
+        "size": 1000000000000
+      }
+    ]
+  }
+}

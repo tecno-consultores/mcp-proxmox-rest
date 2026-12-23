@@ -1,0 +1,15 @@
+{
+  "path": "/api2/json/cluster/tasks",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "upid": "UPID:pve-node-1:00001001:00000001:69440000:vzdump:101:root@pam:",
+        "node": "pve-node-1",
+        "status": "OK",
+        "starttime": 1765996400,
+        "endtime": 1765996500
+      }
+    ]
+  }
+}

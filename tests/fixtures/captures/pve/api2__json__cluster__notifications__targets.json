@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/cluster/notifications/targets",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "name": "mail-to-root",
+        "type": "sendmail",
+        "origin": "builtin",
+        "disable": false
+      }
+    ]
+  }
+}

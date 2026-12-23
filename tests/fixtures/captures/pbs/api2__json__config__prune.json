@@ -1,0 +1,13 @@
+{
+  "path": "/api2/json/config/prune",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "prune-weekly",
+        "store": "pbs-main",
+        "schedule": "weekly"
+      }
+    ]
+  }
+}

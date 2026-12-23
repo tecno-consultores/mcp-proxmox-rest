@@ -1,0 +1,15 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/qemu/101/snapshot",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "name": "pre-upgrade",
+        "snaptime": 1765136000
+      },
+      {
+        "name": "current"
+      }
+    ]
+  }
+}

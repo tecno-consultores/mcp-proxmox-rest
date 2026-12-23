@@ -28,3 +28,41 @@ services:
       - .:/app
     working_dir: /app
     command: ['pnpm', 'run', 'test:unit']
+
+  karate:
+    image: sinfallas/karatelabs:1.5.1
+    profiles: ['dast']
+    pull_policy: if_not_present
+    mem_limit: '1g'
+    restart: 'no'
+    cpus: '1.0'
+    pids_limit: 256
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./test:/app/test:ro
+      - ./reports:/app/reports
+    working_dir: /app
+
+  zap:
+    image: zaproxy/zap-stable
+    profiles: ['dast']
+    pull_policy: if_not_present
+    mem_limit: '2g'
+    restart: 'no'
+    cpus: '1.0'
+    pids_limit: 256
+    user: '1000:1000'
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./reports:/zap/wrk

@@ -1,0 +1,18 @@
+{
+  "path": "/api2/json/access/tfa",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "userid": "admin@pam",
+        "entries": [
+          {
+            "id": "totp-1",
+            "type": "totp",
+            "enable": true
+          }
+        ]
+      }
+    ]
+  }
+}

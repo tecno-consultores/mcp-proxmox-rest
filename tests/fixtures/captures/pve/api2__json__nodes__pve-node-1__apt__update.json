@@ -1,0 +1,7 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/apt/update",
+  "status": 200,
+  "body": {
+    "data": []
+  }
+}

@@ -15,6 +15,7 @@ export interface CisDirective {
 export interface CisEvaluationInput {
   readonly checks: Readonly<Record<string, boolean>>;
   readonly forbiddenEndpoints?: readonly string[];
+  readonly notApplicableDirectives?: readonly string[];
 }
 
 export interface CisDirectiveResult {
@@ -31,6 +32,7 @@ export interface CisAuditReport {
   readonly passed: number;
   readonly failed: number;
   readonly failClosed: number;
+  readonly notApplicable?: number;
   readonly scorePercent: number;
   readonly results: readonly CisDirectiveResult[];
 }
@@ -248,55 +250,72 @@ export const CIS_30_DIRECTIVES: readonly CisDirective[] = Object.freeze([
   },
 ]);
 
-function evaluateSingleDirective(
+function buildDirectiveResult(
   directive: CisDirective,
-  input: CisEvaluationInput,
-  forbiddenSet: ReadonlySet<string>
+  status: CisOutcome,
+  reason: string
 ): CisDirectiveResult {
-  if (forbiddenSet.has(directive.endpointKey)) {
-    return {
-      id: directive.id,
-      domain: directive.domain,
-      title: directive.title,
-      severity: directive.severity,
-      status: 'FAIL_CLOSED',
-      reason: `HTTP 403 on endpoint '${directive.endpointKey}'; marked FAIL_CLOSED per REQ-013.`,
-    };
-  }
-  const value = input.checks[directive.id];
-  if (value === true) {
-    return {
-      id: directive.id,
-      domain: directive.domain,
-      title: directive.title,
-      severity: directive.severity,
-      status: 'PASS',
-      reason: 'Directive satisfied.',
-    };
-  }
-  const missing = value === undefined;
   return {
     id: directive.id,
     domain: directive.domain,
     title: directive.title,
     severity: directive.severity,
-    status: missing ? 'FAIL_CLOSED' : 'FAIL',
-    reason: missing ? 'Missing telemetry for directive; fail-closed.' : 'Hardening gap detected.',
+    status,
+    reason,
   };
+}
+
+function evaluateSingleDirective(
+  directive: CisDirective,
+  input: CisEvaluationInput,
+  forbiddenSet: ReadonlySet<string>,
+  naSet: ReadonlySet<string>
+): CisDirectiveResult {
+  if (naSet.has(directive.id)) {
+    return buildDirectiveResult(
+      directive,
+      'NOT_APPLICABLE',
+      'Directive does not apply to this Proxmox product kind.'
+    );
+  }
+  if (forbiddenSet.has(directive.endpointKey)) {
+    return buildDirectiveResult(
+      directive,
+      'FAIL_CLOSED',
+      `HTTP 403 on endpoint '${directive.endpointKey}'; marked FAIL_CLOSED per REQ-013.`
+    );
+  }
+  const value = input.checks[directive.id];
+  if (value === true) {
+    return buildDirectiveResult(directive, 'PASS', 'Directive satisfied.');
+  }
+  return value === undefined
+    ? buildDirectiveResult(
+        directive,
+        'FAIL_CLOSED',
+        'Missing telemetry for directive; fail-closed.'
+      )
+    : buildDirectiveResult(directive, 'FAIL', 'Hardening gap detected.');
 }
 
 export function evaluateCisAudit(input: CisEvaluationInput): CisAuditReport {
   const forbiddenSet = new Set(input.forbiddenEndpoints ?? []);
-  const results = CIS_30_DIRECTIVES.map((dir) => evaluateSingleDirective(dir, input, forbiddenSet));
+  const naSet = new Set(input.notApplicableDirectives ?? []);
+  const results = CIS_30_DIRECTIVES.map((dir) =>
+    evaluateSingleDirective(dir, input, forbiddenSet, naSet)
+  );
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
   const failClosed = results.filter((r) => r.status === 'FAIL_CLOSED').length;
-  const scorePercent = Math.round((passed / results.length) * 100);
+  const notApplicable = results.filter((r) => r.status === 'NOT_APPLICABLE').length;
+  const applicable = results.length - notApplicable;
+  const scorePercent = applicable === 0 ? 100 : Math.round((passed / applicable) * 100);
   return {
     totalDirectives: results.length,
     passed,
     failed,
     failClosed,
+    ...(notApplicable > 0 ? { notApplicable } : {}),
     scorePercent,
     results,
   };

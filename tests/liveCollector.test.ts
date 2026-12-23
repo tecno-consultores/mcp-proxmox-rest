@@ -273,8 +273,11 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       if (url.endsWith('/cluster/tasks')) {
         return okJson({ data: [{ status: 'OK' }, { status: 'ERROR: backup failed' }] });
       }
-      if (url.endsWith('/access/users')) {
+      if (url.endsWith('/access/users?full=1')) {
         return { status: 403, ok: false, text: async () => 'Forbidden' };
+      }
+      if (url.endsWith('/nodes/pve1/certificates/info')) {
+        return okJson({ data: [{ notafter: Math.floor((nowMs + 90 * 86_400_000) / 1000) }] });
       }
       if (url.endsWith('/access/tfa')) {
         return okJson({ data: [{ userid: 'admin@pam' }] });
@@ -319,7 +322,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
         memRatio: 0,
         ramTotalGb: 0,
         ramUsedGb: 0,
-        certNotAfterEpochMs: nowMs + 90 * 86_400_000,
+        certNotAfterEpochMs: 0,
       },
     ]);
     expect(snap.storagePools).toEqual([
@@ -334,6 +337,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
         node: 'pve1',
         kind: 'qemu',
         status: 'running',
+        guestAgentEnabled: false,
         tags: ['prod', 'managed-by:opentofu'],
       },
       {
@@ -350,6 +354,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
         node: 'pve1',
         kind: 'qemu',
         status: 'stopped',
+        guestAgentEnabled: false,
         tags: [],
       },
     ]);
@@ -358,6 +363,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       {
         scope: 'datacenter',
         enabled: true,
+        direction: 'in',
         action: 'ACCEPT',
         source: '10.0.0.0/24',
         dport: '8006',
@@ -365,6 +371,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       {
         scope: 'datacenter',
         enabled: false,
+        direction: 'in',
         action: 'REJECT',
         source: '0.0.0.0/0',
         dport: '22',
@@ -372,6 +379,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       {
         scope: 'datacenter',
         enabled: true,
+        direction: 'in',
         action: 'DROP',
         source: '0.0.0.0/0',
         dport: '',
@@ -414,10 +422,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
               store: 'pbs-main',
               used: 400,
               total: 1000,
-              'dedup-factor': 2.5,
-              'last-verify-age-hours': 12,
-              'prune-configured': true,
-              'gc-last-age-days': 3,
+              'gc-status': { 'index-data-bytes': 1000, 'disk-bytes': 400 },
             },
             {
               used: 0,
@@ -425,6 +430,24 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
               'prune-configured': false,
             },
           ],
+        });
+      }
+      if (url.endsWith('/admin/verify')) {
+        return okJson({
+          data: [
+            {
+              store: 'pbs-main',
+              'last-run-endtime': Math.floor((nowMs - 12 * 3_600_000) / 1000),
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/admin/prune')) {
+        return okJson({ data: [{ store: 'pbs-main' }] });
+      }
+      if (url.endsWith('/admin/datastore/pbs-main/gc')) {
+        return okJson({
+          data: { 'last-run-endtime': Math.floor((nowMs - 3 * 86_400_000) / 1000) },
         });
       }
       if (url.endsWith('/nodes/localhost/tasks')) {
@@ -472,7 +495,8 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     });
     const pbsCisOk = await collectLiveCisInput(pbsOkClient, PBS_TARGET);
     expect(pbsCisOk.checks['PBS-BAK-01']).toBe(true);
-    expect(pbsCisOk.forbiddenEndpoints).toEqual([]);
+    // Repeated 500s open circuit breaker so subsequent snapshot encryption probe fails closed (REQ-054)
+    expect(pbsCisOk.forbiddenEndpoints).toEqual(['pbs_encryption']);
     expect(await collectLiveComponents(pbsOkClient, PBS_TARGET)).toEqual([]);
     expect(await collectLiveComponents(pbsClient, PBS_TARGET)).toEqual([
       { component: 'proxmox-backup-server', version: '3.2.7' },

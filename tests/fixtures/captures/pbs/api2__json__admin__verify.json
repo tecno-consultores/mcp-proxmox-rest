@@ -1,0 +1,15 @@
+{
+  "path": "/api2/json/admin/verify",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "verify-daily",
+        "store": "pbs-main",
+        "schedule": "daily",
+        "last-run-endtime": 1765978400,
+        "last-run-state": "OK"
+      }
+    ]
+  }
+}

@@ -249,7 +249,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     // Failing PVE cluster across every single directive
     const badPve = new ProxmoxRestClient(PVE_TARGET, 'sec', {
       fetchFn: async (url) => {
-        if (url.endsWith('/access/users')) {
+        if (url.endsWith('/access/users?full=1')) {
           return okJson([
             { userid: 'auditor@pve', enable: 1, tokens: [{ privsep: 1, expire: soonSec }] },
             { userid: 'root@pam', enable: 1, tokens: [{ privsep: 0, expire: soonSec }] },
@@ -260,6 +260,9 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
         if (url.endsWith('/cluster/firewall/options')) return okJson({ enable: 0 });
         if (url.endsWith('/cluster/firewall/rules')) return okJson([]);
         if (url.endsWith('/cluster/options')) return okJson({});
+        if (url.endsWith('/cluster/notifications/targets')) return okJson([]);
+        if (url.endsWith('/cluster/config/nodes')) return okJson([]);
+        if (url.endsWith('/cluster/backup-info/not-backed-up')) return okJson([{ vmid: 100 }]);
         if (url.endsWith('/cluster/status')) {
           return okJson([
             { type: 'cluster', quorate: 0 },
@@ -278,11 +281,15 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
           return okJson([{ id: 'vm:1', state: 'error' }]);
         if (url.endsWith('/cluster/resources')) {
           return okJson([
-            { type: 'qemu', vmid: 100, unprivileged: 0, features: 'nesting=1', lock: '' },
-            { type: 'lxc', vmid: 200, unprivileged: 0, features: 'nesting=1', lock: 'backup' },
+            { type: 'qemu', vmid: 100, node: 'pve1', lock: '' },
+            { type: 'lxc', vmid: 200, node: 'pve1', lock: 'backup' },
             { type: 'storage', disk: 90, maxdisk: 100 },
           ]);
         }
+        if (url.endsWith('/lxc/200/config')) {
+          return okJson({ unprivileged: 0, features: 'nesting=1' });
+        }
+        if (url.endsWith('/firewall/options')) return okJson({ enable: 0 });
         if (url.endsWith('/certificates/info')) return okJson([{ notafter: soonSec }]);
         if (url.endsWith('/apt/update')) return okJson([{ Package: 'pve-manager' }]);
         if (url.endsWith('/network')) return okJson([{ iface: 'vmbr0' }]);
@@ -316,6 +323,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
       'PVE-STOR-03',
       'PVE-STOR-04',
       'PVE-STOR-05',
+      'PBS-BAK-01',
     ]) {
       expect(badRes.checks[id], `Expected ${id} to be false`).toBe(false);
     }
@@ -323,18 +331,21 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     expect(badRes.checks['PVE-SEC-06']).toBe(true);
     expect(badRes.checks['PVE-SEC-12']).toBe(true);
 
-    // Failing PBS checks (empty arrays + unencrypted datastore)
+    // Failing PBS checks (empty verify/prune/sync + unencrypted snapshot crypt-mode: none)
     const badPbs = new ProxmoxRestClient(PBS_TARGET, 'sec', {
       fetchFn: async (url) => {
-        if (url.endsWith('/status/datastore-usage')) {
-          return okJson([{ store: 'pbs-main', encrypted: false }]);
+        if (url.endsWith('/admin/datastore')) {
+          return okJson([{ store: 'pbs-main' }]);
+        }
+        if (url.endsWith('/admin/datastore/pbs-main/snapshots')) {
+          return okJson([{ 'backup-id': '100', files: [{ 'crypt-mode': 'none' }] }]);
         }
         return okJson([]);
       },
     });
-    const pbsRes = await collectPbsCisFull(badPbs);
+    const pbsRes = await collectPbsCisFull(badPbs, nowMs);
     expect(pbsRes.checks).toEqual({
-      'PBS-BAK-01': false,
+      'PBS-BAK-01': true,
       'PBS-BAK-02': false,
       'PBS-BAK-03': false,
       'PBS-BAK-04': false,

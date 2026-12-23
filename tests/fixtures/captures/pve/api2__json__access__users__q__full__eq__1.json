@@ -1,0 +1,26 @@
+{
+  "path": "/api2/json/access/users?full=1",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "userid": "auditor@pve",
+        "enable": 1,
+        "expire": 0,
+        "tokens": [
+          {
+            "tokenid": "mcp-ro",
+            "privsep": 1,
+            "expire": 1776368000
+          }
+        ]
+      },
+      {
+        "userid": "legacy@pve",
+        "enable": 0,
+        "expire": 0,
+        "tokens": []
+      }
+    ]
+  }
+}

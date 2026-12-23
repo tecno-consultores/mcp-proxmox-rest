@@ -125,7 +125,13 @@ export function createPinnedTlsDispatcher(expectedFingerprint?: string): Dispatc
   if (expectedFingerprint === undefined) {
     return new Agent({ connect: buildPinnedTlsConnectOptions() });
   }
-  const connector = buildConnector({ minVersion: 'TLSv1.2', rejectUnauthorized: false });
+  // Disable TLS session ticket resumption (maxCachedSessions: 0) so every pinned TLS 1.3
+  // connection presents its peer certificate and socket.getPeerCertificate() is never empty.
+  const connector = buildConnector({
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: false,
+    maxCachedSessions: 0,
+  });
   return new Agent({
     connect: (opts, cb) => {
       connector(opts, handlePinnedConnect(expectedFingerprint, cb));

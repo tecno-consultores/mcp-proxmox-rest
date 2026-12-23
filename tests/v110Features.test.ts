@@ -23,7 +23,6 @@ import {
   correlateInventoryPbsSnapshots,
 } from '../src/proxmox/liveCollector.js';
 import { createLiveSafeModeCallbacks } from '../src/proxmox/liveSafeMode.js';
-import { TargetCircuitBreaker } from '../src/proxmox/circuitBreaker.js';
 import { ProxmoxRestClient, buildAuthHeader, type RestFetchFn } from '../src/proxmox/restClient.js';
 import { createSignedRemediationPlan } from '../src/proxmox/safeMode.js';
 import {
@@ -462,11 +461,12 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
     expect(combinedReport.failed).toBe(0);
     expect(combinedReport.failClosed).toBe(0);
 
-    // Deep PVE snapshot collects disks, orphan, Ceph HEALTH_OK, and VM snapshots
+    // Deep PVE snapshot collects disks (PASSED/OK/UNKNOWN + 'N/A' wearout), Ceph HEALTH_OK, and VM snapshots
     const pveSnap = await collectLiveFleetSnapshot(pveClient, PVE_TARGET, nowMs);
     expect(pveSnap.cephHealth).toBe('HEALTH_OK');
     expect(pveSnap.disks).toEqual([
       { device: '/dev/nvme0n1', smartPassed: true, wearoutPercent: 12 },
+      { device: '/dev/sda', smartPassed: true },
       { device: '/dev/sdb', smartPassed: true, orphan: true },
     ]);
     expect(pveSnap.snapshots).toEqual([{ vmid: 101, name: 'pre-upgrade', ageDays: 10 }]);
@@ -499,25 +499,33 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       )
     ).toBe(correlated);
 
-    // Multi-component CVE extraction from /nodes/{node}/apt/versions (deduplicated)
+    // Multi-component CVE extraction from /nodes/{node}/apt/versions (separates pve-qemu-kvm vs qemu-server)
     const components = await collectLiveComponents(pveClient, PVE_TARGET);
     expect(components).toEqual([
       { component: 'pve-manager', version: '8.2.2' },
       { component: 'qemu', version: '9.0.0-1' },
-      { component: 'ceph', version: '18.2.2' },
+      { component: 'qemu-server', version: '8.2.1' },
+      { component: 'ceph', version: '18.2.2-pve1' },
     ]);
 
-    // Verify failing CIS checks (root token, open 8006/22, admin ACL, non-expiring token=0, 403 endpoints)
+    // Verify failing CIS checks with production default breaker (threshold=3 survives 403s per REQ-054)
+    const expiredUserSec = Math.floor((nowMs - 86_400_000) / 1000);
     const insecureClient = new ProxmoxRestClient(PVE_TARGET, 'pve-sec', {
-      circuitBreaker: new TargetCircuitBreaker('pve-01', { failureThreshold: 50 }),
       fetchFn: async (url) => {
-        if (url.endsWith('/access/users')) {
+        if (url.endsWith('/access/users?full=1')) {
           return {
             status: 200,
             ok: true,
             text: async () =>
               JSON.stringify({
-                data: [{ userid: 'root@pam', enable: 0, tokens: [{ privsep: 0, expire: 0 }] }],
+                data: [
+                  {
+                    userid: 'root@pam',
+                    enable: 1,
+                    expire: expiredUserSec,
+                    tokens: [{ privsep: 0, expire: 0 }],
+                  },
+                ],
               }),
           };
         }
@@ -1029,7 +1037,7 @@ targets:
     ).toBe(EXIT_SUCCESS);
     const expParsed = JSON.parse(expLive.out()) as { sarifPath: string; findingCount: number };
     expect(fs.existsSync(expParsed.sarifPath)).toBe(true);
-    expect(expParsed.findingCount).toBe(5); // 25 PVE directives PASS, 5 PBS directives fail-closed
+    expect(expParsed.findingCount).toBe(0); // 26 applicable PVE directives PASS; 4 PBS-only directives NOT_APPLICABLE
 
     const expUnknown = makeIo();
     await expect(
@@ -1057,8 +1065,8 @@ targets:
     ) as { metadata: Array<{ 'qa-11x': { version: string } }> };
     const publisherSh = fs.readFileSync(path.join(root, 'scripts/publicar-mcp.sh'), 'utf8');
 
-    expect(PACKAGE_VERSION).toBe('1.2.1');
-    expect(pkg.version).toBe(PACKAGE_VERSION);
+    expect(PACKAGE_VERSION).toBe(pkg.version);
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(srv.version).toBe(PACKAGE_VERSION);
     expect(srv.name).toBe(pkg.mcpName);
     expect(srv.packages[0]?.registryType).toBe('npm');

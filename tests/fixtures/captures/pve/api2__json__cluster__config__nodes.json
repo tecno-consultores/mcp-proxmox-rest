@@ -1,0 +1,29 @@
+{
+  "path": "/api2/json/cluster/config/nodes",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "name": "pve-node-1",
+        "nodeid": "1",
+        "quorum_votes": "1",
+        "ring0_addr": "10.200.0.11",
+        "ring1_addr": "10.200.1.11"
+      },
+      {
+        "name": "pve-node-2",
+        "nodeid": "2",
+        "quorum_votes": "1",
+        "ring0_addr": "10.200.0.12",
+        "ring1_addr": "10.200.1.12"
+      },
+      {
+        "name": "pve-node-3",
+        "nodeid": "3",
+        "quorum_votes": "1",
+        "ring0_addr": "10.200.0.13",
+        "ring1_addr": "10.200.1.13"
+      }
+    ]
+  }
+}

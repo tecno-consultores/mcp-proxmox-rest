@@ -1,0 +1,59 @@
+{
+  "path": "/api2/json/cluster/resources",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "storage/pve-node-1/ceph-vm",
+        "type": "storage",
+        "node": "pve-node-1",
+        "storage": "ceph-vm",
+        "plugintype": "rbd",
+        "shared": 1,
+        "disk": 300,
+        "maxdisk": 1000,
+        "status": "available"
+      },
+      {
+        "id": "storage/pve-node-2/ceph-vm",
+        "type": "storage",
+        "node": "pve-node-2",
+        "storage": "ceph-vm",
+        "plugintype": "rbd",
+        "shared": 1,
+        "disk": 300,
+        "maxdisk": 1000,
+        "status": "available"
+      },
+      {
+        "id": "storage/pve-node-3/ceph-vm",
+        "type": "storage",
+        "node": "pve-node-3",
+        "storage": "ceph-vm",
+        "plugintype": "rbd",
+        "shared": 1,
+        "disk": 300,
+        "maxdisk": 1000,
+        "status": "available"
+      },
+      {
+        "id": "qemu/101",
+        "type": "qemu",
+        "vmid": 101,
+        "name": "app-01",
+        "node": "pve-node-1",
+        "status": "running",
+        "tags": "prod"
+      },
+      {
+        "id": "lxc/201",
+        "type": "lxc",
+        "vmid": 201,
+        "name": "proxy-01",
+        "node": "pve-node-1",
+        "status": "running",
+        "tags": "edge"
+      }
+    ]
+  }
+}

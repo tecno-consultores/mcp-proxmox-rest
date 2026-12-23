@@ -1,0 +1,15 @@
+{
+  "path": "/api2/json/access/acl",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "path": "/vms",
+        "roleid": "PVEAuditor",
+        "ugid": "auditor@pve",
+        "type": "user",
+        "propagate": 1
+      }
+    ]
+  }
+}

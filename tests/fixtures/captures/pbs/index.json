@@ -1,0 +1,15 @@
+{
+  "/api2/json/version": "api2__json__version.json",
+  "/api2/json/admin/datastore": "api2__json__admin__datastore.json",
+  "/api2/json/status/datastore-usage": "api2__json__status__datastore-usage.json",
+  "/api2/json/admin/datastore/pbs-main/status": "api2__json__admin__datastore__pbs-main__status.json",
+  "/api2/json/admin/datastore/pbs-main/gc": "api2__json__admin__datastore__pbs-main__gc.json",
+  "/api2/json/admin/datastore/pbs-main/snapshots": "api2__json__admin__datastore__pbs-main__snapshots.json",
+  "/api2/json/admin/verify": "api2__json__admin__verify.json",
+  "/api2/json/admin/prune": "api2__json__admin__prune.json",
+  "/api2/json/config/verify": "api2__json__config__verify.json",
+  "/api2/json/config/prune": "api2__json__config__prune.json",
+  "/api2/json/config/sync": "api2__json__config__sync.json",
+  "/api2/json/nodes/localhost/certificates/info": "api2__json__nodes__localhost__certificates__info.json",
+  "/api2/json/nodes/localhost/tasks": "api2__json__nodes__localhost__tasks.json"
+}

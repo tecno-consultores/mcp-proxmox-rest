@@ -1,0 +1,12 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/lxc/201/config",
+  "status": 200,
+  "body": {
+    "data": {
+      "hostname": "proxy-01",
+      "unprivileged": 1,
+      "features": "keyctl=1",
+      "tags": "edge"
+    }
+  }
+}

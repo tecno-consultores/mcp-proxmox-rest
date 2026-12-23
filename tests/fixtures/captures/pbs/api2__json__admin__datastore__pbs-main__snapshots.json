@@ -1,0 +1,50 @@
+{
+  "path": "/api2/json/admin/datastore/pbs-main/snapshots",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "backup-type": "vm",
+        "backup-id": "101",
+        "backup-time": 1765827200,
+        "namespace": "",
+        "verification": {
+          "state": "failed"
+        },
+        "files": [
+          {
+            "filename": "drive-scsi0.img.fidx",
+            "crypt-mode": "encrypt"
+          }
+        ]
+      },
+      {
+        "backup-type": "vm",
+        "backup-id": "101",
+        "backup-time": 1765985600,
+        "namespace": "",
+        "verification": {
+          "state": "ok"
+        },
+        "files": [
+          {
+            "filename": "drive-scsi0.img.fidx",
+            "crypt-mode": "encrypt"
+          }
+        ]
+      },
+      {
+        "backup-type": "host",
+        "backup-id": "invalid",
+        "backup-time": 1765985600,
+        "namespace": "",
+        "files": [
+          {
+            "filename": "root.pxar.didx",
+            "crypt-mode": "encrypt"
+          }
+        ]
+      }
+    ]
+  }
+}

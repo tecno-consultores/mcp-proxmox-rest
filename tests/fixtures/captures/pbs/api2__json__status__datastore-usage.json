@@ -1,0 +1,19 @@
+{
+  "path": "/api2/json/status/datastore-usage",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "store": "pbs-main",
+        "used": 350000000000,
+        "avail": 650000000000,
+        "total": 1000000000000,
+        "gc-status": {
+          "index-data-bytes": 1120000000000,
+          "disk-bytes": 350000000000,
+          "pending-bytes": 0
+        }
+      }
+    ]
+  }
+}

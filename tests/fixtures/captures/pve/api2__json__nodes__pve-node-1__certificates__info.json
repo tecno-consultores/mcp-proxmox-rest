@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/certificates/info",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "filename": "pve-ssl.pem",
+        "notbefore": 1763408000,
+        "notafter": 1776368000,
+        "subject": "/CN=pve-node-1.example.invalid"
+      }
+    ]
+  }
+}

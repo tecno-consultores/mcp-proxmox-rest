@@ -108,7 +108,8 @@ export function generateRemediationBundle(
   findingIds: readonly string[]
 ): RemediationBundle {
   const hostLines = targets.map((t) => {
-    const host = new URL(t.host).hostname;
+    const rawHost = new URL(t.host).hostname;
+    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
     return `        ${t.id}:\n          ansible_host: ${host}\n          proxmox_kind: ${t.kind}`;
   });
   const ansibleInventoryYaml = [

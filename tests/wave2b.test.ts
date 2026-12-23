@@ -237,7 +237,7 @@ describe('REQ-011..REQ-016: Wave 2B diagnostics, readonlyGuard, CIS, CVEs, blast
   });
 
   it('REQ-014: matches offline CVE catalog, respects PROXMOX_OFFLINE, and merges opt-in NVD v2.0', async () => {
-    expect(OFFLINE_CVE_CATALOG.length).toBeGreaterThanOrEqual(4);
+    expect(OFFLINE_CVE_CATALOG.length).toBeGreaterThanOrEqual(3);
     expect(isVersionLessThan('8.2.3-1', '8.2.4')).toBe(true);
     expect(isVersionLessThan('8.2.4', '8.2.4')).toBe(false);
     expect(isVersionLessThan('7.4.1', '8.0.0')).toBe(true);

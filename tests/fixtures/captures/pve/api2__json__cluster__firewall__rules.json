@@ -1,0 +1,26 @@
+{
+  "path": "/api2/json/cluster/firewall/rules",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "pos": 0,
+        "enable": 1,
+        "type": "in",
+        "action": "ACCEPT",
+        "source": "10.200.0.0/24",
+        "proto": "tcp",
+        "dport": "8006"
+      },
+      {
+        "pos": 1,
+        "enable": 1,
+        "type": "out",
+        "action": "ACCEPT",
+        "source": "0.0.0.0/0",
+        "proto": "tcp",
+        "dport": "22"
+      }
+    ]
+  }
+}

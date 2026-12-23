@@ -1,0 +1,13 @@
+{
+  "path": "/api2/json/config/sync",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "sync-offsite",
+        "store": "pbs-main",
+        "remote": "dr-pbs"
+      }
+    ]
+  }
+}

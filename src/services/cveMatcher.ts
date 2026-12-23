@@ -9,7 +9,8 @@ import {
 } from '../security/externalFetch.js';
 import { validateTargetUrl } from '../security/ssrfGuard.js';
 
-export type FleetComponentName = 'pve-manager' | 'proxmox-backup-server' | 'qemu' | 'ceph';
+export type FleetComponentName =
+  'pve-manager' | 'proxmox-backup-server' | 'qemu' | 'qemu-server' | 'ceph';
 
 export interface DetectedComponent {
   readonly component: FleetComponentName;
@@ -66,33 +67,36 @@ export const OFFLINE_CVE_CATALOG: readonly CveAdvisory[] = Object.freeze([
     summary: 'Ceph RGW/MON authentication handling vulnerability.',
     source: 'offline_catalog',
   },
-  {
-    cveId: 'CVE-2024-50602',
-    component: 'proxmox-backup-server',
-    fixedVersion: '3.2.8',
-    severity: 'MEDIUM',
-    summary: 'PBS datastore parser denial of service in older 3.2 builds.',
-    source: 'offline_catalog',
-  },
 ]);
 
-function parseVersionTuple(version: string): readonly [number, number, number] {
-  const dashIdx = version.indexOf('-');
-  const clean = dashIdx === -1 ? version : version.slice(0, dashIdx);
-  const parts = clean.split('.').map((p) => Number.parseInt(p, 10) || 0);
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+function parseIntOrZero(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function splitDebianEpoch(version: string): readonly [number, string] {
+  const colonIdx = version.indexOf(':');
+  return colonIdx === -1
+    ? [0, version]
+    : [parseIntOrZero(version.slice(0, colonIdx)), version.slice(colonIdx + 1)];
+}
+
+function parseVersionTuple(version: string): readonly [number, number, number, number] {
+  const [epoch, rest] = splitDebianEpoch(version);
+  const upstream = rest.split('-', 1)[0]!;
+  const parts = upstream.split('.').map(parseIntOrZero);
+  return [epoch, parts[0]!, parts[1] ?? 0, parts[2] ?? 0];
 }
 
 export function isVersionLessThan(detected: string, fixed: string): boolean {
-  const [a1, a2, a3] = parseVersionTuple(detected);
-  const [b1, b2, b3] = parseVersionTuple(fixed);
-  if (a1 !== b1) {
-    return a1 < b1;
+  const a = parseVersionTuple(detected);
+  const b = parseVersionTuple(fixed);
+  for (let i = 0; i < 4; i += 1) {
+    if (a[i]! !== b[i]!) {
+      return a[i]! < b[i]!;
+    }
   }
-  if (a2 !== b2) {
-    return a2 < b2;
-  }
-  return a3 < b3;
+  return false;
 }
 
 function isAdvisoryMatch(comp: DetectedComponent, adv: CveAdvisory): boolean {

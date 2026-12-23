@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/nodes/localhost/tasks",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "upid": "UPID:localhost:00001001:00000001:69440000:verify:pbs-main:root@pam:",
+        "status": "OK",
+        "starttime": 1765978400,
+        "endtime": 1765982000
+      }
+    ]
+  }
+}

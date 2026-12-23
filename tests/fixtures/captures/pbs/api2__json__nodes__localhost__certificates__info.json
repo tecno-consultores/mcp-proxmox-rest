@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/nodes/localhost/certificates/info",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "filename": "proxy.pem",
+        "notbefore": 1763408000,
+        "notafter": 1778960000,
+        "subject": "/CN=pbs.example.invalid"
+      }
+    ]
+  }
+}

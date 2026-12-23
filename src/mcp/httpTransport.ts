@@ -33,6 +33,8 @@ export interface StreamableHttpServerOptions {
   readonly rateLimiter?: HttpSlidingWindowRateLimiter;
   readonly auditSink?: AuditSinkFn;
   readonly errorLogger?: (message: string) => void;
+  readonly headersTimeoutMs?: number;
+  readonly keepAliveTimeoutMs?: number;
 }
 
 const DEFAULT_ALLOWED_HOSTS: readonly string[] = Object.freeze(['127.0.0.1', 'localhost', '[::1]']);
@@ -500,25 +502,34 @@ export function createStreamableHttpServer(options: StreamableHttpServerOptions)
   const securityHeaders = buildSecurityHeaders(origin);
   const metrics = new HttpRedMetrics();
   const rateLimiter = options.rateLimiter ?? new HttpSlidingWindowRateLimiter();
-  const server = http.createServer((req, res) => {
-    const startedAt = performance.now();
-    const clientIp = resolveEffectiveClientIp(req, options.trustedProxies);
-    const ctx: HttpDispatchContext = {
-      options,
-      compiledAuth,
-      origin,
-      securityHeaders,
-      metrics,
-      rateLimiter,
-      auditState: { principalId: 'anonymous' },
-      clientIp,
-    };
-    res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
-    void routeHttpRequest(req, res, ctx).catch((err: unknown) => handleRequestError(err, res, ctx));
-  });
+  const headersTimeout = options.headersTimeoutMs ?? HTTP_HEADERS_TIMEOUT_MS;
+  const keepAliveTimeout = options.keepAliveTimeoutMs ?? HTTP_KEEP_ALIVE_TIMEOUT_MS;
+  const server = http.createServer(
+    {
+      headersTimeout,
+      requestTimeout: HTTP_REQUEST_TIMEOUT_MS,
+      keepAliveTimeout,
+      connectionsCheckingInterval: Math.min(headersTimeout, 1_000),
+    },
+    (req, res) => {
+      const startedAt = performance.now();
+      const clientIp = resolveEffectiveClientIp(req, options.trustedProxies);
+      const ctx: HttpDispatchContext = {
+        options,
+        compiledAuth,
+        origin,
+        securityHeaders,
+        metrics,
+        rateLimiter,
+        auditState: { principalId: 'anonymous' },
+        clientIp,
+      };
+      res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
+      void routeHttpRequest(req, res, ctx).catch((err: unknown) =>
+        handleRequestError(err, res, ctx)
+      );
+    }
+  );
   server.once('close', () => options.auditSink?.close?.());
-  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
-  server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
-  server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
   return server;
 }

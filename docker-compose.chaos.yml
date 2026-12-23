@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
-# QA-11X L12 Chaos & RED Pre-Chaos Telemetry verification profile (Rule Zero non-root Docker).
-# Emulates Pumba netem latency/reset/timeout fault injection deterministically offline with zero root/docker.sock privileges.
+# QA-11X L12 Chaos & RED Telemetry verification profile (Rule Zero non-root Docker).
+# Runs real in-container TCP fault-injection proxy (latency, RST, stall, mid-body cut) + trimodal checks.
 
 services:
   qa-chaos:
@@ -25,9 +25,15 @@ services:
       PNPM_HOME: /tmp/.pnpm
       pnpm_config_store_dir: /tmp/.pnpm-store
       pnpm_config_manage_package_manager_versions: 'false'
-      QA_CHAOS_PROFILE: 'pumba-netem-emulated'
-      QA_PROMETHEUS_RED_METRICS: 'enabled'
     volumes:
       - .:/app
     working_dir: /app
-    command: ['pnpm', 'exec', 'vitest', 'run', 'tests/trimodalAndChaos.unit.ts']
+    command:
+      [
+        'pnpm',
+        'exec',
+        'vitest',
+        'run',
+        'tests/trimodalAndChaos.unit.ts',
+        'tests/chaos/faultProxy.int.test.ts',
+      ]

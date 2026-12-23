@@ -1,0 +1,18 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/network",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "iface": "vmbr0",
+        "type": "bridge",
+        "active": 1
+      },
+      {
+        "iface": "eth1",
+        "type": "eth",
+        "active": 1
+      }
+    ]
+  }
+}

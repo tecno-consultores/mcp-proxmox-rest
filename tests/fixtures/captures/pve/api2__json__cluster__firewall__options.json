@@ -1,0 +1,11 @@
+{
+  "path": "/api2/json/cluster/firewall/options",
+  "status": 200,
+  "body": {
+    "data": {
+      "enable": 1,
+      "policy_in": "DROP",
+      "policy_out": "ACCEPT"
+    }
+  }
+}

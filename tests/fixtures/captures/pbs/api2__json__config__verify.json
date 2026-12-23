@@ -1,0 +1,13 @@
+{
+  "path": "/api2/json/config/verify",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "verify-daily",
+        "store": "pbs-main",
+        "schedule": "daily"
+      }
+    ]
+  }
+}

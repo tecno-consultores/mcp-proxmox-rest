@@ -1,0 +1,11 @@
+{
+  "path": "/api2/json/nodes/pve-node-1/lxc/201/snapshot",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "name": "current"
+      }
+    ]
+  }
+}
