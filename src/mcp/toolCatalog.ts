@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { z } from 'zod';
 import {
   principalHasScope,
   type McpScope,
   type ScopedPrincipal,
   type ToolsetProfileName,
 } from '../security/rbac.js';
+import { TOOL_INPUT_SCHEMAS } from './toolSchemas.js';
 
 export const MAX_MCP_TOOLS = 28;
 
@@ -19,6 +21,7 @@ export interface ToolDescriptor {
   readonly requiredScope: McpScope;
   readonly isMutation: boolean;
   readonly profiles: readonly ToolsetProfileName[];
+  readonly inputSchema?: z.ZodType;
 }
 
 const RO_LOCAL: ToolAnnotations = Object.freeze({
@@ -36,6 +39,13 @@ const RO_OPEN_WORLD: ToolAnnotations = Object.freeze({
 });
 
 const CONDITIONAL_LOCAL: ToolAnnotations = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+});
+
+const MUTATE_NON_DESTRUCTIVE: ToolAnnotations = Object.freeze({
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: false,
@@ -180,7 +190,7 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     name: 'proxmox_diff_config',
     title: 'Diff Normalized Config vs Signed Baseline',
     description: 'Detect config drift verified with .sha256 and optional Ed25519 signature.',
-    annotations: CONDITIONAL_LOCAL,
+    annotations: RO_LOCAL,
     requiredScope: 'proxmox:audit',
     isMutation: false,
     profiles: ['full', 'secops-audit'],
@@ -235,7 +245,7 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     name: 'proxmox_export_remediation_bundle',
     title: 'Export Ansible & OpenTofu Remediation Bundle',
     description: 'Generate dynamic Ansible inventory, curated playbooks, and bpg/proxmox HCL.',
-    annotations: CONDITIONAL_LOCAL,
+    annotations: RO_LOCAL,
     requiredScope: 'proxmox:audit',
     isMutation: false,
     profiles: ['full', 'secops-audit', 'vmware-migration'],
@@ -292,7 +302,7 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     name: 'proxmox_trigger_backup_or_verify',
     title: 'Trigger On-Demand Backup or PBS Verify',
     description: 'Trigger vzdump to PBS or PBS datastore verify job with bounded UPID polling.',
-    annotations: MUTATE_SAFE,
+    annotations: MUTATE_NON_DESTRUCTIVE,
     requiredScope: 'proxmox:mutate',
     isMutation: true,
     profiles: ['full', 'pbs-backup'],
@@ -317,6 +327,10 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     profiles: ['full'],
   },
 ]);
+
+export function getToolInputSchema(toolName: string): z.ZodType {
+  return TOOL_INPUT_SCHEMAS[toolName]!;
+}
 
 export const MUTATION_TOOL_NAMES: ReadonlySet<string> = new Set(
   ALL_TOOL_DESCRIPTORS.filter((t) => t.isMutation).map((t) => t.name)

@@ -101,6 +101,7 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
         resourceId: 'lxc-205',
         findingIds: ['PVE-SEC-08'],
         tags: [],
+        guest: { node: 'pve2', kind: 'lxc', vmid: 205 },
         method: 'POST',
         endpoint: '/api2/json/nodes/pve2/lxc/205/config',
         body: { unprivileged: 1 },
@@ -186,8 +187,11 @@ describe('REQ-027, REQ-028, REQ-029: High-precision mutation assertions for live
     expect(cfgApplied.upid).toBeNull();
     expect(await cfgCb.verifyPostFix()).toBe(false);
     const putCountBefore = calls.filter((c) => c.method === 'PUT').length;
-    expect(await cfgCb.rollback(cfgSnapId)).toBe(false);
-    expect(calls.filter((c) => c.method === 'PUT').length).toBe(putCountBefore);
+    // REQ-059: config rollback deletes newly added keys ('syslog') and verifies via GET
+    expect(await cfgCb.rollback(cfgSnapId)).toBe(true);
+    const rollbackPuts = calls.filter((c) => c.method === 'PUT');
+    expect(rollbackPuts.length).toBe(putCountBefore + 1);
+    expect(rollbackPuts[rollbackPuts.length - 1]?.body).toBe(JSON.stringify({ delete: 'syslog' }));
 
     // POST without guest skips rollback PUT and honestly returns false
     calls.length = 0;

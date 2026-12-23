@@ -179,14 +179,13 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     expect(plan.createdAtMs).toBe(now);
     expect(plan.expiresAtMs).toBe(now + 120_000);
     expect(plan.signatureHex).toMatch(/^[a-f0-9]{64}$/);
-    expect(plan.approvalCode).toBe(plan.signatureHex.slice(0, 8).toUpperCase());
     expect(plan.protectedTagHit).toBe(true);
     expect(plan.iacManaged).toBe(true);
     expect(plan.iacHclSnippet).toBe(
       [
         '# Managed by OpenTofu (bpg/proxmox) — prefer declarative change over live API mutation',
         '# Target: pve-01 | Resource: vm-101 | Requested action: enable_firewall',
-        'resource "proxmox_virtual_environment_vm" "vm_vm_101" {',
+        'resource "proxmox_virtual_environment_vm" "res_vm_101" {',
         '  node_name = "pve-01"',
         "  # Apply desired hardening/backup/firewall attribute here and run 'tofu plan'",
         '}',
@@ -280,7 +279,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         okCallbacks
       ),
       'PERMISSION_DENIED',
-      /HMAC signature/
+      /HMAC(?:-SHA256)? signature/
     );
     await expectSecReject(
       executeSafeModePlan(
@@ -290,7 +289,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         okCallbacks
       ),
       'PERMISSION_DENIED',
-      /HMAC signature/
+      /HMAC(?:-SHA256)? signature/
     );
     await expectSecReject(
       executeSafeModePlan(
@@ -300,7 +299,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         okCallbacks
       ),
       'PERMISSION_DENIED',
-      /HMAC signature/
+      /HMAC(?:-SHA256)? signature/
     );
     await expectSecReject(
       executeSafeModePlan(
@@ -310,7 +309,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         okCallbacks
       ),
       'PERMISSION_DENIED',
-      /HMAC signature/
+      /HMAC(?:-SHA256)? signature/
     );
 
     // Approval modes & protected tags fail closed with exact codes
@@ -321,6 +320,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         {
           approvalMode: 'code-only',
           approvalCode: 'WRONG',
+          expectedApprovalCode: 'K7Q2-M9XD',
           overrideProtectedTags: true,
           nowMs: now + 1000,
         },
@@ -336,18 +336,23 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         { approvalMode: 'elicitation-required', overrideProtectedTags: true, nowMs: now + 1000 },
         okCallbacks
       ),
-      'PERMISSION_DENIED',
-      /Explicit human elicitation/
+      'APPROVAL_UNAVAILABLE',
+      /does not support human elicitation/
     );
     await expectSecReject(
       executeSafeModePlan(
         plan,
         SIGNING_SECRET,
-        { approvalMode: 'code-only', approvalCode: plan.approvalCode, nowMs: now + 1000 },
+        {
+          approvalMode: 'code-only',
+          approvalCode: 'K7Q2-M9XD',
+          expectedApprovalCode: 'K7Q2-M9XD',
+          nowMs: now + 1000,
+        },
         okCallbacks
       ),
       'PERMISSION_DENIED',
-      /protected tag/
+      /Protected workload tags/
     );
 
     // Happy path applies, verifies post-fix, and emits IaC drift warning
@@ -356,7 +361,8 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       SIGNING_SECRET,
       {
         approvalMode: 'code-only',
-        approvalCode: plan.approvalCode,
+        approvalCode: 'K7Q2-M9XD',
+        expectedApprovalCode: 'K7Q2-M9XD',
         overrideProtectedTags: true,
         nowMs: now + 1000,
       },
@@ -369,13 +375,13 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       'IaC-managed resource detected; apply emitted bpg/proxmox HCL snippet to prevent OpenTofu drift.',
     ]);
 
-    // Failed post-fix verification triggers automatic rollback
+    // Failed post-fix verification triggers automatic rollback (using real elicitation callback)
     const failedVerify = await executeSafeModePlan(
       plan,
       SIGNING_SECRET,
       {
         approvalMode: 'elicitation-required',
-        explicitApproved: true,
+        elicitApproval: async () => true,
         overrideProtectedTags: true,
         nowMs: now + 1000,
       },
@@ -385,7 +391,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     expect(failedVerify.rolledBack).toBe(true);
     expect(failedVerify.verified).toBe(false);
     expect(failedVerify.warnings[1]).toBe(
-      'Post-fix verification failed; automatically rolled back to snap-001.'
+      'Post-fix verification failed; automatic rollback executed using snap-001.'
     );
     expect(rolledBackSnaps).toContain('snap-001');
 
@@ -405,7 +411,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     expect(thrownMutation.rolledBack).toBe(true);
     expect(thrownMutation.verified).toBe(false);
     expect(thrownMutation.warnings[1]).toBe(
-      'Mutation failed (PVE 500 write failed); automatically rolled back to snap-001.'
+      'Mutation failed (PVE 500 write failed); automatic rollback executed using snap-001.'
     );
 
     const thrownStringMutation = await executeSafeModePlan(
@@ -686,7 +692,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     });
     const expectedFp = crypto
       .createHash('sha256')
-      .update('pve-prod-01:PVE-SEC-01:FAIL', 'utf8')
+      .update('pve-prod-01:PVE-SEC-01', 'utf8')
       .digest('hex');
     expect((sec01.partialFingerprints as Record<string, string>).primaryLocationLineHash).toBe(
       expectedFp
@@ -744,9 +750,14 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       }),
     });
 
+    const emittedCodes = new Map<string, string>();
     const handlers = createWave3Handlers({
       planSigningSecret: SIGNING_SECRET,
       approvalMode: 'code-only',
+      exportDir: dir,
+      approvalCodeNotifier: (info) => {
+        emittedCodes.set(info.planId, info.approvalCode);
+      },
       semaphoreClient: semClient,
       safeModeCallbacks: {
         takePreSnapshot: async () => 'snap-sdk-1',
@@ -760,6 +771,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     const server = createProxmoxMcpServer({
       inventory: INVENTORY,
       allowWrites: true,
+      principal: ADMIN_PRINCIPAL,
       handlers,
     });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -783,12 +795,15 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       expect(planEnv.ok).toBe(true);
       expect(planEnv.warnings).toEqual([]);
       const plan = planEnv.data as Record<string, unknown>;
-      expect(plan.planId).toMatch(/^plan_[a-f0-9]{16}$/);
+      const planId = String(plan.plan_id);
+      expect(planId).toMatch(/^plan_[a-f0-9]{16}$/);
+      expect(plan).not.toHaveProperty('approvalCode');
+      expect(plan).not.toHaveProperty('signatureHex');
 
       const applyRes = await client.callTool({
         name: 'proxmox_apply_planned_change',
         arguments: {
-          params: { plan, approval_code: plan.approvalCode },
+          params: { plan_id: planId, approval_code: emittedCodes.get(planId)! },
         },
       });
       const applyEnv = applyRes.structuredContent as Record<string, unknown>;
@@ -804,18 +819,17 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       expect(bundleEnv.ok).toBe(true);
       expect(bundleEnv.warnings).toEqual([]);
 
-      const cis = evaluateCisAudit({ checks: {} });
       const sarifRes = await client.callTool({
         name: 'proxmox_export_compliance_sarif',
         arguments: {
           target_id: 'pve-01',
-          params: { output_dir: dir, cis_report: cis, host_fqdns: ['pve-01.local'] },
+          params: { output_dir: dir, host_fqdns: ['pve-01.local'] },
         },
       });
       const sarifEnv = sarifRes.structuredContent as Record<string, unknown>;
       expect(sarifEnv.ok).toBe(true);
       expect((sarifEnv.data as Record<string, unknown>).sarifPath).toBe(
-        path.join(dir, 'pve-01.sarif')
+        path.join(fs.realpathSync(dir), 'pve-01.sarif')
       );
 
       const semList = await client.callTool({
@@ -830,13 +844,21 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
 
       const semCheck = await client.callTool({
         name: 'proxmox_semaphore_run_template',
-        arguments: { params: { templateId: 10, mode: 'check' } },
+        arguments: { params: { template_id: 10, mode: 'check' } },
       });
       expect((semCheck.structuredContent as Record<string, unknown>).ok).toBe(true);
 
       // Unknown target and unconfigured optional deps fail cleanly with exact envelopes
-      const unconfigured = createWave3Handlers({ planSigningSecret: SIGNING_SECRET });
-      const ctx = { inventory: INVENTORY, toolsetProfile: 'full' as const, allowWrites: true };
+      const unconfigured = createWave3Handlers({
+        planSigningSecret: SIGNING_SECRET,
+        approvalCodeNotifier: () => undefined,
+      });
+      const ctx = {
+        inventory: INVENTORY,
+        toolsetProfile: 'full' as const,
+        allowWrites: true,
+        principal: ADMIN_PRINCIPAL,
+      };
       expect(await unconfigured.proxmox_semaphore_list_templates!({}, ctx)).toEqual({
         ok: false,
         tool: 'proxmox_semaphore_list_templates',
@@ -853,9 +875,23 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         data: {},
         warnings: [],
       });
+      const missingTargetPlan = (
+        await unconfigured.proxmox_plan_remediation!(
+          {
+            params: {
+              targetId: 'missing',
+              action: 'fix',
+              resourceId: 'r',
+              findingIds: [],
+              tags: [],
+            },
+          },
+          ctx
+        )
+      ).data;
       expect(
         await unconfigured.proxmox_apply_planned_change!(
-          { params: { plan: { ...plan, targetId: 'missing' } } },
+          { params: { plan_id: String(missingTargetPlan.plan_id) } },
           ctx
         )
       ).toEqual({
@@ -866,7 +902,26 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         data: {},
         warnings: [],
       });
-      expect(await unconfigured.proxmox_apply_planned_change!({ params: { plan } }, ctx)).toEqual({
+      const validPlanUnconf = (
+        await unconfigured.proxmox_plan_remediation!(
+          {
+            params: {
+              targetId: 'pve-01',
+              action: 'fix',
+              resourceId: 'r',
+              findingIds: [],
+              tags: [],
+            },
+          },
+          ctx
+        )
+      ).data;
+      expect(
+        await unconfigured.proxmox_apply_planned_change!(
+          { params: { plan_id: String(validPlanUnconf.plan_id) } },
+          ctx
+        )
+      ).toEqual({
         ok: false,
         tool: 'proxmox_apply_planned_change',
         status: 'NOT_CONFIGURED',
@@ -876,19 +931,24 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       });
 
       // Principal scope enforcement + default approvalMode ('code-only') + elicitation + protected tags
-      expectSecError(
-        () =>
+      await expectSecReject(
+        Promise.resolve(
           unconfigured.proxmox_apply_planned_change!(
-            { params: { plan } },
+            { params: { plan_id: String(validPlanUnconf.plan_id) } },
             { ...ctx, principal: VIEWER_PRINCIPAL }
-          ),
+          )
+        ),
         'PERMISSION_DENIED',
         /lacks scope/
       );
 
+      const rbCodes = new Map<string, string>();
       const rbHandlers = createWave3Handlers({
         planSigningSecret: SIGNING_SECRET,
         semaphoreClient: semClient,
+        approvalCodeNotifier: (info) => {
+          rbCodes.set(info.planId, info.approvalCode);
+        },
         safeModeCallbacks: {
           takePreSnapshot: async () => 'snap-rb',
           applyMutation: async () => ({ ok: true }),
@@ -896,26 +956,30 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
           rollback: async () => undefined,
         },
       });
-      const prodPlan = (
-        await rbHandlers.proxmox_plan_remediation!(
-          {
-            params: {
-              targetId: 'pve-01',
-              action: 'fix',
-              resourceId: 'vm-2',
-              findingIds: [],
-              tags: ['prod'],
-            },
-          },
-          ctx
-        )
-      ).data;
+      const makeProdPlan = async (h: typeof rbHandlers) =>
+        String(
+          (
+            await h.proxmox_plan_remediation!(
+              {
+                params: {
+                  targetId: 'pve-01',
+                  action: 'fix',
+                  resourceId: 'vm-2',
+                  findingIds: [],
+                  tags: ['prod'],
+                },
+              },
+              ctx
+            )
+          ).data.plan_id
+        );
 
+      const prodPlanId1 = await makeProdPlan(rbHandlers);
       // Default approvalMode ('code-only') rejects missing approval_code
       await expectSecReject(
         Promise.resolve(
           rbHandlers.proxmox_apply_planned_change!(
-            { params: { plan: prodPlan, override_protected_tags: true } },
+            { params: { plan_id: prodPlanId1, override_protected_tags: true } },
             ctx
           )
         ),
@@ -923,19 +987,20 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         /Approval code mismatch/
       );
 
-      // Protected tag without override_protected_tags=true rejects
+      // Protected tag without override_protected_tags=true rejects (after consuming plan)
+      const prodPlanId2 = await makeProdPlan(rbHandlers);
       await expectSecReject(
         Promise.resolve(
           rbHandlers.proxmox_apply_planned_change!(
-            { params: { plan: prodPlan, approval_code: prodPlan.approvalCode } },
+            { params: { plan_id: prodPlanId2, approval_code: rbCodes.get(prodPlanId2) } },
             ctx
           )
         ),
         'PERMISSION_DENIED',
-        /protected tag/
+        /Protected workload tags/
       );
 
-      // Elicitation-required mode enforces explicit_approved === true
+      // Elicitation-required mode enforces real server-side elicitApproval callback
       const elicHandlers = createWave3Handlers({
         planSigningSecret: SIGNING_SECRET,
         approvalMode: 'elicitation-required',
@@ -946,29 +1011,31 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
           rollback: async () => undefined,
         },
       });
+      const elicPlanId1 = await makeProdPlan(elicHandlers);
       await expectSecReject(
         Promise.resolve(
           elicHandlers.proxmox_apply_planned_change!(
-            { params: { plan: prodPlan, override_protected_tags: true, explicit_approved: false } },
+            { params: { plan_id: elicPlanId1, override_protected_tags: true } },
             ctx
           )
         ),
-        'PERMISSION_DENIED',
-        /Explicit human elicitation/
+        'APPROVAL_UNAVAILABLE',
+        /does not support human elicitation/
       );
+      const elicPlanId2 = await makeProdPlan(elicHandlers);
       const elicOk = await elicHandlers.proxmox_apply_planned_change!(
-        { params: { plan: prodPlan, override_protected_tags: true, explicit_approved: true } },
-        ctx
+        { params: { plan_id: elicPlanId2, override_protected_tags: true } },
+        { ...ctx, elicitApproval: async () => true }
       );
       expect(elicOk.ok).toBe(true);
 
       // Rollback envelope propagates status ERROR and warnings
+      const prodPlanId3 = await makeProdPlan(rbHandlers);
       const rbRes = await rbHandlers.proxmox_apply_planned_change!(
         {
           params: {
-            plan: prodPlan,
-            approval_code: prodPlan.approvalCode,
-            explicit_approved: true,
+            plan_id: prodPlanId3,
+            approval_code: rbCodes.get(prodPlanId3),
             override_protected_tags: true,
           },
         },
@@ -978,35 +1045,29 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       expect(rbRes.status).toBe('ERROR');
       expect(rbRes.summary).toContain('Rolled back');
       expect(rbRes.warnings).toEqual([
-        'Post-fix verification failed; automatically rolled back to snap-rb.',
+        'Post-fix verification failed; automatic rollback executed using snap-rb.',
       ]);
 
-      // RO semaphore block exact envelope
-      expect(
-        await rbHandlers.proxmox_semaphore_run_template!(
-          { params: { templateId: 10, mode: 'check' } },
-          { ...ctx, allowWrites: false }
-        )
-      ).toEqual({
-        ok: false,
-        tool: 'proxmox_semaphore_run_template',
-        status: 'WRITES_DISABLED',
-        summary: 'Writes disabled.',
-        data: {},
-        warnings: [],
-      });
+      // RO semaphore block on mode=apply enforces triple-lock write gate (mode=check is allowed)
+      await expectSecReject(
+        Promise.resolve(
+          rbHandlers.proxmox_semaphore_run_template!(
+            { params: { template_id: 10, mode: 'apply', dry_run_task_id: 99 } },
+            { ...ctx, allowWrites: false }
+          )
+        ),
+        'PERMISSION_DENIED',
+        /WRITES_DISABLED/
+      );
 
-      // Default finding_ids -> baseline-hardening; default output_dir + target_id -> /tmp/mcp-proxmox-compliance/fleet.sarif
+      // Default finding_ids -> baseline-hardening; default output_dir -> confined /tmp/mcp-proxmox-exports
       const defaultBundle = await rbHandlers.proxmox_export_remediation_bundle!({}, ctx);
       expect(defaultBundle.ok).toBe(true);
       expect(defaultBundle.data.ansiblePlaybookYaml).toContain('(baseline-hardening)');
 
-      const defaultSarif = await rbHandlers.proxmox_export_compliance_sarif!(
-        { params: { cis_report: cis } },
-        ctx
-      );
+      const defaultSarif = await rbHandlers.proxmox_export_compliance_sarif!({}, ctx);
       expect(defaultSarif.ok).toBe(true);
-      expect(defaultSarif.data.sarifPath).toBe('/tmp/mcp-proxmox-compliance/fleet.sarif');
+      expect(String(defaultSarif.data.sarifPath)).toContain('/tmp/mcp-proxmox-exports/');
     } finally {
       await client.close();
       await server.close();

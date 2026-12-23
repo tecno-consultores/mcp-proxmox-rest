@@ -6,11 +6,11 @@ import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/e
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import { hasControlCharacters, redactUnknown } from '../security/redactor.js';
 import type { TargetClientPool } from './liveCollector.js';
-import { decodePathUpToThree } from './readonlyGuard.js';
 import type { ProxmoxRestClient } from './restClient.js';
 import {
   computeBodySha256,
   type SafeModeCallbacks,
+  type SignedGuestTarget,
   type SignedRemediationPlan,
 } from './safeMode.js';
 import { extractNodeFromUpid, pollUpidTask, type UpidPollOptions } from './upidPoller.js';
@@ -26,51 +26,18 @@ export interface LiveSafeModeContext {
 interface ResolvedMutationAction {
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
-  readonly verifyEndpoint: string;
   readonly body: Readonly<Record<string, unknown>>;
+  readonly verifyEndpoint: string;
   readonly verifyField?: string;
   readonly verifyExpected?: unknown;
 }
 
-interface GuestSnapshotTarget {
-  readonly node: string;
-  readonly kind: 'qemu' | 'lxc';
-  readonly vmid: number;
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
-
-const FORBIDDEN_MUTATION_SEGMENTS: readonly RegExp[] = Object.freeze([
-  /\/access\/(ticket|password|tfa|users|acl|roles|openid|groups|domains)/i,
-  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec|agent\/file-write|agent\/set-user-password)/i,
-  /\/disks\/wipedisk/i,
-  /\/nodes\/[^/]+\/status$/i,
-  /\.\./,
-]);
-
-const CURATED_ACTION_MAP: Readonly<Record<string, ResolvedMutationAction>> = Object.freeze({
-  enable_datacenter_firewall: {
-    method: 'PUT',
-    endpoint: '/api2/json/cluster/firewall/options',
-    verifyEndpoint: '/api2/json/cluster/firewall/options',
-    body: { enable: 1 },
-    verifyField: 'enable',
-    verifyExpected: 1,
-  },
-  enable_guest_firewall: {
-    method: 'PUT',
-    endpoint: '/api2/json/cluster/firewall/options',
-    verifyEndpoint: '/api2/json/cluster/firewall/options',
-    body: { enable: 1 },
-    verifyField: 'enable',
-    verifyExpected: 1,
-  },
-});
 
 function asString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function extractUpid(payload: unknown): string {
@@ -78,16 +45,75 @@ function extractUpid(payload: unknown): string {
   return typeof data === 'string' ? data : '';
 }
 
-const UNSAFE_ENDPOINT_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
-
-function hasUnsafeEndpointChars(value: string): boolean {
-  return hasControlCharacters(value) || UNSAFE_ENDPOINT_TOKENS.some((tok) => value.includes(tok));
+function resolveCuratedMutation(
+  action: string,
+  guest: SignedGuestTarget | null
+): ResolvedMutationAction | undefined {
+  if (action === 'enable_datacenter_firewall') {
+    return {
+      method: 'PUT',
+      endpoint: '/api2/json/cluster/firewall/options',
+      body: { enable: 1 },
+      verifyEndpoint: '/api2/json/cluster/firewall/options',
+      verifyField: 'enable',
+      verifyExpected: 1,
+    };
+  }
+  if (action === 'enable_guest_firewall' && guest !== null) {
+    const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/firewall/options`;
+    return {
+      method: 'PUT',
+      endpoint: ep,
+      body: { enable: 1 },
+      verifyEndpoint: ep,
+      verifyField: 'enable',
+      verifyExpected: 1,
+    };
+  }
+  return undefined;
 }
 
-function assertSafeMutationEndpoint(endpoint: string): string {
+const MUTATION_FORBIDDEN_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
+
+const FORBIDDEN_MUTATION_SEGMENTS: readonly RegExp[] = Object.freeze([
+  /\/access\/(ticket|password|tfa|users|acl|roles|openid|groups|domains)/i,
+  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec|agent\/file-write|agent\/set-user-password)/i,
+  /\/disks\/wipedisk/i,
+  /\/nodes\/[^/]+\/status$/i,
+]);
+
+function decodeEndpointThreeTimes(raw: string): string {
+  let current = raw;
+  for (let i = 0; i < 3; i += 1) {
+    try {
+      const next = decodeURIComponent(current);
+      if (next === current) {
+        return current;
+      }
+      current = next;
+    } catch {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        'Malformed percent-encoding in Safe Mode mutation endpoint.',
+        EXIT_GUARDRAIL
+      );
+    }
+  }
+  return current;
+}
+
+function hasUnsafeEndpointChars(trimmed: string, decoded: string): boolean {
+  return (
+    hasControlCharacters(trimmed) ||
+    hasControlCharacters(decoded) ||
+    MUTATION_FORBIDDEN_TOKENS.some((t) => decoded.includes(t))
+  );
+}
+
+function assertValidApiEndpoint(endpoint: string): string {
   const trimmed = endpoint.trim();
-  const decoded = decodePathUpToThree(trimmed).normalize('NFKC');
-  if (hasUnsafeEndpointChars(endpoint) || hasUnsafeEndpointChars(decoded)) {
+  const decoded = decodeEndpointThreeTimes(trimmed).normalize('NFKC');
+  if (hasUnsafeEndpointChars(trimmed, decoded)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist (forbidden characters).`,
@@ -111,39 +137,37 @@ function assertSafeMutationEndpoint(endpoint: string): string {
   return decoded;
 }
 
+function assertMatchesSignedPlan(
+  plan: SignedRemediationPlan,
+  resolved: ResolvedMutationAction
+): void {
+  const endpointMatches = plan.endpoint !== '' && resolved.endpoint === plan.endpoint;
+  const methodMatches = resolved.method === plan.method;
+  const bodyMatches = computeBodySha256(resolved.body) === plan.bodySha256;
+  if (!endpointMatches || !methodMatches || !bodyMatches) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode execution parameters do not match signed plan '${plan.planId}' (method/endpoint/body tampering blocked).`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 function buildExplicitMutationAction(
   explicitEndpoint: string,
   params: Readonly<Record<string, unknown>>
 ): ResolvedMutationAction {
-  const endpoint = assertSafeMutationEndpoint(explicitEndpoint);
-  const verifyRaw = asString(params.verify_endpoint);
-  const verifyEndpoint = verifyRaw !== '' ? assertSafeMutationEndpoint(verifyRaw) : endpoint;
+  const safeEp = assertValidApiEndpoint(explicitEndpoint);
+  const rawVerify = asString(params.verify_endpoint);
+  const verifyEp = rawVerify !== '' ? assertValidApiEndpoint(rawVerify) : safeEp;
   return {
     method: params.method === 'POST' ? 'POST' : 'PUT',
-    endpoint,
-    verifyEndpoint,
+    endpoint: safeEp,
     body: asRecord(params.body),
+    verifyEndpoint: verifyEp,
     ...(typeof params.verify_field === 'string' ? { verifyField: params.verify_field } : {}),
     ...(params.verify_expected !== undefined ? { verifyExpected: params.verify_expected } : {}),
   };
-}
-
-function assertMatchesSignedPlan(
-  plan: SignedRemediationPlan,
-  action: ResolvedMutationAction
-): void {
-  const bodyHash = computeBodySha256(action.body);
-  if (
-    action.method !== plan.method ||
-    action.endpoint !== plan.endpoint ||
-    bodyHash !== plan.bodySha256
-  ) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      `Safe Mode execution params do not match signed plan '${plan.planId}' (tampering blocked).`,
-      EXIT_GUARDRAIL
-    );
-  }
 }
 
 function resolveMutationAction(
@@ -151,38 +175,24 @@ function resolveMutationAction(
   params: Readonly<Record<string, unknown>>
 ): ResolvedMutationAction {
   const explicitEndpoint = asString(params.endpoint);
-  let resolved: ResolvedMutationAction;
-  if (explicitEndpoint !== '') {
-    resolved = buildExplicitMutationAction(explicitEndpoint, params);
-  } else {
-    const curated = CURATED_ACTION_MAP[plan.action];
-    if (curated === undefined) {
-      throw new ProxmoxSecurityError(
-        'INVALID_CONFIG',
-        `Safe Mode action '${plan.action}' requires an explicit '/api2/json/...' endpoint in params.`,
-        EXIT_CONFIG
-      );
-    }
-    resolved = curated;
+  const resolved =
+    explicitEndpoint !== ''
+      ? buildExplicitMutationAction(explicitEndpoint, params)
+      : resolveCuratedMutation(plan.action, plan.guest);
+  if (resolved === undefined) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Safe Mode action '${plan.action}' requires an explicit '/api2/json/...' endpoint in params.`,
+      EXIT_CONFIG
+    );
   }
   assertMatchesSignedPlan(plan, resolved);
   return resolved;
 }
 
-function resolveGuestSnapshotTarget(
-  params: Readonly<Record<string, unknown>>
-): GuestSnapshotTarget | null {
-  const node = asString(params.node);
-  const vmid = typeof params.vmid === 'number' ? params.vmid : 0;
-  if (node === '' || vmid <= 0) {
-    return null;
-  }
-  return { node, kind: params.kind === 'lxc' ? 'lxc' : 'qemu', vmid };
-}
-
 async function pollIfUpid(
   client: ProxmoxRestClient,
-  node: string,
+  fallbackNode: string,
   payload: unknown,
   pollOptions?: UpidPollOptions
 ): Promise<Record<string, unknown>> {
@@ -190,7 +200,7 @@ async function pollIfUpid(
   if (upid === '') {
     return { upid: null, response: redactUnknown(payload) };
   }
-  const effectiveNode = extractNodeFromUpid(upid) ?? node;
+  const effectiveNode = extractNodeFromUpid(upid) ?? fallbackNode;
   const task = await pollUpidTask(client, effectiveNode, upid, pollOptions);
   return { upid, task };
 }
@@ -202,7 +212,7 @@ function buildSnapName(planId: string): string {
 
 async function assertAuthoritativeGuestProtection(
   client: ProxmoxRestClient,
-  guest: GuestSnapshotTarget,
+  guest: SignedGuestTarget,
   override: boolean
 ): Promise<void> {
   const cfgPath = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/config`;
@@ -214,7 +224,7 @@ async function assertAuthoritativeGuestProtection(
 
 async function takeGuestOrConfigSnapshot(
   client: ProxmoxRestClient,
-  guest: GuestSnapshotTarget | null,
+  guest: SignedGuestTarget | null,
   action: ResolvedMutationAction,
   ctx: LiveSafeModeContext
 ): Promise<{ readonly snapshotId: string; readonly previousConfig: Record<string, unknown> }> {
@@ -230,22 +240,22 @@ async function takeGuestOrConfigSnapshot(
     await pollIfUpid(client, guest.node, res, ctx.pollOptions);
     return { snapshotId: snapName, previousConfig: {} };
   }
-  const prior = await client.getJson(action.verifyEndpoint);
-  return { snapshotId: `cfg_${snapName}`, previousConfig: asRecord(asRecord(prior).data) };
+  const existing = await client.getJson(action.endpoint).catch(() => ({ data: {} }));
+  return { snapshotId: `cfg_${snapName}`, previousConfig: asRecord(asRecord(existing).data) };
 }
 
 async function executeResolvedMutation(
   client: ProxmoxRestClient,
   action: ResolvedMutationAction,
-  node: string,
+  pollNode: string,
   pollOptions?: UpidPollOptions
 ): Promise<Record<string, unknown>> {
-  const response =
+  const payload =
     action.method === 'POST'
       ? await client.postJson(action.endpoint, action.body)
       : await client.putJson(action.endpoint, action.body);
-  const tracked = await pollIfUpid(client, node, response, pollOptions);
-  return { method: action.method, endpoint: action.endpoint, ...tracked };
+  const pollResult = await pollIfUpid(client, pollNode, payload, pollOptions);
+  return { method: action.method, endpoint: action.endpoint, ...pollResult };
 }
 
 async function verifyActionPostFix(
@@ -266,11 +276,57 @@ async function verifyActionPostFix(
 
 interface RollbackExecSpec {
   readonly client: ProxmoxRestClient;
-  readonly guest: GuestSnapshotTarget | null;
+  readonly guest: SignedGuestTarget | null;
   readonly action: ResolvedMutationAction;
   readonly snapshotId: string;
   readonly previousConfig: Record<string, unknown>;
   readonly pollOptions?: UpidPollOptions;
+}
+
+function computeAddedMutationKeys(
+  mutationBody: Readonly<Record<string, unknown>>,
+  previousConfig: Record<string, unknown>
+): readonly string[] {
+  return Object.keys(mutationBody).filter(
+    (k) => !Object.prototype.hasOwnProperty.call(previousConfig, k)
+  );
+}
+
+async function verifyConfigRollbackState(
+  client: ProxmoxRestClient,
+  endpoint: string,
+  previousConfig: Record<string, unknown>,
+  addedKeys: readonly string[]
+): Promise<boolean> {
+  try {
+    const after = asRecord(asRecord(await client.getJson(endpoint)).data);
+    const restoredOk = Object.entries(previousConfig).every(
+      ([k, v]) => JSON.stringify(after[k]) === JSON.stringify(v)
+    );
+    const deletedOk = addedKeys.every((k) => after[k] === undefined || after[k] === 0);
+    return restoredOk && deletedOk;
+  } catch {
+    return false;
+  }
+}
+
+async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
+  const addedKeys = computeAddedMutationKeys(spec.action.body, spec.previousConfig);
+  const hasPrevious = Object.keys(spec.previousConfig).length > 0;
+  if (!hasPrevious && addedKeys.length === 0) {
+    return false;
+  }
+  const restorePayload: Record<string, unknown> = {
+    ...spec.previousConfig,
+    ...(addedKeys.length > 0 ? { delete: addedKeys.join(',') } : {}),
+  };
+  await spec.client.putJson(spec.action.endpoint, restorePayload);
+  return verifyConfigRollbackState(
+    spec.client,
+    spec.action.endpoint,
+    spec.previousConfig,
+    addedKeys
+  );
 }
 
 async function executeRollbackAction(spec: RollbackExecSpec): Promise<boolean> {
@@ -280,9 +336,8 @@ async function executeRollbackAction(spec: RollbackExecSpec): Promise<boolean> {
     await pollIfUpid(spec.client, spec.guest.node, res, spec.pollOptions);
     return true;
   }
-  if (spec.action.method === 'PUT' && Object.keys(spec.previousConfig).length > 0) {
-    await spec.client.putJson(spec.action.endpoint, spec.previousConfig);
-    return true;
+  if (spec.action.method === 'PUT') {
+    return executeConfigRollback(spec);
   }
   return false;
 }
@@ -296,9 +351,10 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
     );
   }
   const action = resolveMutationAction(ctx.plan, ctx.params);
-  const guest = resolveGuestSnapshotTarget(ctx.params);
+  // REQ-059: guest identity comes strictly from the HMAC-signed plan, never untrusted params
+  const guest = ctx.plan.guest;
   const client = ctx.clientPool.getClient(ctx.target);
-  const pollNode = guest?.node ?? (asString(ctx.params.node) || 'localhost');
+  const pollNode = guest?.node ?? ctx.target.id;
   let capturedConfig: Record<string, unknown> = {};
 
   return {

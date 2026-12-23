@@ -3,11 +3,17 @@
 
 import * as crypto from 'node:crypto';
 import type { FleetTarget } from '../config/inventory.js';
-import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { hasProtectedTags, isIacManagedTags } from '../security/policy.js';
 import { principalHasScope, type McpScope, type ScopedPrincipal } from '../security/rbac.js';
 
 export type ApprovalMode = 'auto' | 'elicitation-required' | 'code-only';
+
+export interface SignedGuestTarget {
+  readonly node: string;
+  readonly kind: 'qemu' | 'lxc';
+  readonly vmid: number;
+}
 
 export interface SafeModePlanInput {
   readonly targetId: string;
@@ -15,6 +21,7 @@ export interface SafeModePlanInput {
   readonly resourceId: string;
   readonly findingIds: readonly string[];
   readonly tags: readonly string[];
+  readonly guest?: SignedGuestTarget | null;
   readonly method?: 'POST' | 'PUT';
   readonly endpoint?: string;
   readonly body?: Readonly<Record<string, unknown>>;
@@ -27,6 +34,7 @@ export interface SignedRemediationPlan {
   readonly targetId: string;
   readonly action: string;
   readonly resourceId: string;
+  readonly guest: SignedGuestTarget | null;
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
@@ -34,7 +42,6 @@ export interface SignedRemediationPlan {
   readonly tags: readonly string[];
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
-  readonly approvalCode: string;
   readonly signatureHex: string;
   readonly protectedTagHit: boolean;
   readonly iacManaged: boolean;
@@ -44,7 +51,7 @@ export interface SignedRemediationPlan {
 export interface TripleLockGateInput {
   readonly globalAllowWrites: boolean;
   readonly target: FleetTarget;
-  readonly principal?: ScopedPrincipal;
+  readonly principal: ScopedPrincipal;
   readonly requiredScope: McpScope;
 }
 
@@ -57,10 +64,14 @@ export interface NonceConsumer {
   }): void;
 }
 
+export type ElicitApprovalFn = (prompt: string) => Promise<boolean>;
+
 export interface SafeModeExecutionRequest {
   readonly approvalMode: ApprovalMode;
   readonly approvalCode?: string;
-  readonly explicitApproved?: boolean;
+  readonly expectedApprovalCode?: string;
+  readonly approvalCodeVerified?: boolean;
+  readonly elicitApproval?: ElicitApprovalFn;
   readonly overrideProtectedTags?: boolean;
   readonly nonceStore?: NonceConsumer;
   readonly nowMs?: number;
@@ -85,7 +96,7 @@ export interface SafeModeExecutionReceipt {
 const MAX_PLAN_TTL_SECONDS = 300;
 export const MIN_PLAN_SIGNING_SECRET_LENGTH = 32;
 
-const CURATED_PLAN_DEFAULTS: Readonly<
+const CURATED_STATIC_DEFAULTS: Readonly<
   Record<
     string,
     {
@@ -96,11 +107,6 @@ const CURATED_PLAN_DEFAULTS: Readonly<
   >
 > = Object.freeze({
   enable_datacenter_firewall: {
-    method: 'PUT',
-    endpoint: '/api2/json/cluster/firewall/options',
-    body: { enable: 1 },
-  },
-  enable_guest_firewall: {
     method: 'PUT',
     endpoint: '/api2/json/cluster/firewall/options',
     body: { enable: 1 },
@@ -151,6 +157,7 @@ interface CanonicalPlanFields {
   readonly targetId: string;
   readonly action: string;
   readonly resourceId: string;
+  readonly guest: SignedGuestTarget | null;
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
@@ -167,6 +174,7 @@ function buildPlanCanonicalBody(fields: CanonicalPlanFields): string {
     targetId: fields.targetId,
     action: fields.action,
     resourceId: fields.resourceId,
+    guest: fields.guest,
     method: fields.method,
     endpoint: fields.endpoint,
     bodySha256: fields.bodySha256,
@@ -177,47 +185,104 @@ function buildPlanCanonicalBody(fields: CanonicalPlanFields): string {
   });
 }
 
-function resolvePlanMethod(
-  inputMethod: 'POST' | 'PUT' | undefined,
-  curatedMethod: 'POST' | 'PUT' | undefined
+function isValidGuestTarget(node: string, vmid: number): boolean {
+  return node !== '' && Number.isInteger(vmid) && vmid >= 100;
+}
+
+function normalizeGuestTarget(
+  guest: SignedGuestTarget | null | undefined
+): SignedGuestTarget | null {
+  if (guest === undefined || guest === null) {
+    return null;
+  }
+  const node = guest.node.trim();
+  if (!isValidGuestTarget(node, guest.vmid)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'Signed Safe Mode guest target requires non-empty node and integer vmid >= 100.',
+      EXIT_CONFIG
+    );
+  }
+  return Object.freeze({ node, kind: guest.kind, vmid: guest.vmid });
+}
+
+function resolveCuratedActionDefault(
+  action: string,
+  guest: SignedGuestTarget | null
+):
+  | {
+      readonly method: 'POST' | 'PUT';
+      readonly endpoint: string;
+      readonly body: Readonly<Record<string, unknown>>;
+    }
+  | undefined {
+  if (action === 'enable_guest_firewall') {
+    if (guest === null) {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        "Safe Mode action 'enable_guest_firewall' requires a signed guest target (node, kind, vmid).",
+        EXIT_CONFIG
+      );
+    }
+    return {
+      method: 'PUT',
+      endpoint: `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/firewall/options`,
+      body: { enable: 1 },
+    };
+  }
+  return CURATED_STATIC_DEFAULTS[action];
+}
+
+function pickMethod(
+  explicit: 'POST' | 'PUT' | undefined,
+  curated: 'POST' | 'PUT' | undefined
 ): 'POST' | 'PUT' {
-  return inputMethod ?? curatedMethod ?? 'PUT';
+  return explicit ?? curated ?? 'PUT';
 }
 
-function resolvePlanEndpoint(
-  inputEndpoint: string | undefined,
-  curatedEndpoint: string | undefined
-): string {
-  return (inputEndpoint ?? curatedEndpoint ?? '').trim();
+function pickEndpoint(explicit: string | undefined, curated: string | undefined): string {
+  return (explicit ?? curated ?? '').trim();
 }
 
-function resolvePlanBody(
-  inputBody: Readonly<Record<string, unknown>> | undefined,
-  curatedBody: Readonly<Record<string, unknown>> | undefined
+function pickBody(
+  explicit: Readonly<Record<string, unknown>> | undefined,
+  curated: Readonly<Record<string, unknown>> | undefined
 ): Readonly<Record<string, unknown>> {
-  return inputBody ?? curatedBody ?? {};
+  return explicit ?? curated ?? {};
 }
 
-function resolvePlanActionSpec(input: SafeModePlanInput): {
+function resolvePlanActionSpec(
+  input: SafeModePlanInput,
+  guest: SignedGuestTarget | null
+): {
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
 } {
-  const curated = CURATED_PLAN_DEFAULTS[input.action];
-  const body = resolvePlanBody(input.body, curated?.body);
+  const curated = resolveCuratedActionDefault(input.action, guest);
   return {
-    method: resolvePlanMethod(input.method, curated?.method),
-    endpoint: resolvePlanEndpoint(input.endpoint, curated?.endpoint),
-    bodySha256: computeBodySha256(body),
+    method: pickMethod(input.method, curated?.method),
+    endpoint: pickEndpoint(input.endpoint, curated?.endpoint),
+    bodySha256: computeBodySha256(pickBody(input.body, curated?.body)),
   };
 }
 
-function buildIacHclSnippet(targetId: string, resourceId: string, action: string): string {
+function buildIacHclSnippet(
+  targetId: string,
+  resourceId: string,
+  action: string,
+  guest: SignedGuestTarget | null
+): string {
+  const resourceType =
+    guest?.kind === 'lxc'
+      ? 'proxmox_virtual_environment_container'
+      : 'proxmox_virtual_environment_vm';
+  const nodeName = guest?.node ?? targetId;
   return [
     `# Managed by OpenTofu (bpg/proxmox) — prefer declarative change over live API mutation`,
     `# Target: ${targetId} | Resource: ${resourceId} | Requested action: ${action}`,
-    `resource "proxmox_virtual_environment_vm" "vm_${resourceId.replaceAll(/\W/g, '_')}" {`,
-    `  node_name = "${targetId}"`,
+    `resource "${resourceType}" "res_${resourceId.replaceAll(/\W/g, '_')}" {`,
+    `  node_name = "${nodeName}"`,
     `  # Apply desired hardening/backup/firewall attribute here and run 'tofu plan'`,
     `}`,
   ].join('\n');
@@ -229,6 +294,7 @@ export function createSignedRemediationPlan(
   nowMs = Date.now()
 ): SignedRemediationPlan {
   assertStrongSigningSecret(signingSecret);
+  const guest = normalizeGuestTarget(input.guest);
   const ttlSec = Math.min(
     Math.max(1, input.ttlSeconds ?? MAX_PLAN_TTL_SECONDS),
     MAX_PLAN_TTL_SECONDS
@@ -237,13 +303,14 @@ export function createSignedRemediationPlan(
   const nonce = crypto.randomBytes(16).toString('hex');
   const planSeed = `${input.targetId}:${input.resourceId}:${nowMs}:${nonce}`;
   const planId = `plan_${crypto.createHash('sha256').update(planSeed).digest('hex').slice(0, 16)}`;
-  const actionSpec = resolvePlanActionSpec(input);
+  const actionSpec = resolvePlanActionSpec(input, guest);
   const fields: CanonicalPlanFields = {
     planId,
     nonce,
     targetId: input.targetId,
     action: input.action,
     resourceId: input.resourceId,
+    guest,
     ...actionSpec,
     findingIds: Object.freeze([...input.findingIds]),
     tags: Object.freeze([...input.tags]),
@@ -251,18 +318,19 @@ export function createSignedRemediationPlan(
     expiresAtMs,
   };
   const signatureHex = computePlanHmac(buildPlanCanonicalBody(fields), signingSecret);
-  const approvalCode = signatureHex.slice(0, 8).toUpperCase();
   const protectedTagHit = hasProtectedTags(input.tags);
   const iacManaged = isIacManagedTags(input.tags);
   const base: SignedRemediationPlan = {
     ...fields,
-    approvalCode,
     signatureHex,
     protectedTagHit,
     iacManaged,
   };
   return iacManaged
-    ? { ...base, iacHclSnippet: buildIacHclSnippet(input.targetId, input.resourceId, input.action) }
+    ? {
+        ...base,
+        iacHclSnippet: buildIacHclSnippet(input.targetId, input.resourceId, input.action, guest),
+      }
     : base;
 }
 
@@ -281,7 +349,7 @@ export function assertTripleLockWriteGate(input: TripleLockGateInput): void {
       EXIT_GUARDRAIL
     );
   }
-  if (input.principal !== undefined && !principalHasScope(input.principal, input.requiredScope)) {
+  if (!principalHasScope(input.principal, input.requiredScope)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `WRITES_DISABLED: Principal '${input.principal.principalId}' lacks scope '${input.requiredScope}'.`,
@@ -302,25 +370,35 @@ function assertValidPlanSignatureAndTtl(
   ) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Remediation plan '${plan.planId}' has expired (TTL <= 300s).`,
+      `Remediation plan '${plan.planId}' has expired (TTL <= ${MAX_PLAN_TTL_SECONDS}s).`,
       EXIT_GUARDRAIL
     );
   }
-  const canonical = buildPlanCanonicalBody(plan);
-  const expected = Buffer.from(computePlanHmac(canonical, signingSecret), 'hex');
-  const actual = Buffer.from(plan.signatureHex, 'hex');
-  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+  const expectedSig = computePlanHmac(buildPlanCanonicalBody(plan), signingSecret);
+  if (!constantTimeStringEqual(plan.signatureHex, expectedSig)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Remediation plan '${plan.planId}' failed HMAC signature verification.`,
+      `Remediation plan '${plan.planId}' HMAC-SHA256 signature verification failed.`,
       EXIT_GUARDRAIL
     );
   }
 }
 
-function assertCodeOnlyApproval(plan: SignedRemediationPlan, req: SafeModeExecutionRequest): void {
-  const provided = req.approvalCode ?? '';
-  if (!constantTimeStringEqual(provided, plan.approvalCode)) {
+function normalizeCodeToken(raw: string): string {
+  return raw.replaceAll(/[\s-]/g, '').toUpperCase();
+}
+
+function codesMatch(provided: string, expected: string): boolean {
+  return provided !== '' && expected !== '' && constantTimeStringEqual(provided, expected);
+}
+
+function assertCodeOnlyApproval(req: SafeModeExecutionRequest): void {
+  if (req.approvalCodeVerified === true) {
+    return;
+  }
+  const provided = normalizeCodeToken(req.approvalCode ?? '');
+  const expected = normalizeCodeToken(req.expectedApprovalCode ?? '');
+  if (!codesMatch(provided, expected)) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       'Approval code mismatch under PROXMOX_APPROVAL_MODE=code-only.',
@@ -329,28 +407,45 @@ function assertCodeOnlyApproval(plan: SignedRemediationPlan, req: SafeModeExecut
   }
 }
 
-function assertApprovalMode(plan: SignedRemediationPlan, req: SafeModeExecutionRequest): void {
-  if (req.approvalMode === 'code-only') {
-    assertCodeOnlyApproval(plan, req);
+async function assertElicitationApproval(
+  plan: SignedRemediationPlan,
+  req: SafeModeExecutionRequest
+): Promise<void> {
+  if (req.elicitApproval === undefined) {
+    throw new ProxmoxSecurityError(
+      'APPROVAL_UNAVAILABLE',
+      'MCP client does not support human elicitation under PROXMOX_APPROVAL_MODE=elicitation-required.',
+      EXIT_GUARDRAIL
+    );
   }
-  if (req.approvalMode === 'elicitation-required' && req.explicitApproved !== true) {
+  const targetLabel = plan.guest
+    ? `${plan.targetId}/${plan.guest.node}/${plan.guest.kind}/${plan.guest.vmid}`
+    : `${plan.targetId}/${plan.resourceId}`;
+  const approved = await req.elicitApproval(
+    `Approve Safe Mode plan ${plan.planId} (${plan.action} on ${targetLabel})?`
+  );
+  if (!approved) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'Explicit human elicitation approval required.',
+      'Operator declined human elicitation approval.',
       EXIT_GUARDRAIL
     );
   }
 }
 
-function assertApprovalAndProtection(
+async function assertApprovalAndProtection(
   plan: SignedRemediationPlan,
   req: SafeModeExecutionRequest
-): void {
-  assertApprovalMode(plan, req);
-  if (plan.protectedTagHit && req.overrideProtectedTags !== true) {
+): Promise<void> {
+  if (req.approvalMode === 'code-only') {
+    assertCodeOnlyApproval(req);
+  } else if (req.approvalMode === 'elicitation-required') {
+    await assertElicitationApproval(plan, req);
+  }
+  if (hasProtectedTags(plan.tags) && req.overrideProtectedTags !== true) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Target resource '${plan.resourceId}' carries a protected tag; explicit override required.`,
+      `Protected workload tags detected on '${plan.resourceId}'; explicit override_protected_tags=true required.`,
       EXIT_GUARDRAIL
     );
   }
@@ -366,7 +461,7 @@ async function performRollback(
   const rolledBack = outcome !== false;
   warnings.push(
     rolledBack
-      ? `${reason}; automatically rolled back to ${snapshotId}.`
+      ? `${reason}; automatic rollback executed using ${snapshotId}.`
       : `${reason}; automatic rollback was NOT performed (manual rollback required for ${snapshotId}).`
   );
   return rolledBack;
@@ -435,7 +530,7 @@ export async function executeSafeModePlan(
 ): Promise<SafeModeExecutionReceipt> {
   const nowMs = request.nowMs ?? Date.now();
   assertValidPlanSignatureAndTtl(plan, signingSecret, nowMs);
-  assertApprovalAndProtection(plan, request);
+  await assertApprovalAndProtection(plan, request);
   request.nonceStore?.consumeOnce({
     planId: plan.planId,
     nonce: plan.nonce,

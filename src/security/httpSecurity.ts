@@ -45,30 +45,76 @@ export class SingleUseNonceStore {
 export interface RateLimitOptions {
   readonly maxRequests?: number;
   readonly windowMs?: number;
+  readonly maxBuckets?: number;
   readonly nowMs?: () => number;
+}
+
+const DEFAULT_MAX_BUCKETS = 10_000;
+
+function resolveRateLimitConfig(options: RateLimitOptions) {
+  return {
+    maxRequests: Math.max(1, options.maxRequests ?? 120),
+    windowMs: Math.max(1_000, options.windowMs ?? 60_000),
+    maxBuckets: Math.max(1, options.maxBuckets ?? DEFAULT_MAX_BUCKETS),
+    nowMs: options.nowMs ?? (() => Date.now()),
+  };
 }
 
 export class HttpSlidingWindowRateLimiter {
   private readonly maxRequests: number;
   private readonly windowMs: number;
+  private readonly maxBuckets: number;
   private readonly nowMs: () => number;
   private readonly buckets = new Map<string, number[]>();
 
   public constructor(options: RateLimitOptions = {}) {
-    this.maxRequests = Math.max(1, options.maxRequests ?? 120);
-    this.windowMs = Math.max(1_000, options.windowMs ?? 60_000);
-    this.nowMs = options.nowMs ?? (() => Date.now());
+    const resolved = resolveRateLimitConfig(options);
+    this.maxRequests = resolved.maxRequests;
+    this.windowMs = resolved.windowMs;
+    this.maxBuckets = resolved.maxBuckets;
+    this.nowMs = resolved.nowMs;
+  }
+
+  private pruneInactive(cutoff: number): void {
+    for (const [key, timestamps] of this.buckets.entries()) {
+      const latest = timestamps[timestamps.length - 1];
+      if (latest === undefined || latest <= cutoff) {
+        this.buckets.delete(key);
+      }
+    }
+  }
+
+  private evictIfFull(cutoff: number): void {
+    if (this.buckets.size < this.maxBuckets) {
+      return;
+    }
+    this.pruneInactive(cutoff);
+    if (this.buckets.size >= this.maxBuckets) {
+      const oldest = this.buckets.keys().next().value;
+      if (oldest !== undefined) {
+        this.buckets.delete(oldest);
+      }
+    }
+  }
+
+  public bucketCount(): number {
+    return this.buckets.size;
   }
 
   public allow(clientKey: string): boolean {
     const now = this.nowMs();
     const cutoff = now - this.windowMs;
-    const recent = (this.buckets.get(clientKey) ?? []).filter((ts) => ts > cutoff);
+    const existing = this.buckets.get(clientKey);
+    if (existing === undefined) {
+      this.evictIfFull(cutoff);
+    }
+    const recent = (existing ?? []).filter((ts) => ts > cutoff);
     if (recent.length >= this.maxRequests) {
       this.buckets.set(clientKey, recent);
       return false;
     }
     recent.push(now);
+    this.buckets.delete(clientKey);
     this.buckets.set(clientKey, recent);
     return true;
   }
@@ -85,7 +131,9 @@ export interface HttpAuditRecord {
   readonly error?: string;
 }
 
-export type AuditSinkFn = (record: HttpAuditRecord) => void;
+export type AuditSinkFn = ((record: HttpAuditRecord) => void) & {
+  readonly close?: () => void;
+};
 
 function openAppend0600NoFollow(filePath: string): number {
   const dir = path.dirname(filePath);
@@ -100,18 +148,51 @@ function openAppend0600NoFollow(filePath: string): number {
   return fd;
 }
 
-export function createNdjsonAuditSink(filePath: string): AuditSinkFn {
+export function createNdjsonAuditSink(
+  filePath: string,
+  onError?: (err: unknown) => void
+): AuditSinkFn {
   const resolved = path.resolve(filePath);
-  return (record: HttpAuditRecord) => {
-    const safe = redactUnknown(record);
-    const line = `${JSON.stringify(safe)}\n`;
-    const fd = openAppend0600NoFollow(resolved);
-    try {
-      fs.writeFileSync(fd, line, 'utf8');
-    } finally {
-      fs.closeSync(fd);
+  let fd: number | null = null;
+
+  const ensureFd = (): number => {
+    if (fd === null) {
+      fd = openAppend0600NoFollow(resolved);
     }
+    return fd;
   };
+
+  const sink = ((record: HttpAuditRecord): void => {
+    try {
+      const line = `${JSON.stringify(redactUnknown(record))}\n`;
+      const activeFd = ensureFd();
+      fs.write(activeFd, Buffer.from(line, 'utf8'), (writeErr) => {
+        /* v8 ignore next 3 */
+        if (writeErr !== null) {
+          onError?.(writeErr);
+        }
+      });
+    } catch (err) {
+      onError?.(err);
+    }
+  }) as AuditSinkFn;
+
+  Object.defineProperty(sink, 'close', {
+    value: (): void => {
+      if (fd !== null) {
+        const current = fd;
+        fd = null;
+        try {
+          fs.closeSync(current);
+        } catch {
+          /* v8 ignore next */
+        }
+      }
+    },
+    enumerable: false,
+  });
+
+  return sink;
 }
 
 export function formatRedactedErrorLog(err: unknown): string {

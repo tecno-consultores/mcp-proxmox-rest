@@ -19,7 +19,8 @@ const AUTH_TOKEN = 'proxmox-red-telemetry-bearer-token-0123456789abcdef';
 
 async function startTestHttpServer() {
   const server = createStreamableHttpServer({
-    auth: { bearerToken: AUTH_TOKEN },
+    auth: { bearerToken: AUTH_TOKEN, defaultRole: 'secops' },
+    publicOrigin: 'https://mcp.corp.local',
     allowedHosts: ['127.0.0.1', 'localhost'],
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));

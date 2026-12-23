@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 export type CisSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
-export type CisOutcome = 'PASS' | 'FAIL' | 'FAIL_CLOSED';
+export type CisOutcome = 'PASS' | 'FAIL' | 'FAIL_CLOSED' | 'NOT_APPLICABLE';
 
 export interface CisDirective {
   readonly id: string;

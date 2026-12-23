@@ -192,7 +192,13 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     const first = await executeSafeModePlan(
       plan,
       SECRET_32,
-      { approvalMode: 'code-only', approvalCode: plan.approvalCode, nonceStore, nowMs },
+      {
+        approvalMode: 'code-only',
+        approvalCode: 'ABCD-1234',
+        expectedApprovalCode: 'ABCD-1234',
+        nonceStore,
+        nowMs,
+      },
       cb
     );
     expect(first.applied).toBe(true);
@@ -201,7 +207,13 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
       executeSafeModePlan(
         plan,
         SECRET_32,
-        { approvalMode: 'code-only', approvalCode: plan.approvalCode, nonceStore, nowMs },
+        {
+          approvalMode: 'code-only',
+          approvalCode: 'ABCD-1234',
+          expectedApprovalCode: 'ABCD-1234',
+          nonceStore,
+          nowMs,
+        },
         cb
       )
     ).rejects.toThrow(/replay blocked/i);
@@ -241,7 +253,12 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     const noOpReceipt = await executeSafeModePlan(
       noOpPlan,
       SECRET_32,
-      { approvalMode: 'code-only', approvalCode: noOpPlan.approvalCode, nowMs },
+      {
+        approvalMode: 'code-only',
+        approvalCode: 'WXYZ-9876',
+        expectedApprovalCode: 'WXYZ-9876',
+        nowMs,
+      },
       {
         takePreSnapshot: async () => 'cfg_noop',
         applyMutation: async () => ({}),
@@ -274,6 +291,17 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
       inventory: { targets: [PVE_TARGET] },
       toolsetProfile: 'full' as const,
       allowWrites: true,
+      principal: {
+        principalId: 'sec-admin',
+        authMethod: 'stdio_local' as const,
+        role: 'admin' as const,
+        scopes: new Set([
+          'proxmox:read' as const,
+          'proxmox:audit' as const,
+          'proxmox:mutate' as const,
+        ]),
+        toolsetProfile: 'full' as const,
+      },
     };
 
     // Omitting params.tags MUST still block deleting snapshot on prod-tagged VM
@@ -457,24 +485,39 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     ).toBeNull();
 
     // OIDC JWKS: SSRF private DNS blocked, oversize blocked, and unknown-kid flood rate-limited by cooldown
+    const validLookupJwt = signCustomJwt(
+      { alg: 'ES256', kid: 'k-lookup' },
+      {
+        iss: 'https://evil-idp.example.com',
+        aud: 'mcp',
+        sub: 'u',
+        mcp_role: 'viewer',
+        scope: 'proxmox:read',
+        exp: nowSec + 300,
+      },
+      p256.privateKey,
+      'ES256'
+    );
     const ssrfJwks = new OidcJwksVerifier({
       jwksUrl: 'https://evil-idp.example.com/jwks.json',
       issuer: 'https://evil-idp.example.com',
       audience: 'mcp',
+      expectedAlg: 'ES256',
       dnsLookupFn: async () => [{ address: '169.254.169.254' }],
       fetchFn: async () => ({ ok: true, status: 200, text: async () => '{"keys":[]}' }),
     });
-    await expect(ssrfJwks.verifyToken(critToken)).rejects.toThrow(/non-public IP/i);
+    await expect(ssrfJwks.verifyToken(validLookupJwt)).rejects.toThrow(/non-public IP/i);
 
     const oversizedJwks = new OidcJwksVerifier({
       jwksUrl: 'https://idp.example.com/jwks.json',
       issuer: 'https://idp.example.com',
       audience: 'mcp',
+      expectedAlg: 'ES256',
       maxResponseBytes: 1024,
       dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => ({ ok: true, status: 200, text: async () => 'x'.repeat(2048) }),
     });
-    await expect(oversizedJwks.verifyToken(critToken)).rejects.toThrow(/exceeds maximum/i);
+    await expect(oversizedJwks.verifyToken(validLookupJwt)).rejects.toThrow(/exceeds maximum/i);
 
     let floodFetches = 0;
     let nowMs = 1_766_000_000_000;
@@ -564,7 +607,7 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     });
     await expect(
       sem.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 999999 })
-    ).rejects.toThrow(/not a completed --check run/i);
+    ).rejects.toThrow(/not a fresh completed --check run/i);
     await expect(sem.listAllowlistedTemplates()).rejects.toThrow(/exceeded maximum size/i);
 
     // ProxmoxRestClient rejects oversized JSON > 10 MiB
@@ -673,6 +716,7 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     const secState = createRuntimeSecurityState({
       httpAuth: {
         oidcJwksUrl: 'https://idp.example.com/jwks.json',
+        jwtAlg: 'ES256',
         jwtIssuer: 'https://idp.example.com',
         jwtAudience: 'mcp',
         oidcOfflineMode: true,
@@ -680,7 +724,20 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
         nowSeconds: () => 1_766_000_000,
       },
     });
-    await expect(secState.oidcJwksVerifier!.verifyToken('not.a.jwt')).rejects.toThrow(
+    const offlineProbeJwt = signCustomJwt(
+      { alg: 'ES256', kid: 'k-off' },
+      {
+        iss: 'https://idp.example.com',
+        aud: 'mcp',
+        sub: 'u',
+        mcp_role: 'viewer',
+        scope: 'proxmox:read',
+        exp: 1_766_000_300,
+      },
+      SUITE_P256.privateKey,
+      'ES256'
+    );
+    await expect(secState.oidcJwksVerifier!.verifyToken(offlineProbeJwt)).rejects.toThrow(
       /PROXMOX_OFFLINE/
     );
 
@@ -703,7 +760,11 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
         httpAuditLogFile: auditPath,
         httpAuth: {
           preloadedJwtPublicKeyPem: pubPem,
-          preloadedScopedTokensRaw: 'tokens: []\n',
+          jwtAlg: 'ES256',
+          jwtIssuer: 'https://idp.example.com',
+          jwtAudience: 'mcp',
+          preloadedScopedTokensRaw:
+            'tokens:\n  - principal_id: ops\n    token_env: SCOPED_OPS_TOKEN\n    role: viewer\n',
         },
       },
     });
@@ -773,10 +834,24 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
       await new Promise<void>((resolve) => httpSrv.close(() => resolve()));
     }
 
+    // Startup rejects short bearer token fail-closed (REQ-068)
+    expect(() =>
+      createStreamableHttpServer({
+        auth: { bearerToken: 'short' },
+      })
+    ).toThrow(/32 characters/i);
+
+    // Unhandled error inside request dispatch is caught, redacted, audited, and returns HTTP 500
     const loggedErrors: string[] = [];
     const audited: Record<string, unknown>[] = [];
+    const boomLimiter = {
+      allow: () => {
+        throw new Error('upstream boom Bearer secret-boom-value-123456789012345');
+      },
+    } as unknown as HttpSlidingWindowRateLimiter;
     const boomSrv = createStreamableHttpServer({
-      auth: { bearerToken: 'short' },
+      auth: { bearerToken: validTok },
+      rateLimiter: boomLimiter,
       auditSink: (ev) => audited.push(ev as unknown as Record<string, unknown>),
       errorLogger: (msg) => loggedErrors.push(msg),
     });

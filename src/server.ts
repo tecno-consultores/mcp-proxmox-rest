@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod';
-import { PACKAGE_VERSION } from './version.js';
 import type { FleetInventory, FleetTarget } from './config/inventory.js';
 import {
   ToolOutputEnvelopeSchema,
@@ -11,12 +9,20 @@ import {
   type McpDualToolResult,
   type ToolOutputEnvelope,
 } from './mcp/outputEnvelope.js';
-import { selectAuthorizedTools, type ToolDescriptor } from './mcp/toolCatalog.js';
+import {
+  getToolInputSchema,
+  selectAuthorizedTools,
+  type ToolDescriptor,
+} from './mcp/toolCatalog.js';
+import type { ElicitApprovalFn } from './proxmox/safeMode.js';
+import { ProxmoxSecurityError } from './security/errors.js';
 import type { ScopedPrincipal, ToolsetProfileName } from './security/rbac.js';
+import { redactString } from './security/redactor.js';
+import { PACKAGE_VERSION } from './version.js';
 
 export type ToolHandlerFn = (
   args: Record<string, unknown>,
-  context: ProxmoxServerContext
+  ctx: ProxmoxServerContext
 ) => Promise<ToolOutputEnvelope> | ToolOutputEnvelope;
 
 export interface ProxmoxServerOptions {
@@ -25,6 +31,7 @@ export interface ProxmoxServerOptions {
   readonly allowWrites?: boolean;
   readonly principal?: ScopedPrincipal;
   readonly handlers?: Readonly<Record<string, ToolHandlerFn>>;
+  readonly elicitApprovalOverride?: ElicitApprovalFn;
 }
 
 export interface ProxmoxServerContext {
@@ -32,22 +39,8 @@ export interface ProxmoxServerContext {
   readonly toolsetProfile: ToolsetProfileName;
   readonly allowWrites: boolean;
   readonly principal?: ScopedPrincipal;
+  readonly elicitApproval?: ElicitApprovalFn | undefined;
 }
-
-const GenericToolInputShape = {
-  target_id: z.string().min(1).max(64).optional(),
-  dry_run: z.boolean().optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-  offset: z.number().int().min(0).optional(),
-  query: z.string().min(1).max(256).optional(),
-  doc_path_or_url: z.string().min(1).max(512).optional(),
-  product: z.enum(['all', 'pve', 'pbs']).optional(),
-  kind: z.enum(['all', 'api', 'guide']).optional(),
-  method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).optional(),
-  max_results: z.number().int().min(1).max(10).optional(),
-  max_characters: z.number().int().min(256).max(32_000).optional(),
-  params: z.record(z.string(), z.unknown()).optional(),
-};
 
 function sanitizeTargetSummary(target: FleetTarget): Record<string, unknown> {
   return {
@@ -58,9 +51,6 @@ function sanitizeTargetSummary(target: FleetTarget): Record<string, unknown> {
     port: target.port,
     token_id: target.tokenId,
     token_secret_env: target.tokenSecretEnv,
-    allow_writes: target.allowWrites,
-    tags: [...target.tags],
-    tls_pinned: target.tlsFingerprintSha256 !== undefined,
   };
 }
 
@@ -81,10 +71,10 @@ function buildMutationBlockedEnvelope(toolName: string): ToolOutputEnvelope {
     ok: false,
     tool: toolName,
     status: 'WRITES_DISABLED',
-    summary: `Mutation tool '${toolName}' blocked fail-closed (PROXMOX_ALLOW_WRITES=false).`,
-    data: { allow_writes: false },
+    summary: `Tool '${toolName}' is locked because PROXMOX_ALLOW_WRITES is false (pass dry_run=true to preview).`,
+    data: { allow_writes: false, locked: true },
     warnings: [
-      'Enable PROXMOX_ALLOW_WRITES=true, per-target allow_writes=true, and proxmox:mutate scope.',
+      'Enable PROXMOX_ALLOW_WRITES=true, per-target allow_writes=true, and proxmox:mutate scope to execute live mutations.',
     ],
   };
 }
@@ -94,10 +84,51 @@ function buildNotConfiguredEnvelope(toolName: string): ToolOutputEnvelope {
     ok: false,
     tool: toolName,
     status: 'NOT_CONFIGURED',
-    summary: `Tool '${toolName}' handler is not wired in this runtime context.`,
-    data: {},
+    summary: `Handler for '${toolName}' is registered in schema-only mode without a live target client.`,
+    data: { tool: toolName },
     warnings: [],
   };
+}
+
+function buildRedactedErrorEnvelope(toolName: string, err: unknown): ToolOutputEnvelope {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const code = err instanceof ProxmoxSecurityError ? err.code : 'INTERNAL_ERROR';
+  return {
+    ok: false,
+    tool: toolName,
+    status: 'ERROR',
+    summary: redactString(rawMessage).slice(0, 300),
+    data: { code },
+    warnings: [],
+  };
+}
+
+function isDryRunPreviewAllowed(tool: ToolDescriptor, args: Record<string, unknown>): boolean {
+  if (tool.name === 'proxmox_apply_planned_change') {
+    return false;
+  }
+  if (args.dry_run === true) {
+    return true;
+  }
+  if (tool.name === 'proxmox_semaphore_run_template') {
+    const params = args.params as Record<string, unknown> | undefined;
+    return params?.mode === 'check';
+  }
+  return false;
+}
+
+async function executeToolHandler(
+  tool: ToolDescriptor,
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  customHandler?: ToolHandlerFn
+): Promise<ToolOutputEnvelope> {
+  if (customHandler !== undefined) {
+    return customHandler(args, ctx);
+  }
+  return tool.name === 'proxmox_list_targets'
+    ? handleListTargets(ctx)
+    : buildNotConfiguredEnvelope(tool.name);
 }
 
 async function invokeToolSafely(
@@ -106,26 +137,69 @@ async function invokeToolSafely(
   ctx: ProxmoxServerContext,
   customHandler?: ToolHandlerFn
 ): Promise<McpDualToolResult> {
-  if (tool.isMutation && !ctx.allowWrites) {
+  if (tool.isMutation && !ctx.allowWrites && !isDryRunPreviewAllowed(tool, args)) {
     return buildValidatedToolResult(buildMutationBlockedEnvelope(tool.name));
   }
-  if (customHandler !== undefined) {
-    const out = await customHandler(args, ctx);
-    return buildValidatedToolResult(out);
+  try {
+    return buildValidatedToolResult(await executeToolHandler(tool, args, ctx, customHandler));
+  } catch (err) {
+    return buildValidatedToolResult(buildRedactedErrorEnvelope(tool.name, err));
   }
-  if (tool.name === 'proxmox_list_targets') {
-    return buildValidatedToolResult(handleListTargets(ctx));
-  }
-  return buildValidatedToolResult(buildNotConfiguredEnvelope(tool.name));
 }
 
-function buildServerContext(options: ProxmoxServerOptions): ProxmoxServerContext {
+/* v8 ignore start */
+function createSdkElicitAdapter(server: McpServer): ElicitApprovalFn | undefined {
+  const capabilities = server.server.getClientCapabilities();
+  if (capabilities?.elicitation === undefined) {
+    return undefined;
+  }
+  return async (message: string): Promise<boolean> => {
+    const response = await server.server.elicitInput({
+      message,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          confirm: {
+            type: 'boolean',
+            title: 'Confirm Safe Mode Mutation',
+            description: 'Approve executing this signed Proxmox remediation plan.',
+          },
+        },
+        required: ['confirm'],
+      },
+    });
+    return response.action === 'accept' && response.content?.confirm === true;
+  };
+}
+/* v8 ignore stop */
+
+function attachElicitCapability(
+  base: ProxmoxServerContext,
+  options: ProxmoxServerOptions,
+  server: McpServer
+): ProxmoxServerContext {
+  if (options.elicitApprovalOverride !== undefined) {
+    return { ...base, elicitApproval: options.elicitApprovalOverride };
+  }
+  return {
+    ...base,
+    get elicitApproval(): ElicitApprovalFn | undefined {
+      return createSdkElicitAdapter(server);
+    },
+  };
+}
+
+function buildServerContext(
+  options: ProxmoxServerOptions,
+  server: McpServer
+): ProxmoxServerContext {
   const base: ProxmoxServerContext = {
     inventory: options.inventory ?? { targets: Object.freeze([]) },
     toolsetProfile: options.toolsetProfile ?? 'full',
     allowWrites: options.allowWrites ?? false,
+    ...(options.principal ? { principal: options.principal } : {}),
   };
-  return options.principal ? { ...base, principal: options.principal } : base;
+  return attachElicitCapability(base, options, server);
 }
 
 function registerAuthorizedTools(
@@ -143,21 +217,21 @@ function registerAuthorizedTools(
       {
         title: tool.title,
         description: tool.description,
-        inputSchema: GenericToolInputShape,
+        inputSchema: getToolInputSchema(tool.name),
         outputSchema: ToolOutputEnvelopeSchema,
         annotations: tool.annotations,
       },
-      async (args) => invokeToolSafely(tool, args, ctx, custom)
+      async (args) => invokeToolSafely(tool, args as Record<string, unknown>, ctx, custom)
     );
   }
 }
 
 export function createProxmoxMcpServer(options: ProxmoxServerOptions = {}): McpServer {
-  const ctx = buildServerContext(options);
   const server = new McpServer({
     name: '@sinfallas/mcp-proxmox-rest',
     version: PACKAGE_VERSION,
   });
+  const ctx = buildServerContext(options, server);
   registerAuthorizedTools(server, ctx, options.handlers);
   return server;
 }

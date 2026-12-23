@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { fetch as undiciFetch } from 'undici';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
+import { readStreamBounded } from '../security/externalFetch.js';
 import { redactString } from '../security/redactor.js';
 import { validateTargetUrl, type TargetUrlPolicy } from '../security/ssrfGuard.js';
 
@@ -28,6 +30,7 @@ export interface SemaphoreTaskReceipt {
 export interface SemaphoreFetchResponse {
   readonly status: number;
   readonly ok: boolean;
+  readonly body?: ReadableStream<Uint8Array> | null;
   readonly text: () => Promise<string>;
 }
 
@@ -49,12 +52,67 @@ export interface SemaphoreClientConfig {
   readonly allowedTemplateIds: readonly number[];
   readonly urlPolicy?: TargetUrlPolicy;
   readonly timeoutMs?: number;
+  readonly nowMs?: () => number;
   readonly fetchFn?: SemaphoreFetchFn;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_SEMAPHORE_BYTES = 4 * 1024 * 1024;
+const DRY_RUN_MAX_AGE_MS = 15 * 60_000;
+
 /* v8 ignore next */
-const DEFAULT_SEM_FETCH: SemaphoreFetchFn = (url, init) => fetch(url, init);
+const DEFAULT_SEM_FETCH: SemaphoreFetchFn = (url, init) => undiciFetch(url, init);
+
+async function readSemaphoreBodyBounded(
+  res: SemaphoreFetchResponse,
+  controller: AbortController
+): Promise<string> {
+  if (res.body !== undefined && res.body !== null) {
+    return readStreamBounded(res.body, MAX_SEMAPHORE_BYTES, controller);
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(text, 'utf8') > MAX_SEMAPHORE_BYTES) {
+    throw new ProxmoxSecurityError(
+      'RESPONSE_TOO_LARGE',
+      'Semaphore JSON response exceeded maximum size (4 MiB).',
+      EXIT_GUARDRAIL
+    );
+  }
+  return text;
+}
+
+function parseSemaphoreJson(text: string, status: number): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new ProxmoxSecurityError(
+      'TRANSPORT_ERROR',
+      `Semaphore returned non-JSON body (HTTP ${status}): ${redactString(text.slice(0, 200))}`,
+      EXIT_TRANSPORT
+    );
+  }
+}
+
+function toRedactedSemaphoreError(err: unknown): ProxmoxSecurityError {
+  if (err instanceof ProxmoxSecurityError) {
+    return err;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return new ProxmoxSecurityError(
+    'TRANSPORT_ERROR',
+    `Semaphore error: ${redactString(msg)}`,
+    EXIT_TRANSPORT
+  );
+}
+
+function isTaskTooOld(task: { end?: string; created?: string }, nowMs: number): boolean {
+  const rawTs = task.end ?? task.created;
+  if (typeof rawTs !== 'string' || rawTs.trim() === '') {
+    return false;
+  }
+  const parsedMs = Date.parse(rawTs);
+  return Number.isFinite(parsedMs) && nowMs - parsedMs > DRY_RUN_MAX_AGE_MS;
+}
 
 export class SemaphoreRestClient {
   private readonly origin: string;
@@ -62,7 +120,9 @@ export class SemaphoreRestClient {
   private readonly projectId: number;
   private readonly allowedIds: ReadonlySet<number>;
   private readonly timeoutMs: number;
+  private readonly nowMs: () => number;
   private readonly fetchFn: SemaphoreFetchFn;
+  private readonly consumedDryRunTasks = new Map<number, number>();
 
   public constructor(config: SemaphoreClientConfig) {
     const parsed = validateTargetUrl(config.baseUrl, config.urlPolicy);
@@ -71,6 +131,7 @@ export class SemaphoreRestClient {
     this.projectId = config.projectId;
     this.allowedIds = new Set(config.allowedTemplateIds);
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.nowMs = config.nowMs ?? (() => Date.now());
     this.fetchFn = config.fetchFn ?? DEFAULT_SEM_FETCH;
   }
 
@@ -98,23 +159,46 @@ export class SemaphoreRestClient {
     }
   }
 
+  private assertDryRunUnused(dryRunTaskId: number): void {
+    const now = this.nowMs();
+    for (const [id, exp] of this.consumedDryRunTasks.entries()) {
+      if (exp < now) {
+        this.consumedDryRunTasks.delete(id);
+      }
+    }
+    if (this.consumedDryRunTasks.has(dryRunTaskId)) {
+      throw new ProxmoxSecurityError(
+        'PERMISSION_DENIED',
+        `Semaphore dry_run_task_id ${dryRunTaskId} was already consumed (single-use).`,
+        EXIT_GUARDRAIL
+      );
+    }
+  }
+
   private async assertVerifiedDryRunTask(templateId: number, dryRunTaskId: number): Promise<void> {
+    this.assertDryRunUnused(dryRunTaskId);
     const url = `${this.origin}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
     const task = (await this.requestJson('GET', url)) as {
       id?: number;
       template_id?: number;
       status?: string;
       dry_run?: boolean;
+      created?: string;
+      end?: string;
     };
     const valid =
-      task.template_id === templateId && task.status === 'success' && task.dry_run === true;
+      task.template_id === templateId &&
+      task.status === 'success' &&
+      task.dry_run === true &&
+      !isTaskTooOld(task, this.nowMs());
     if (!valid) {
       throw new ProxmoxSecurityError(
         'PERMISSION_DENIED',
-        `Semaphore dry_run_task_id ${dryRunTaskId} is not a completed --check run for template ${templateId}.`,
+        `Semaphore dry_run_task_id ${dryRunTaskId} is not a fresh completed --check run for template ${templateId}.`,
         EXIT_GUARDRAIL
       );
     }
+    this.consumedDryRunTasks.set(dryRunTaskId, this.nowMs() + DRY_RUN_MAX_AGE_MS);
   }
 
   private async maybeVerifyDryRun(req: SemaphoreDispatchRequest): Promise<void> {
@@ -147,28 +231,32 @@ export class SemaphoreRestClient {
       Accept: 'application/json',
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     };
-    const res = await this.fetchFn(url, {
-      method,
-      headers,
-      redirect: 'error',
-      ...(body !== undefined ? { body } : {}),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new ProxmoxSecurityError(
-        'TRANSPORT_ERROR',
-        `Semaphore HTTP ${res.status}: ${redactString(text.slice(0, 200))}`,
-        EXIT_TRANSPORT
-      );
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error('Semaphore request timed out')),
+      this.timeoutMs
+    );
+    try {
+      const res = await this.fetchFn(url, {
+        method,
+        headers,
+        redirect: 'error',
+        ...(body !== undefined ? { body } : {}),
+        signal: controller.signal,
+      });
+      const text = await readSemaphoreBodyBounded(res, controller);
+      if (!res.ok) {
+        throw new ProxmoxSecurityError(
+          'TRANSPORT_ERROR',
+          `Semaphore HTTP ${res.status}: ${redactString(text.slice(0, 200))}`,
+          EXIT_TRANSPORT
+        );
+      }
+      return parseSemaphoreJson(text, res.status);
+    } catch (err) {
+      throw toRedactedSemaphoreError(err);
+    } finally {
+      clearTimeout(timer);
     }
-    if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
-      throw new ProxmoxSecurityError(
-        'TRANSPORT_ERROR',
-        'Semaphore JSON response exceeded maximum size (4 MiB).',
-        EXIT_TRANSPORT
-      );
-    }
-    return JSON.parse(text) as unknown;
   }
 }

@@ -190,6 +190,12 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
       allowWrites: true,
       approvalMode: 'code-only',
       offline: true,
+      stdioScopes: new Set([
+        'proxmox:read',
+        'proxmox:audit',
+        'proxmox:mutate',
+        'proxmox:semaphore',
+      ]),
       planSigningSecret: 'signing-secret-0123456789abcdef',
       httpHost: '127.0.0.1',
       httpPort: 0,
@@ -472,7 +478,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
         {
           target_id: 'pve-01',
           dry_run: false,
-          params: { node: 'pve1', snapname: 's0', kind: 'lxc', tags: 'not-array' },
+          params: { node: 'pve1', vmid: 101, snapname: 's0', kind: 'lxc', tags: 'not-array' },
         },
         { ...ctx, principal: adminPrincipal }
       );
@@ -481,18 +487,18 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
         {
           target_id: 'pve-01',
           dry_run: false,
-          params: { action: 'delete', node: 'pve1', snapname: 's0' },
+          params: { action: 'delete', node: 'pve1', vmid: 101, snapname: 's0' },
         },
-        ctx
+        { ...ctx, principal: adminPrincipal }
       );
       expect(noUpidDel.data.upid).toBeNull();
       const noBlastMig = await noUpidHandlers.proxmox_live_migrate_workload!(
         {
           target_id: 'pve-01',
           dry_run: false,
-          params: { node: 'pve1', target_node: 'pve2' },
+          params: { node: 'pve1', target_node: 'pve2', vmid: 101 },
         },
-        ctx
+        { ...ctx, principal: adminPrincipal }
       );
       expect(noBlastMig.ok).toBe(true);
 
@@ -500,9 +506,9 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
         await handlers.proxmox_manage_snapshot!(
           {
             target_id: 'pve-01',
-            params: { action: 'delete', node: 'pve1', snapname: 's1', tags: ['prod'] },
+            params: { action: 'delete', node: 'pve1', vmid: 101, snapname: 's1', tags: ['prod'] },
           },
-          ctx
+          { ...ctx, principal: adminPrincipal }
         );
         expect.fail('Expected protected-tag block');
       } catch (err) {
@@ -511,8 +517,8 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
 
       try {
         await handlers.proxmox_manage_snapshot!(
-          { target_id: 'pve-01', params: { action: 'create', snapname: 's1' } },
-          ctx
+          { target_id: 'pve-01', params: { action: 'create', vmid: 101, snapname: 's1' } },
+          { ...ctx, principal: adminPrincipal }
         );
         expect.fail('Expected missing node error');
       } catch (err) {
@@ -538,7 +544,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
               },
             },
           },
-          ctx
+          { ...ctx, principal: adminPrincipal }
         )
       ).rejects.toThrowError(/DESTRUCTIVE/);
     } finally {
@@ -558,7 +564,10 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
       path.join(dir, 'jwt.pem'),
       publicKey.export({ type: 'spki', format: 'pem' }).toString()
     );
-    const rbacPath = write0600(path.join(dir, 'rbac.yaml'), 'tokens: []\n');
+    const rbacPath = write0600(
+      path.join(dir, 'rbac.yaml'),
+      `tokens:\n  - principal_id: ops-ro\n    token_env: SCOPED_RBAC_TOKEN\n    role: viewer\n`
+    );
     const bearer = 'live-http-bearer-token-0123456789abcdef';
 
     const loaded = loadRuntimeConfigFromEnv({
@@ -573,6 +582,9 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
       PROXMOX_HTTP_TOKEN: bearer,
       PROXMOX_RBAC_TOKENS_FILE: rbacPath,
       PROXMOX_JWT_PUBLIC_KEY_FILE: jwtPemPath,
+      PROXMOX_JWT_ALG: 'ES256',
+      PROXMOX_JWT_ISSUER: 'https://idp.corp.local',
+      PROXMOX_JWT_AUDIENCE: 'mcp-proxmox-rest',
       PROXMOX_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
       PROXMOX_HTTP_ALLOWED_CIDRS: '127.0.0.0/8',
       SEMAPHORE_URL: 'https://semaphore.corp.local',

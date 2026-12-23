@@ -11,7 +11,8 @@ import {
   type TargetClientPool,
 } from '../proxmox/liveCollector.js';
 import { assertReadonlyApiQuery } from '../proxmox/readonlyGuard.js';
-import { EXIT_CONFIG, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import type { DnsLookupAllFn } from '../security/externalFetch.js';
 import { redactUnknown } from '../security/redactor.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { evaluateChangeBlastRadius, type BlastRadiusInput } from '../services/blastRadius.js';
@@ -50,6 +51,7 @@ export interface LiveRoHandlersDeps {
   readonly diffOptions?: ConfigDiffOptions;
   readonly docsCache?: ProxmoxDocsCache;
   readonly docsFetchFn?: typeof fetch;
+  readonly docsDnsLookupFn?: DnsLookupAllFn;
   readonly docsOffline?: boolean;
   readonly nowMs?: () => number;
 }
@@ -185,6 +187,48 @@ function buildDiagnosticRoHandlers(deps: LiveRoHandlersDeps): Record<string, Too
   };
 }
 
+const READONLY_ALLOWED_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'full',
+  'type',
+  'limit',
+  'start',
+  'source',
+  'history',
+  'scope',
+  'node',
+  'vmid',
+  'running',
+  'since',
+  'until',
+  'errors',
+  'userfilter',
+  'typefilter',
+  'statusfilter',
+]);
+
+function buildAllowlistedSearchParams(record: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  for (const [key, val] of Object.entries(record)) {
+    if (!READONLY_ALLOWED_QUERY_KEYS.has(key)) {
+      throw new ProxmoxSecurityError(
+        'PERMISSION_DENIED',
+        `Query parameter '${key}' is not in the read-only query allowlist.`,
+        EXIT_GUARDRAIL
+      );
+    }
+    search.set(key, String(val));
+  }
+  return search.toString();
+}
+
+function appendAllowlistedQuery(apiPath: string, rawQuery: unknown): string {
+  if (rawQuery === undefined || rawQuery === null || typeof rawQuery !== 'object') {
+    return apiPath;
+  }
+  const qs = buildAllowlistedSearchParams(rawQuery as Record<string, unknown>);
+  return qs === '' ? apiPath : `${apiPath}?${qs}`;
+}
+
 function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
   return {
     proxmox_query_readonly: async (args, ctx) => {
@@ -195,11 +239,12 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
         asOptionalNumber(args.limit),
         asOptionalNumber(args.offset)
       );
+      const fullApiPath = appendAllowlistedQuery(plan.apiPath, params.query);
       const target = resolveContextTarget(ctx, args);
-      const payload = redactUnknown(await deps.clientPool.getClient(target).getJson(plan.apiPath));
-      return okEnvelope('proxmox_query_readonly', `Executed RO GET ${plan.apiPath}.`, {
+      const payload = redactUnknown(await deps.clientPool.getClient(target).getJson(fullApiPath));
+      return okEnvelope('proxmox_query_readonly', `Executed RO GET ${fullApiPath}.`, {
         target_id: target.id,
-        plan,
+        plan: { ...plan, apiPath: fullApiPath },
         payload,
       });
     },
@@ -382,6 +427,7 @@ function buildDocsGroundingDeps(
   const localSchemaFetcher = resolveLocalPveSchemaFetcher(args, ctx, deps);
   return {
     ...(deps.docsFetchFn ? { fetchFn: deps.docsFetchFn } : {}),
+    ...(deps.docsDnsLookupFn ? { dnsLookupFn: deps.docsDnsLookupFn } : {}),
     ...(localSchemaFetcher ? { localSchemaFetcher } : {}),
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   };

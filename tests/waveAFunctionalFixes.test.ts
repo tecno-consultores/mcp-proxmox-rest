@@ -495,7 +495,7 @@ targets:
     ]);
 
     const nvdFetch = createSafeNvdFetchFn({
-      dnsLookupFn: async () => [{ address: '198.51.100.10', family: 4 }],
+      dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
       fetchFn: async () => new Response(nvdBody, { status: 200 }),
     });
     const liveAdvisories = await nvdFetch(
@@ -505,7 +505,7 @@ targets:
     expect(liveAdvisories).toHaveLength(4);
 
     const nvdFailFetch = createSafeNvdFetchFn({
-      dnsLookupFn: async () => [{ address: '198.51.100.10', family: 4 }],
+      dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
       fetchFn: async () => new Response('err', { status: 503 }),
     });
     expect(

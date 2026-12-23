@@ -23,14 +23,21 @@ import {
   resolveTaskTimeoutMs,
   type UpidPollOptions,
 } from '../proxmox/upidPoller.js';
-import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import type { DnsLookupAllFn } from '../security/externalFetch.js';
 import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import {
+  parseMcpScopesCsv,
   parseToolsetProfile,
+  validateAndCompileHttpAuth,
   type HttpAuthConfig,
+  type McpScope,
+  type ScopedPrincipal,
   type ToolsetProfileName,
 } from '../security/rbac.js';
+import { validateCidrEntry } from '../security/ssrfGuard.js';
 import { SemaphoreRestClient, type SemaphoreFetchFn } from '../semaphore/client.js';
+import { DEFAULT_EXPORT_DIR } from '../services/complianceExport.js';
 import { createSafeNvdFetchFn, type CveCheckOptions } from '../services/cveMatcher.js';
 import { ProxmoxDocsCache } from '../services/docsGrounding.js';
 import { createProxmoxMcpServer, type ToolHandlerFn } from '../server.js';
@@ -47,14 +54,18 @@ export interface RuntimeConfig {
   readonly offline: boolean;
   readonly nvdEnabled?: boolean;
   readonly taskTimeoutMs?: number;
+  readonly stdioScopes?: ReadonlySet<McpScope>;
+  readonly exportDir?: string;
   readonly allowedCidrs?: readonly string[];
   readonly planSigningSecret: string;
   readonly semaphoreClient?: SemaphoreRestClient;
   readonly httpAuth?: HttpAuthConfig;
   readonly httpHost: string;
   readonly httpPort: number;
+  readonly httpPublicOrigin?: string;
   readonly httpAllowedHosts?: readonly string[];
   readonly httpAllowedClientCidrs?: readonly string[];
+  readonly httpTrustedProxies?: readonly string[];
   readonly httpAuditLogFile?: string;
 }
 
@@ -66,6 +77,7 @@ export interface FullRuntimeHandlersDeps {
   readonly securityState?: RuntimeSecurityState;
   readonly docsCache?: ProxmoxDocsCache;
   readonly docsFetchFn?: typeof fetch;
+  readonly docsDnsLookupFn?: DnsLookupAllFn;
   readonly nowMs?: () => number;
 }
 
@@ -139,7 +151,17 @@ function loadOptionalSemaphore(
 }
 
 function parseJwtAlg(raw: string | undefined): 'ES256' | 'RS256' | undefined {
-  return raw === 'ES256' || raw === 'RS256' ? raw : undefined;
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === 'ES256' || raw === 'RS256') {
+    return raw;
+  }
+  throw new ProxmoxSecurityError(
+    'INVALID_CONFIG',
+    `Unsupported PROXMOX_JWT_ALG '${raw}'; expected ES256 or RS256.`,
+    EXIT_CONFIG
+  );
 }
 
 function loadJwtIdentityFields(env: EnvMap): Partial<HttpAuthConfig> {
@@ -179,14 +201,18 @@ function pickOptionalRuntimeExtras(
   offline: boolean
 ): Pick<
   RuntimeConfig,
-  'allowedCidrs' | 'semaphoreClient' | 'httpAuth' | 'httpAllowedHosts' | 'httpAllowedClientCidrs'
+  | 'allowedCidrs'
+  | 'semaphoreClient'
+  | 'httpAuth'
+  | 'httpAllowedHosts'
+  | 'httpAllowedClientCidrs'
+  | 'httpTrustedProxies'
+  | 'httpPublicOrigin'
 > {
   const extras: {
     allowedCidrs?: readonly string[];
     semaphoreClient?: SemaphoreRestClient;
     httpAuth?: HttpAuthConfig;
-    httpAllowedHosts?: readonly string[];
-    httpAllowedClientCidrs?: readonly string[];
   } = {};
   const allowedCidrs = parseCsvEnv(nonEmptyEnv(env, 'PROXMOX_ALLOWED_CIDRS'));
   if (allowedCidrs !== undefined) {
@@ -205,45 +231,87 @@ function pickOptionalRuntimeExtras(
 
 function pickOptionalHttpAllowlists(
   env: EnvMap
-): Pick<RuntimeConfig, 'httpAllowedHosts' | 'httpAllowedClientCidrs'> {
+): Pick<
+  RuntimeConfig,
+  'httpAllowedHosts' | 'httpAllowedClientCidrs' | 'httpTrustedProxies' | 'httpPublicOrigin'
+> {
   const hosts = parseCsvEnv(nonEmptyEnv(env, 'PROXMOX_HTTP_ALLOWED_HOSTS'));
   const cidrs = parseCsvEnv(nonEmptyEnv(env, 'PROXMOX_HTTP_ALLOWED_CIDRS'));
+  const proxies = parseCsvEnv(nonEmptyEnv(env, 'PROXMOX_HTTP_TRUSTED_PROXIES'));
+  const publicOrigin = nonEmptyEnv(env, 'PROXMOX_HTTP_PUBLIC_ORIGIN');
   return {
     ...(hosts !== undefined ? { httpAllowedHosts: hosts } : {}),
     ...(cidrs !== undefined ? { httpAllowedClientCidrs: cidrs } : {}),
+    ...(proxies !== undefined ? { httpTrustedProxies: proxies } : {}),
+    ...(publicOrigin !== undefined ? { httpPublicOrigin: publicOrigin } : {}),
   };
 }
 
-function resolvePlanSigningSecret(env: EnvMap): string {
-  const rawSecret = nonEmptyEnv(env, 'PROXMOX_PLAN_SIGNING_SECRET');
-  if (rawSecret !== undefined && rawSecret.length < MIN_PLAN_SIGNING_SECRET_LENGTH) {
+function assertSigningSecretLength(rawSecret: string): void {
+  if (rawSecret.length < MIN_PLAN_SIGNING_SECRET_LENGTH) {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
       `PROXMOX_PLAN_SIGNING_SECRET must be at least ${MIN_PLAN_SIGNING_SECRET_LENGTH} characters.`,
       EXIT_GUARDRAIL
     );
   }
-  return rawSecret ?? crypto.randomBytes(32).toString('hex');
+}
+
+function resolvePlanSigningSecret(env: EnvMap, allowWrites: boolean): string {
+  const rawSecret = nonEmptyEnv(env, 'PROXMOX_PLAN_SIGNING_SECRET');
+  if (rawSecret !== undefined) {
+    assertSigningSecretLength(rawSecret);
+    return rawSecret;
+  }
+  if (allowWrites) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'PROXMOX_PLAN_SIGNING_SECRET (>= 32 chars) is required when PROXMOX_ALLOW_WRITES=true.',
+      EXIT_CONFIG
+    );
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function validateOptionalCidrs(cidrs?: readonly string[]): void {
+  for (const cidr of cidrs ?? []) {
+    validateCidrEntry(cidr);
+  }
+}
+
+function validateRuntimeCidrExtras(
+  extras: Pick<RuntimeConfig, 'allowedCidrs' | 'httpAllowedClientCidrs' | 'httpTrustedProxies'>
+): void {
+  validateOptionalCidrs(extras.allowedCidrs);
+  validateOptionalCidrs(extras.httpAllowedClientCidrs);
+  validateOptionalCidrs(extras.httpTrustedProxies);
+}
+
+function resolveEnvString(env: EnvMap, key: string, fallback: string): string {
+  return nonEmptyEnv(env, key) ?? fallback;
 }
 
 export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConfig {
   const offline = nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true';
-  const nvdEnabled = nonEmptyEnv(env, 'PROXMOX_NVD_ENABLED') === 'true';
-  const taskTimeoutMs = resolveTaskTimeoutMs(nonEmptyEnv(env, 'PROXMOX_TASK_TIMEOUT_MS'));
+  const allowWrites = nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true';
   const httpAuditLogFile = nonEmptyEnv(env, 'PROXMOX_HTTP_AUDIT_LOG_FILE');
+  const extras = pickOptionalRuntimeExtras(env, offline);
+  validateRuntimeCidrExtras(extras);
   return {
     inventory: loadOptionalInventory(env),
-    toolsetProfile: parseToolsetProfile(nonEmptyEnv(env, 'PROXMOX_TOOLSET_PROFILE') ?? 'sre-ro'),
-    allowWrites: nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true',
+    toolsetProfile: parseToolsetProfile(resolveEnvString(env, 'PROXMOX_TOOLSET_PROFILE', 'sre-ro')),
+    allowWrites,
     approvalMode: parseApprovalMode(nonEmptyEnv(env, 'PROXMOX_APPROVAL_MODE')),
     offline,
-    nvdEnabled,
-    taskTimeoutMs,
-    planSigningSecret: resolvePlanSigningSecret(env),
-    httpHost: nonEmptyEnv(env, 'PROXMOX_HTTP_HOST') ?? '127.0.0.1',
+    nvdEnabled: nonEmptyEnv(env, 'PROXMOX_NVD_ENABLED') === 'true',
+    taskTimeoutMs: resolveTaskTimeoutMs(nonEmptyEnv(env, 'PROXMOX_TASK_TIMEOUT_MS')),
+    stdioScopes: parseMcpScopesCsv(nonEmptyEnv(env, 'PROXMOX_STDIO_SCOPES')),
+    exportDir: resolveEnvString(env, 'PROXMOX_EXPORT_DIR', DEFAULT_EXPORT_DIR),
+    planSigningSecret: resolvePlanSigningSecret(env, allowWrites),
+    httpHost: resolveEnvString(env, 'PROXMOX_HTTP_HOST', '127.0.0.1'),
     httpPort: parseHttpPort(nonEmptyEnv(env, 'PROXMOX_HTTP_PORT')),
     ...(httpAuditLogFile ? { httpAuditLogFile } : {}),
-    ...pickOptionalRuntimeExtras(env, offline),
+    ...extras,
   };
 }
 
@@ -304,7 +372,10 @@ function buildWave3RuntimeHandlers(
   return createWave3Handlers({
     planSigningSecret: config.planSigningSecret,
     approvalMode: config.approvalMode,
+    planStore: securityState.planStore,
     nonceStore: securityState.nonceStore,
+    clientPool,
+    exportDir: config.exportDir ?? DEFAULT_EXPORT_DIR,
     safeModeCallbacksFactory: (target, plan, params) =>
       createLiveSafeModeCallbacks({
         target,
@@ -340,6 +411,7 @@ function buildLiveRoDeps(
     docsCache: deps.docsCache ?? new ProxmoxDocsCache(),
     docsOffline: config.offline,
     ...(deps.docsFetchFn ? { docsFetchFn: deps.docsFetchFn } : {}),
+    ...(deps.docsDnsLookupFn ? { docsDnsLookupFn: deps.docsDnsLookupFn } : {}),
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   };
 }
@@ -376,6 +448,17 @@ export function createFullRuntimeHandlers(
   };
 }
 
+function buildStdioPrincipal(config: RuntimeConfig): ScopedPrincipal {
+  const scopes = config.stdioScopes ?? new Set<McpScope>(['proxmox:read', 'proxmox:audit']);
+  return {
+    principalId: 'stdio-local',
+    authMethod: 'stdio_local',
+    role: 'admin',
+    scopes,
+    toolsetProfile: config.toolsetProfile,
+  };
+}
+
 async function startStdioRuntime(
   config: RuntimeConfig,
   handlers: Record<string, ToolHandlerFn>,
@@ -385,6 +468,7 @@ async function startStdioRuntime(
     inventory: config.inventory,
     toolsetProfile: config.toolsetProfile,
     allowWrites: config.allowWrites,
+    principal: buildStdioPrincipal(config),
     handlers,
   });
   const transport = transportOverride ?? new StdioServerTransport();
@@ -430,6 +514,22 @@ function hydrateCachedHttpAuth(
   };
 }
 
+function pickOptionalStreamableNetworkExtras(config: RuntimeConfig) {
+  return {
+    ...(config.httpAllowedHosts ? { allowedHosts: config.httpAllowedHosts } : {}),
+    ...(config.httpAllowedClientCidrs ? { allowedClientCidrs: config.httpAllowedClientCidrs } : {}),
+    ...(config.httpTrustedProxies ? { trustedProxies: config.httpTrustedProxies } : {}),
+  };
+}
+
+function pickOptionalStreamableExtras(config: RuntimeConfig, hydratedAuth: HttpAuthConfig) {
+  return {
+    ...(hydratedAuth.jwtIssuer ? { authorizationServers: [hydratedAuth.jwtIssuer] } : {}),
+    ...(config.httpPublicOrigin ? { publicOrigin: config.httpPublicOrigin } : {}),
+    ...pickOptionalStreamableNetworkExtras(config),
+  };
+}
+
 function buildStreamableHttpOptions(
   config: RuntimeConfig,
   auth: HttpAuthConfig,
@@ -447,9 +547,7 @@ function buildStreamableHttpOptions(
       allowWrites: config.allowWrites,
       handlers,
     },
-    ...(hydratedAuth.jwtIssuer ? { authorizationServers: [hydratedAuth.jwtIssuer] } : {}),
-    ...(config.httpAllowedHosts ? { allowedHosts: config.httpAllowedHosts } : {}),
-    ...(config.httpAllowedClientCidrs ? { allowedClientCidrs: config.httpAllowedClientCidrs } : {}),
+    ...pickOptionalStreamableExtras(config, hydratedAuth),
   };
 }
 
@@ -458,16 +556,23 @@ async function startHttpRuntime(
   handlers: Record<string, ToolHandlerFn>,
   securityState: RuntimeSecurityState
 ): Promise<RunningMcpRuntime> {
-  if (config.httpAuth === undefined) {
+  if (config.approvalMode === 'auto') {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'HTTP transport requires PROXMOX_HTTP_TOKEN, PROXMOX_RBAC_TOKENS_FILE, or PROXMOX_JWT_PUBLIC_KEY_FILE.',
+      "PROXMOX_APPROVAL_MODE='auto' is forbidden on Streamable HTTP transport; use 'code-only' or 'elicitation-required'.",
       EXIT_GUARDRAIL
     );
   }
-  const httpServer = createStreamableHttpServer(
-    buildStreamableHttpOptions(config, config.httpAuth, handlers, securityState)
-  );
+  if (config.httpAuth === undefined) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'HTTP transport requires PROXMOX_HTTP_TOKEN, PROXMOX_RBAC_TOKENS_FILE, PROXMOX_JWT_PUBLIC_KEY_FILE, or PROXMOX_OIDC_JWKS_URL.',
+      EXIT_GUARDRAIL
+    );
+  }
+  const httpOptions = buildStreamableHttpOptions(config, config.httpAuth, handlers, securityState);
+  validateAndCompileHttpAuth(httpOptions.auth);
+  const httpServer = createStreamableHttpServer(httpOptions);
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
     httpServer.listen(config.httpPort, config.httpHost, () => {
@@ -481,6 +586,7 @@ async function startHttpRuntime(
     port: addr.port,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        httpServer.closeAllConnections();
         httpServer.close((err) => (err ? reject(err) : resolve()));
       }),
   };

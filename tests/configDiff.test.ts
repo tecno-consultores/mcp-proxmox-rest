@@ -37,13 +37,13 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
     const baselineFile = path.join(dir, 'cluster.golden.json');
     const saved = saveGoldenSnapshot0600(baselineFile, {
       firewall: { enable: 1 },
-      nodes: [{ name: 'pve-01', uptime: 12345, cpu: 0.44 }],
+      nodes: [{ name: 'pve-01', uptime: 12345 }],
       timestamp: 99999,
       removedKey: 'old',
     });
 
     const normalized = canonicalizeConfig({
-      nodes: [{ cpu: 0.99, uptime: 55555, name: 'pve-01' }],
+      nodes: [{ uptime: 55555, name: 'pve-01' }],
       firewall: { enable: 1 },
       removedKey: 'old',
     });
@@ -155,10 +155,10 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
       })
     ).toThrowError(/Ed25519 signature verification failed/);
 
-    // Works without sidecar .sha256 when omitted
+    // Fails closed when sidecar .sha256 is missing (REQ-063)
     fs.rmSync(`${baselineFile}.sha256`);
-    const noSidecar = diffConfigAgainstBaseline({ firewall: { enable: 1 } }, baselineFile);
-    expect(noSidecar.drifted).toBe(false);
-    expect(noSidecar.signatureVerified).toBe(false);
+    expect(() => diffConfigAgainstBaseline({ firewall: { enable: 1 } }, baselineFile)).toThrow(
+      /sidecar/i
+    );
   });
 });

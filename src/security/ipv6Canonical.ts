@@ -77,8 +77,10 @@ const BLOCKED_V6_RANGES: readonly (readonly [bigint, number])[] = Object.freeze(
   [0xfe80n << 112n, 10], // fe80::/10 link-local
   [0xff00n << 112n, 8], // ff00::/8 multicast
   [0x20010db8n << 96n, 32], // 2001:db8::/32 documentation
+  [0x20010000n << 96n, 32], // 2001::/32 Teredo tunneling
+  [0x2002n << 112n, 16], // 2002::/16 6to4 (embeds IPv4)
   [0x0100n << 112n, 64], // 100::/64 discard-only
-  [0x0064ff9bn << 96n, 96], // 64:ff9b::/96 NAT64 well-known prefix
+  [0x0064ff9b0001n << 80n, 48], // 64:ff9b:1::/48 local-use NAT64
 ]);
 
 export function isNonPublicIpv6BigInt(v6: bigint): boolean {

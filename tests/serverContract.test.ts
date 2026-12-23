@@ -113,7 +113,7 @@ describe('REQ-006 & REQ-007: MCP SDK InMemoryTransport contract (QA-CONTRACT-SDK
     try {
       const blocked = await fullRoClient.callTool({
         name: 'proxmox_apply_planned_change',
-        arguments: { target_id: 'pve-01' },
+        arguments: { target_id: 'pve-01', params: { plan_id: 'plan_1' } },
       });
       expect(blocked.isError).toBe(true);
       const structured = blocked.structuredContent as Record<string, unknown>;

@@ -50,12 +50,41 @@ function assertRequiredString(value: unknown, field: string): string {
   return str;
 }
 
-function guardLiveMutation(args: Record<string, unknown>, ctx: ProxmoxServerContext): FleetTarget {
+function assertRequiredVmid(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 100) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      "Missing or invalid required parameter 'vmid' (expected integer >= 100).",
+      EXIT_CONFIG
+    );
+  }
+  return value;
+}
+
+function requirePrincipal(ctx: ProxmoxServerContext) {
+  if (ctx.principal === undefined) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'WRITES_DISABLED: Live mutation requires an authenticated principal with proxmox:mutate scope.',
+      EXIT_GUARDRAIL
+    );
+  }
+  return ctx.principal;
+}
+
+function resolveMutationTarget(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  isDryRun: boolean
+): FleetTarget {
   const target = resolveContextTarget(ctx, args);
+  if (isDryRun) {
+    return target;
+  }
   assertTripleLockWriteGate({
     globalAllowWrites: ctx.allowWrites,
     target,
-    ...(ctx.principal ? { principal: ctx.principal } : {}),
+    principal: requirePrincipal(ctx),
     requiredScope: 'proxmox:mutate',
   });
   return target;
@@ -177,24 +206,23 @@ async function handleManageSnapshot(
   ctx: ProxmoxServerContext,
   deps: LiveMutationHandlersDeps
 ): Promise<ToolOutputEnvelope> {
-  const target = guardLiveMutation(args, ctx);
+  const isDryRun = args.dry_run !== false;
+  const target = resolveMutationTarget(args, ctx, isDryRun);
   const params = asParams(args);
   const spec: SnapshotSpec = {
     action: asString(params.action, 'create'),
     node: assertRequiredString(params.node, 'node'),
     kind: params.kind === 'lxc' ? 'lxc' : 'qemu',
-    vmid: typeof params.vmid === 'number' ? params.vmid : 0,
+    vmid: assertRequiredVmid(params.vmid),
     snapname: assertRequiredString(params.snapname, 'snapname'),
   };
-  if (spec.action !== 'create') {
-    await assertLiveWorkloadTagsAllowed(
-      deps,
-      { target, node: spec.node, kind: spec.kind, vmid: spec.vmid },
-      params
-    );
-  }
+  await assertLiveWorkloadTagsAllowed(
+    deps,
+    { target, node: spec.node, kind: spec.kind, vmid: spec.vmid },
+    params
+  );
   const endpoint = buildSnapshotEndpoint(spec);
-  if (args.dry_run !== false) {
+  if (isDryRun) {
     return okEnvelope(
       'proxmox_manage_snapshot',
       `Dry-run snapshot '${spec.action}' planned for ${spec.kind}/${spec.vmid}@${spec.node}.`,
@@ -232,11 +260,12 @@ function resolveBackupJobSpec(params: Record<string, unknown>): BackupJobSpec {
     };
   }
   const node = assertRequiredString(params.node, 'node');
+  const vmid = assertRequiredVmid(params.vmid);
   return {
     mode: 'vzdump',
     endpoint: `/api2/json/nodes/${encodeURIComponent(node)}/vzdump`,
     pollNode: node,
-    body: { vmid: params.vmid, storage: asString(params.storage, 'pbs'), mode: 'snapshot' },
+    body: { vmid, storage: asString(params.storage, 'pbs'), mode: 'snapshot' },
   };
 }
 
@@ -245,9 +274,10 @@ async function handleTriggerBackupOrVerify(
   ctx: ProxmoxServerContext,
   deps: LiveMutationHandlersDeps
 ): Promise<ToolOutputEnvelope> {
-  const target = guardLiveMutation(args, ctx);
+  const isDryRun = args.dry_run !== false;
+  const target = resolveMutationTarget(args, ctx, isDryRun);
   const spec = resolveBackupJobSpec(asParams(args));
-  if (args.dry_run !== false) {
+  if (isDryRun) {
     return okEnvelope(
       'proxmox_trigger_backup_or_verify',
       `Dry-run ${spec.mode} planned for target '${target.id}'.`,
@@ -321,17 +351,18 @@ async function handleLiveMigrateWorkload(
   ctx: ProxmoxServerContext,
   deps: LiveMutationHandlersDeps
 ): Promise<ToolOutputEnvelope> {
-  const target = guardLiveMutation(args, ctx);
+  const isDryRun = args.dry_run !== false;
+  const target = resolveMutationTarget(args, ctx, isDryRun);
   const params = asParams(args);
   const node = assertRequiredString(params.node, 'node');
   const targetNode = assertRequiredString(params.target_node, 'target_node');
-  const vmid = typeof params.vmid === 'number' ? params.vmid : 0;
+  const vmid = assertRequiredVmid(params.vmid);
   const kind = params.kind === 'lxc' ? 'lxc' : 'qemu';
   const loc: WorkloadLocator = { target, node, kind, vmid };
   const cfg = await assertLiveWorkloadTagsAllowed(deps, loc, params);
   const blast = assertAuthoritativeBlastRadius(cfg, params);
   const endpoint = `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/migrate`;
-  if (args.dry_run !== false) {
+  if (isDryRun) {
     return okEnvelope(
       'proxmox_live_migrate_workload',
       `Dry-run migration planned for ${kind}/${vmid} (${node} -> ${targetNode}).`,

@@ -127,10 +127,19 @@ describe('REQ-033: Zero-eval apidoc.js parser & multi-source ProxmoxDocsCache', 
       return makeStreamResponse(s === PVE_APIDOC_URL ? SAMPLE_PVE_APIDOC_JS : SAMPLE_PBS_APIDOC_JS);
     });
 
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
     // Coalesce concurrent requests
     const [r1, r2] = await Promise.all([
-      searchProxmoxDocs(cache, { query: 'qemu', product: 'pve' }, { fetchFn: fetchMock, nowMs }),
-      searchProxmoxDocs(cache, { query: 'qemu', product: 'pve' }, { fetchFn: fetchMock, nowMs }),
+      searchProxmoxDocs(
+        cache,
+        { query: 'qemu', product: 'pve' },
+        { fetchFn: fetchMock, dnsLookupFn: pubDns, nowMs }
+      ),
+      searchProxmoxDocs(
+        cache,
+        { query: 'qemu', product: 'pve' },
+        { fetchFn: fetchMock, dnsLookupFn: pubDns, nowMs }
+      ),
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(r1.source).toBe('live');
@@ -141,7 +150,7 @@ describe('REQ-033: Zero-eval apidoc.js parser & multi-source ProxmoxDocsCache', 
     const cached = await searchProxmoxDocs(
       cache,
       { query: '/nodes/{node}/qemu/{vmid}/config', product: 'pve', method: 'PUT', maxResults: 3 },
-      { fetchFn: fetchMock, nowMs }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns, nowMs }
     );
     expect(cached.source).toBe('cache');
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -155,7 +164,7 @@ describe('REQ-033: Zero-eval apidoc.js parser & multi-source ProxmoxDocsCache', 
     const fallback1 = await searchProxmoxDocs(
       cache,
       { query: 'cluster', product: 'pve' },
-      { fetchFn: failingFetch, nowMs }
+      { fetchFn: failingFetch, dnsLookupFn: pubDns, nowMs }
     );
     expect(fallback1.source).toBe('offline_fallback');
     expect(failingFetch).toHaveBeenCalledTimes(1);
@@ -165,7 +174,7 @@ describe('REQ-033: Zero-eval apidoc.js parser & multi-source ProxmoxDocsCache', 
     const fallback2 = await searchProxmoxDocs(
       cache,
       { query: 'cluster', product: 'pve' },
-      { fetchFn: failingFetch, nowMs }
+      { fetchFn: failingFetch, dnsLookupFn: pubDns, nowMs }
     );
     expect(fallback2.source).toBe('offline_fallback');
     expect(failingFetch).toHaveBeenCalledTimes(1);
@@ -178,7 +187,7 @@ describe('REQ-033: Zero-eval apidoc.js parser & multi-source ProxmoxDocsCache', 
     const fallback3 = await searchProxmoxDocs(
       cache,
       { query: 'cluster', product: 'pve' },
-      { fetchFn: throwingFetch, nowMs }
+      { fetchFn: throwingFetch, dnsLookupFn: pubDns, nowMs }
     );
     expect(fallback3.source).toBe('offline_fallback');
     expect(throwingFetch).toHaveBeenCalledTimes(1);
@@ -291,11 +300,12 @@ describe('REQ-034 & REQ-035: Anti-SSRF external fetch, HTML guide extractor & 28
     );
     expect(pbsDeepLink.product).toBe('pbs');
 
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
     // Bare PBS path inference (/admin/...)
     const pbsDoc = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: '/admin/datastore' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(pbsDoc.kind).toBe('api');
     expect(pbsDoc.product).toBe('pbs');
@@ -304,7 +314,7 @@ describe('REQ-034 & REQ-035: Anti-SSRF external fetch, HTML guide extractor & 28
     const emptyMethod = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'pbs:/admin/datastore', method: 'DELETE' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(emptyMethod.methods).toEqual([]);
 
@@ -312,20 +322,24 @@ describe('REQ-034 & REQ-035: Anti-SSRF external fetch, HTML guide extractor & 28
     const pvePrefixed = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'pve:/nodes' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(pvePrefixed.path).toBe('/nodes');
 
     // Missing endpoint rejects cleanly
     await expect(
-      getProxmoxDocTopic(cache, { docPathOrUrl: 'pve:/does/not/exist' }, { fetchFn: fetchMock })
+      getProxmoxDocTopic(
+        cache,
+        { docPathOrUrl: 'pve:/does/not/exist' },
+        { fetchFn: fetchMock, dnsLookupFn: pubDns }
+      )
     ).rejects.toThrow(/was not found/i);
 
     // HTML guide fetch + clamping to 256..32000 (truncated and non-truncated)
     const guide = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'chapter-pvecm.html', maxCharacters: 100 },
-      { fetchFn: fetchMock, dnsLookupFn: async () => [{ address: '212.224.123.70' }] }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(guide.kind).toBe('guide');
     expect(guide.truncated).toBe(true);
@@ -334,32 +348,36 @@ describe('REQ-034 & REQ-035: Anti-SSRF external fetch, HTML guide extractor & 28
     const guideFull = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'chapter-pvecm.html' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(guideFull.truncated).toBe(false);
 
     // Non-200 guide rejects cleanly
     await expect(
-      getProxmoxDocTopic(cache, { docPathOrUrl: 'chapter-missing.html' }, { fetchFn: fetchMock })
+      getProxmoxDocTopic(
+        cache,
+        { docPathOrUrl: 'chapter-missing.html' },
+        { fetchFn: fetchMock, dnsLookupFn: pubDns }
+      )
     ).rejects.toThrow(/HTTP 404/i);
 
     // Empty search query rejects
     await expect(
-      searchProxmoxDocs(cache, { query: '   ' }, { fetchFn: fetchMock })
+      searchProxmoxDocs(cache, { query: '   ' }, { fetchFn: fetchMock, dnsLookupFn: pubDns })
     ).rejects.toThrow(/non-empty/i);
 
     // Prefix ranking match & Guide-only search filter
     const prefixMatch = await searchProxmoxDocs(
       cache,
       { query: '/nodes/{node}/qemu', product: 'all', kind: 'all' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(prefixMatch.total_returned).toBeGreaterThanOrEqual(1);
 
     const guideOnly = await searchProxmoxDocs(
       cache,
       { query: 'Corosync', kind: 'guide', product: 'pve' },
-      { fetchFn: fetchMock }
+      { fetchFn: fetchMock, dnsLookupFn: pubDns }
     );
     expect(guideOnly.total_returned).toBeGreaterThanOrEqual(1);
     expect((guideOnly.results as Array<{ kind: string }>)[0]?.kind).toBe('guide');
@@ -450,6 +468,7 @@ describe('REQ-034 & REQ-035: Anti-SSRF external fetch, HTML guide extractor & 28
         { ...config, offline: false },
         {
           env: { TEST_TOKEN_SECRET: 'token-value-1234567890' },
+          docsDnsLookupFn: async () => [{ address: '212.224.123.70', family: 4 }],
           docsFetchFn: async (url) =>
             makeStreamResponse(
               toUrlString(url) === PVE_APIDOC_URL ? SAMPLE_PVE_APIDOC_JS : SAMPLE_PBS_APIDOC_JS
@@ -538,6 +557,7 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
         { PROXMOX_INVENTORY_FILE: invPath, PVE_01_SECRET: 'sec-123' },
         {
           clientOptions: okClient,
+          docsDnsLookupFn: async () => [{ address: '212.224.123.70', family: 4 }],
           docsFetchFn: async () => makeStreamResponse(SAMPLE_PVE_APIDOC_JS, 200),
         }
       );
@@ -658,10 +678,11 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
     // Local fetcher preferred for pve with targetId even when offline=false, NOT called for pbs
     const localFetcher = vi.fn(async () => SAMPLE_PVE_APIDOC_JS);
     const publicFetch = vi.fn<typeof fetch>(async () => makeStreamResponse(SAMPLE_PBS_APIDOC_JS));
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
     const localPve = await searchProxmoxDocs(
       new ProxmoxDocsCache(),
       { query: 'QEMU', product: 'pve', targetId: 'node-a', offline: false },
-      { localSchemaFetcher: localFetcher, fetchFn: publicFetch }
+      { localSchemaFetcher: localFetcher, fetchFn: publicFetch, dnsLookupFn: pubDns }
     );
     expect(localPve.source).toBe('local_node');
     expect(localFetcher).toHaveBeenCalledTimes(1);
@@ -670,7 +691,7 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
     const pbsWithLocal = await searchProxmoxDocs(
       new ProxmoxDocsCache(),
       { query: 'datastore', product: 'pbs', targetId: 'node-a', offline: false },
-      { localSchemaFetcher: localFetcher, fetchFn: publicFetch }
+      { localSchemaFetcher: localFetcher, fetchFn: publicFetch, dnsLookupFn: pubDns }
     );
     expect(pbsWithLocal.source).toBe('live');
     expect(localFetcher).toHaveBeenCalledTimes(1);
@@ -702,7 +723,10 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
     const clampedMax = await getProxmoxDocTopic(
       rankCache,
       { docPathOrUrl: 'chapter-qm.html', maxCharacters: 99_999 },
-      { fetchFn: async () => makeStreamResponse(hugeGuide, 200) }
+      {
+        fetchFn: async () => makeStreamResponse(hugeGuide, 200),
+        dnsLookupFn: pubDns,
+      }
     );
     expect(clampedMax.truncated).toBe(true);
     expect(clampedMax.character_count).toBe(32_000);

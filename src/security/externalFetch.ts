@@ -3,6 +3,7 @@
 
 import * as dns from 'node:dns';
 import * as net from 'node:net';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { PACKAGE_VERSION } from '../version.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import {
@@ -49,6 +50,8 @@ const BLOCKED_IPV4_PREFIXES: readonly Ipv4PrefixBlock[] = Object.freeze([
   { network: 0xc0000200, mask: cidrMask(24) },
   { network: 0xc0a80000, mask: cidrMask(16) },
   { network: 0xc6120000, mask: cidrMask(15) },
+  { network: 0xc6336400, mask: cidrMask(24) }, // 198.51.100.0/24 TEST-NET-2
+  { network: 0xcb007100, mask: cidrMask(24) }, // 203.0.113.0/24 TEST-NET-3
   { network: 0xe0000000, mask: cidrMask(4) },
   { network: 0xf0000000, mask: cidrMask(4) },
 ]);
@@ -289,17 +292,20 @@ async function defaultDnsLookupAll(
   return dns.promises.lookup(hostname, { all: true });
 }
 
-function shouldSkipDnsLookup(options: SafeExternalFetchOptions): boolean {
-  return options.fetchFn !== undefined && options.dnsLookupFn === undefined;
-}
-
 function hasBlockedResolvedRecord(records: readonly { readonly address: string }[]): boolean {
   return records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address));
 }
 
-async function assertResolvedDnsPublic(url: URL, options: SafeExternalFetchOptions): Promise<void> {
-  if (shouldSkipDnsLookup(options)) {
-    return;
+async function assertResolvedDnsPublic(
+  url: URL,
+  options: SafeExternalFetchOptions
+): Promise<readonly { readonly address: string }[]> {
+  if (options.fetchFn !== undefined && options.dnsLookupFn === undefined) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'safeExternalFetch requires dnsLookupFn whenever a custom fetchFn is injected (anti-SSRF).',
+      EXIT_GUARDRAIL
+    );
   }
   const lookup = options.dnsLookupFn ?? defaultDnsLookupAll;
   const records = await lookup(url.hostname).catch(() => {
@@ -316,7 +322,40 @@ async function assertResolvedDnsPublic(url: URL, options: SafeExternalFetchOptio
       EXIT_GUARDRAIL
     );
   }
+  return records;
 }
+
+/* v8 ignore start */
+export function createPinnedIpAgent(pinnedAddress: string): Agent {
+  const family = net.isIPv6(pinnedAddress) ? 6 : 4;
+  return new Agent({
+    connect: {
+      lookup: (_hostname, _opts, cb) => {
+        cb(null, [{ address: pinnedAddress, family }]);
+      },
+    },
+  });
+}
+
+async function fetchWithPinnedIp(
+  url: URL,
+  init: RequestInit,
+  pinnedAddress: string
+): Promise<Response> {
+  const dispatcher = createPinnedIpAgent(pinnedAddress);
+  try {
+    return await undiciFetch(url.toString(), {
+      method: 'GET',
+      redirect: init.redirect === 'manual' ? 'manual' : 'error',
+      signal: init.signal ?? null,
+      headers: init.headers as Record<string, string>,
+      dispatcher,
+    });
+  } finally {
+    void dispatcher.close();
+  }
+}
+/* v8 ignore stop */
 
 function stripSensitiveRedirectHeaders(
   headers: Readonly<Record<string, string>> | undefined
@@ -461,9 +500,12 @@ async function executeExternalRequest(
   controller: AbortController,
   redirectsLeft: number
 ): Promise<SafeExternalFetchResult> {
-  await assertResolvedDnsPublic(url, options);
-  const fetchImpl = options.fetchFn ?? fetch;
-  const response = await fetchImpl(url.toString(), buildFetchInit(options, controller.signal));
+  const records = await assertResolvedDnsPublic(url, options);
+  const init = buildFetchInit(options, controller.signal);
+  const response =
+    options.fetchFn !== undefined
+      ? await options.fetchFn(url.toString(), init)
+      : await fetchWithPinnedIp(url, init, records[0]!.address);
   const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
   if (nextUrl !== null) {
     await response.body?.cancel().catch(() => undefined);

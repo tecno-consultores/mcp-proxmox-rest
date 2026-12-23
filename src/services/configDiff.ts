@@ -5,6 +5,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { readSecureFileUtf8Sync, type SecureFileReadOptions } from '../security/fileGuard.js';
+import { writeFileAtomic0600NoFollow } from './complianceExport.js';
 
 export interface ConfigDriftEntry {
   readonly path: string;
@@ -30,7 +31,6 @@ export interface ConfigDiffOptions {
 
 const VOLATILE_KEYS: ReadonlySet<string> = new Set([
   'uptime',
-  'cpu',
   'mem',
   'netin',
   'netout',
@@ -75,24 +75,23 @@ export function saveGoldenSnapshot0600(
 ): { readonly filePath: string; readonly sha256Path: string; readonly sha256: string } {
   const normalized = canonicalizeConfig(rawConfig);
   const sha256 = computeSha256Hex(normalized);
-  fs.writeFileSync(filePath, normalized, { mode: 0o600 });
-  fs.chmodSync(filePath, 0o600);
+  writeFileAtomic0600NoFollow(filePath, normalized);
   const sha256Path = `${filePath}.sha256`;
-  fs.writeFileSync(sha256Path, `${sha256}\n`, { mode: 0o600 });
-  fs.chmodSync(sha256Path, 0o600);
+  writeFileAtomic0600NoFollow(sha256Path, `${sha256}\n`);
   return { filePath, sha256Path, sha256 };
 }
 
-function resolveExpectedSha256(
-  baselinePath: string,
-  options: ConfigDiffOptions
-): string | undefined {
+function resolveExpectedSha256(baselinePath: string, options: ConfigDiffOptions): string {
   if (options.expectedSha256 !== undefined) {
     return options.expectedSha256;
   }
   const sidecarPath = `${baselinePath}.sha256`;
   if (!fs.existsSync(sidecarPath)) {
-    return undefined;
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Baseline SHA-256 sidecar '${sidecarPath}' is missing; aborting config diff fail-closed.`,
+      EXIT_GUARDRAIL
+    );
   }
   return readSecureFileUtf8Sync(sidecarPath, options.fileOptions).trim();
 }
@@ -104,7 +103,7 @@ function assertSha256Integrity(
 ): string {
   const actual = computeSha256Hex(baselineContent);
   const expected = resolveExpectedSha256(baselinePath, options);
-  if (expected !== undefined && expected.toLowerCase() !== actual) {
+  if (expected.toLowerCase() !== actual) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       'Baseline SHA-256 integrity mismatch; aborting config diff fail-closed.',
@@ -182,9 +181,10 @@ export function diffConfigAgainstBaseline(
   const baselineContent = readSecureFileUtf8Sync(baselinePath, options.fileOptions);
   const baselineSha256 = assertSha256Integrity(baselineContent, baselinePath, options);
   const signatureVerified = verifyOptionalEd25519(baselineContent, options);
+  const normalizedBase = canonicalizeConfig(JSON.parse(baselineContent) as Record<string, unknown>);
   const normalizedLive = canonicalizeConfig(liveConfig);
   const liveSha256 = computeSha256Hex(normalizedLive);
-  const baseObj = JSON.parse(baselineContent) as Record<string, unknown>;
+  const baseObj = JSON.parse(normalizedBase) as Record<string, unknown>;
   const liveObj = JSON.parse(normalizedLive) as Record<string, unknown>;
   const changes = collectKeyDiffs(baseObj, liveObj);
   return {

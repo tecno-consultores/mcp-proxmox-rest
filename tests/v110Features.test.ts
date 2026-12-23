@@ -236,13 +236,121 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       nowMs: () => nowMs,
     });
 
+    const adminPrincipal = {
+      principalId: 'admin-v110',
+      authMethod: 'bearer_token' as const,
+      role: 'admin' as const,
+      scopes: new Set([
+        'proxmox:read' as const,
+        'proxmox:audit' as const,
+        'proxmox:mutate' as const,
+        'proxmox:semaphore' as const,
+      ]),
+      toolsetProfile: 'full' as const,
+    };
     const ctx = {
       inventory: config.inventory,
       toolsetProfile: 'full' as const,
       allowWrites: true,
+      principal: adminPrincipal,
     };
 
-    // 1. Curated action 'enable_datacenter_firewall' executes end-to-end with default live callbacks
+    // 1. Curated action 'enable_datacenter_firewall' executes end-to-end with server-stored PlanStore
+    const capturedCodes = new Map<string, string>();
+    const origStderr = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (chunk: string | Uint8Array): boolean => {
+      const m = /Plan (plan_[a-f0-9]+).*approval code: ([A-Z0-9-]+)/.exec(String(chunk));
+      if (m) capturedCodes.set(m[1]!, m[2]!);
+      return true;
+    };
+
+    let planId1 = '';
+    try {
+      const planRes1 = await handlers.proxmox_plan_remediation!(
+        {
+          params: {
+            targetId: 'pve-01',
+            action: 'enable_datacenter_firewall',
+            resourceId: 'cluster-fw',
+            findingIds: ['PVE-SEC-04'],
+            tags: [],
+          },
+        },
+        ctx
+      );
+      planId1 = String(planRes1.data.plan_id);
+      const applyRes = await handlers.proxmox_apply_planned_change!(
+        { params: { plan_id: planId1, approval_code: capturedCodes.get(planId1) } },
+        ctx
+      );
+      expect(applyRes.ok).toBe(true);
+      expect(applyRes.status).toBe('OK');
+      expect(calls).toContain('PUT /api2/json/cluster/firewall/options');
+
+      // 2. Guest VM snapshot + POST mutation + verification failure -> automatic snapshot rollback
+      verifyShouldFail = true;
+      const guestPlanRes = await handlers.proxmox_plan_remediation!(
+        {
+          params: {
+            targetId: 'pve-01',
+            action: 'custom_vm_hardening',
+            resourceId: 'vm-101',
+            findingIds: ['PVE-SEC-13'],
+            tags: [],
+            guest: { node: 'pve1', kind: 'qemu', vmid: 101 },
+            method: 'POST',
+            endpoint: '/api2/json/nodes/pve1/qemu/101/config',
+            body: { agent: 1 },
+          },
+        },
+        ctx
+      );
+      const guestPlanId = String(guestPlanRes.data.plan_id);
+      const rollbackRes = await handlers.proxmox_apply_planned_change!(
+        {
+          params: {
+            plan_id: guestPlanId,
+            approval_code: capturedCodes.get(guestPlanId),
+            method: 'POST',
+            endpoint: '/api2/json/nodes/pve1/qemu/101/config',
+            verify_endpoint: '/api2/json/cluster/firewall/options',
+            verify_field: 'enable',
+            verify_expected: 1,
+            body: { agent: 1 },
+          },
+        },
+        ctx
+      );
+      expect(rollbackRes.ok).toBe(false);
+      expect((rollbackRes.data as { rolledBack: boolean }).rolledBack).toBe(true);
+      expect(calls.some((c) => c.includes('/snapshot/pre_') && c.endsWith('/rollback'))).toBe(true);
+
+      // 3. Config PUT rollback when verify fails without VM snapshot (fresh single-use plan)
+      fwEnabled = 1;
+      const planRes2 = await handlers.proxmox_plan_remediation!(
+        {
+          params: {
+            targetId: 'pve-01',
+            action: 'enable_datacenter_firewall',
+            resourceId: 'cluster-fw',
+            findingIds: ['PVE-SEC-04'],
+            tags: [],
+          },
+        },
+        ctx
+      );
+      const planId2 = String(planRes2.data.plan_id);
+      const cfgRollbackRes = await handlers.proxmox_apply_planned_change!(
+        { params: { plan_id: planId2, approval_code: capturedCodes.get(planId2) } },
+        ctx
+      );
+      expect(cfgRollbackRes.ok).toBe(false);
+      expect((cfgRollbackRes.data as { rolledBack: boolean }).rolledBack).toBe(true);
+    } finally {
+      process.stderr.write = origStderr;
+    }
+
+    // 4. Verify fail-closed guards on createLiveSafeModeCallbacks
     const plan = createSignedRemediationPlan(
       {
         targetId: 'pve-01',
@@ -254,16 +362,6 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       secret,
       nowMs
     );
-    const applyRes = await handlers.proxmox_apply_planned_change!(
-      { params: { plan, approval_code: plan.approvalCode } },
-      ctx
-    );
-    expect(applyRes.ok).toBe(true);
-    expect(applyRes.status).toBe('OK');
-    expect(calls).toContain('PUT /api2/json/cluster/firewall/options');
-
-    // 2. Guest VM snapshot + POST mutation + verification failure -> automatic snapshot rollback
-    verifyShouldFail = true;
     const guestPlan = createSignedRemediationPlan(
       {
         targetId: 'pve-01',
@@ -271,6 +369,7 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
         resourceId: 'vm-101',
         findingIds: ['PVE-SEC-13'],
         tags: [],
+        guest: { node: 'pve1', kind: 'qemu', vmid: 101 },
         method: 'POST',
         endpoint: '/api2/json/nodes/pve1/qemu/101/config',
         body: { agent: 1 },
@@ -278,49 +377,6 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       secret,
       nowMs
     );
-    const rollbackRes = await handlers.proxmox_apply_planned_change!(
-      {
-        params: {
-          plan: guestPlan,
-          approval_code: guestPlan.approvalCode,
-          node: 'pve1',
-          vmid: 101,
-          kind: 'qemu',
-          method: 'POST',
-          endpoint: '/api2/json/nodes/pve1/qemu/101/config',
-          verify_endpoint: '/api2/json/cluster/firewall/options',
-          verify_field: 'enable',
-          verify_expected: 1,
-          body: { agent: 1 },
-        },
-      },
-      ctx
-    );
-    expect(rollbackRes.ok).toBe(false);
-    expect((rollbackRes.data as { rolledBack: boolean }).rolledBack).toBe(true);
-    expect(calls.some((c) => c.includes('/snapshot/pre_') && c.endsWith('/rollback'))).toBe(true);
-
-    // 3. Config PUT rollback when verify fails without VM snapshot (fresh single-use plan)
-    fwEnabled = 1;
-    const plan2 = createSignedRemediationPlan(
-      {
-        targetId: 'pve-01',
-        action: 'enable_datacenter_firewall',
-        resourceId: 'cluster-fw',
-        findingIds: ['PVE-SEC-04'],
-        tags: [],
-      },
-      secret,
-      nowMs
-    );
-    const cfgRollbackRes = await handlers.proxmox_apply_planned_change!(
-      { params: { plan: plan2, approval_code: plan2.approvalCode } },
-      ctx
-    );
-    expect(cfgRollbackRes.ok).toBe(false);
-    expect((cfgRollbackRes.data as { rolledBack: boolean }).rolledBack).toBe(true);
-
-    // 4. Verify fail-closed guards on createLiveSafeModeCallbacks
     const pool = new TargetClientPool({
       env: { PVE_01_SECRET: 'pve-sec', PDM_01_SECRET: 'pdm-sec' },
       clientOptions: { fetchFn },

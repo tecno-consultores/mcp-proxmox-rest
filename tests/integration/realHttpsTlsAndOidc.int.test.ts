@@ -146,8 +146,8 @@ describe('REQ-045 REQ-046 Real HTTPS TLS 1.3 + Real OIDC JWKS Cache + Streamable
           iss: 'https://127.0.0.1',
           aud: 'mcp-proxmox-rest',
           sub: 'sre@live',
-          mcp_role: 'viewer',
-          scope: 'proxmox:read',
+          mcp_role: 'secops',
+          scope: 'proxmox:read proxmox:audit',
           exp: nowSec + 300,
         },
         ecPair.privateKey,
@@ -232,9 +232,15 @@ describe('REQ-045 REQ-046 Real HTTPS TLS 1.3 + Real OIDC JWKS Cache + Streamable
       await new Promise<void>((resolve) => tinyServer.listen(0, '127.0.0.1', resolve));
       const tinyPort = (tinyServer.address() as AddressInfo).port;
       try {
-        const r1 = await fetch(`http://127.0.0.1:${tinyPort}/healthz`);
-        const r2 = await fetch(`http://127.0.0.1:${tinyPort}/healthz`);
-        expect(r1.status).toBe(200);
+        // /healthz is exempt from rate-limiting (REQ-068); non-health routes enforce 429
+        const h1 = await fetch(`http://127.0.0.1:${tinyPort}/healthz`);
+        const h2 = await fetch(`http://127.0.0.1:${tinyPort}/healthz`);
+        expect(h1.status).toBe(200);
+        expect(h2.status).toBe(200);
+
+        const r1 = await fetch(`http://127.0.0.1:${tinyPort}/metrics`);
+        const r2 = await fetch(`http://127.0.0.1:${tinyPort}/metrics`);
+        expect(r1.status).toBe(401);
         expect(r2.status).toBe(429);
         expect(loggedErrors).toHaveLength(0);
       } finally {

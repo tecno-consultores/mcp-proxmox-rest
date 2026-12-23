@@ -8,8 +8,10 @@ import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../securit
 import { readStreamBounded } from '../security/externalFetch.js';
 import { redactString } from '../security/redactor.js';
 import {
+  assertTargetDnsAllowed,
   validateTargetUrl,
   verifyTlsFingerprint,
+  type TargetDnsLookupFn,
   type TargetUrlPolicy,
 } from '../security/ssrfGuard.js';
 import { TargetCircuitBreaker, type CircuitSnapshot } from './circuitBreaker.js';
@@ -41,6 +43,7 @@ export interface ProxmoxRestClientOptions {
   readonly urlPolicy?: TargetUrlPolicy;
   readonly circuitBreaker?: TargetCircuitBreaker;
   readonly fetchFn?: RestFetchFn;
+  readonly dnsLookupFn?: TargetDnsLookupFn;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -191,18 +194,27 @@ interface ResolvedClientConfig {
   readonly urlPolicy: TargetUrlPolicy;
   readonly breaker: TargetCircuitBreaker;
   readonly fetchFn: RestFetchFn;
+  readonly dnsLookupFn?: TargetDnsLookupFn;
 }
 
-function resolveClientConfig(
+function resolveBaseClientConfig(
   targetId: string,
   options: ProxmoxRestClientOptions
-): ResolvedClientConfig {
+): Omit<ResolvedClientConfig, 'dnsLookupFn'> {
   return {
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     urlPolicy: options.urlPolicy ?? {},
     breaker: options.circuitBreaker ?? new TargetCircuitBreaker(targetId),
     fetchFn: options.fetchFn ?? DEFAULT_FETCH_FN,
   };
+}
+
+function resolveClientConfig(
+  targetId: string,
+  options: ProxmoxRestClientOptions
+): ResolvedClientConfig {
+  const base = resolveBaseClientConfig(targetId, options);
+  return options.dnsLookupFn ? { ...base, dnsLookupFn: options.dnsLookupFn } : base;
 }
 
 export class ProxmoxRestClient {
@@ -234,9 +246,29 @@ export class ProxmoxRestClient {
     return this.requestJson('GET', apiPath);
   }
 
+  private usesCidrOnlyPolicy(): boolean {
+    const cidrs = this.config.urlPolicy.allowedCidrs;
+    const hosts = this.config.urlPolicy.allowedHosts;
+    const hasCidrs = cidrs !== undefined && cidrs.length > 0;
+    const hasHosts = hosts !== undefined && hosts.length > 0;
+    return hasCidrs && !hasHosts;
+  }
+
+  private async validateTargetDestination(targetUrl: string): Promise<void> {
+    if (!this.usesCidrOnlyPolicy()) {
+      validateTargetUrl(targetUrl, this.config.urlPolicy);
+      return;
+    }
+    const parsed = validateTargetUrl(targetUrl, {
+      offlineMode: Boolean(this.config.urlPolicy.offlineMode),
+      isExternalFeed: Boolean(this.config.urlPolicy.isExternalFeed),
+    });
+    await assertTargetDnsAllowed(parsed, this.config.urlPolicy, this.config.dnsLookupFn);
+  }
+
   public async getText(apiPath: string, maxBytes = 8 * 1024 * 1024): Promise<string> {
     const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
-    validateTargetUrl(targetUrl, this.config.urlPolicy);
+    await this.validateTargetDestination(targetUrl);
     this.config.breaker.assertCanExecute();
     return this.executeTextRequest(targetUrl, maxBytes);
   }
@@ -265,7 +297,7 @@ export class ProxmoxRestClient {
     body?: Readonly<Record<string, unknown>>
   ): Promise<unknown> {
     const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
-    validateTargetUrl(targetUrl, this.config.urlPolicy);
+    await this.validateTargetDestination(targetUrl);
     this.config.breaker.assertCanExecute();
     const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
     return this.executeRequest(method, targetUrl, serializedBody);

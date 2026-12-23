@@ -66,11 +66,12 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
       return new Response('Guide body', { status: 200 });
     });
 
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
     // Empty targetId with offline=false MUST use public fetch, not localFetcher
     const rPublic = await searchProxmoxDocs(
       cache,
       { query: 'nodes', product: 'pve', targetId: '', offline: false },
-      { localSchemaFetcher: localFetcher, fetchFn: pubFetch }
+      { localSchemaFetcher: localFetcher, fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(rPublic.source).toBe('live');
     expect(localFetcher).not.toHaveBeenCalled();
@@ -79,7 +80,7 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     const rLocal = await searchProxmoxDocs(
       cache,
       { query: 'nodes', product: 'pve', targetId: 't1', offline: false },
-      { localSchemaFetcher: localFetcher, fetchFn: pubFetch }
+      { localSchemaFetcher: localFetcher, fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(rLocal.source).toBe('local_node');
     expect(localFetcher).toHaveBeenCalledTimes(1);
@@ -147,7 +148,7 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     const trimmedApi = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: '  pve:/nodes  ', offline: false },
-      { fetchFn: pubFetch }
+      { fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(trimmedApi.path).toBe('/nodes');
 
@@ -158,7 +159,7 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     const exact256 = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'maintenance.html', product: 'pbs', maxCharacters: 256 },
-      { fetchFn: pubFetch }
+      { fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(exact256.url).toBe('https://pbs.proxmox.com/docs/maintenance.html');
     expect(exact256.truncated).toBe(false);
@@ -167,7 +168,7 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     const pveSubdir = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: '/pve-docs/subdir' },
-      { fetchFn: pubFetch }
+      { fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(pveSubdir.kind).toBe('guide');
     expect(pveSubdir.content).toBe('Subdir content');
@@ -175,14 +176,14 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     const viewerNoHash = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'https://pve.proxmox.com/pve-docs/api-viewer/index.html' },
-      { fetchFn: pubFetch }
+      { fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(viewerNoHash.kind).toBe('guide');
 
     const guideWithHash = await getProxmoxDocTopic(
       cache,
       { docPathOrUrl: 'https://pve.proxmox.com/pve-docs/chapter-qm.html#/anchor' },
-      { fetchFn: pubFetch }
+      { fetchFn: pubFetch, dnsLookupFn: pubDns }
     );
     expect(guideWithHash.kind).toBe('guide');
   });
@@ -214,10 +215,12 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
 
     // Redirect mode 'manual' with validator & explicit maxRedirects: 2 succeeds on 2 hops, fails on 3rd
     const url = assertAllowedProxmoxDocUrl('https://pve.proxmox.com/pve-docs/start.html');
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
     let count = 0;
     const seenRedirectModes: Array<string | undefined> = [];
     const twoHops = await safeExternalFetch(url, {
       maxRedirects: 2,
+      dnsLookupFn: pubDns,
       allowedRedirectValidator: (next) => assertAllowedProxmoxDocUrl(next, 'pve'),
       fetchFn: async (_u, init) => {
         seenRedirectModes.push(init?.redirect);
@@ -238,6 +241,7 @@ describe('REQ-033..REQ-036: Targeted v1.2.0 Stryker mutation-kill suite', () => 
     await expect(
       safeExternalFetch(url, {
         maxRedirects: 2,
+        dnsLookupFn: pubDns,
         allowedRedirectValidator: (next) => assertAllowedProxmoxDocUrl(next, 'pve'),
         fetchFn: async () => {
           loopCount += 1;

@@ -88,6 +88,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
 
   it('REQ-034: blocks DNS rebinding, DNS failures, unauthorized redirects, redirect loops & oversized bodies', async () => {
     const validUrl = assertAllowedProxmoxDocUrl('https://pve.proxmox.com/pve-docs/chapter-qm.html');
+    const pubDns = async () => [{ address: '212.224.123.70', family: 4 }];
 
     // DNS rebinding to loopback / IMDS
     await expect(
@@ -109,12 +110,17 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
 
     // Offline mode fail-closed
     await expect(
-      safeExternalFetch(validUrl, { offlineMode: true, fetchFn: async () => new Response('ok') })
+      safeExternalFetch(validUrl, {
+        offlineMode: true,
+        dnsLookupFn: pubDns,
+        fetchFn: async () => new Response('ok'),
+      })
     ).rejects.toThrow(/PROXMOX_OFFLINE=true/i);
 
     // Redirect smuggling to disallowed host
     await expect(
       safeExternalFetch(validUrl, {
+        dnsLookupFn: pubDns,
         fetchFn: async () =>
           new Response(null, {
             status: 302,
@@ -128,6 +134,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     await expect(
       safeExternalFetch(validUrl, {
         maxRedirects: 0,
+        dnsLookupFn: pubDns,
         fetchFn: async () =>
           new Response(null, {
             status: 301,
@@ -140,6 +147,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     // Redirect with no headers option and redirect without Location header
     let hop = 0;
     const redirNoHeaders = await safeExternalFetch(validUrl, {
+      dnsLookupFn: pubDns,
       fetchFn: async () => {
         hop += 1;
         return hop === 1
@@ -154,6 +162,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     expect(redirNoHeaders).toEqual({ status: 200, body: 'ok-after-redir' });
 
     const redirMissingLocation = await safeExternalFetch(validUrl, {
+      dnsLookupFn: pubDns,
       fetchFn: async () => new Response('no-loc', { status: 302 }),
       allowedRedirectValidator: (next) => assertAllowedProxmoxDocUrl(next, 'pve'),
     });
@@ -162,6 +171,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     // Invalid redirect Location header throws SSRF_BLOCKED
     await expect(
       safeExternalFetch(validUrl, {
+        dnsLookupFn: pubDns,
         fetchFn: async () =>
           new Response(null, { status: 302, headers: { location: 'http://[::1' } }),
         allowedRedirectValidator: (next) => assertAllowedProxmoxDocUrl(next, 'pve'),
@@ -179,6 +189,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     await expect(
       safeExternalFetch(validUrl, {
         maxBytes: 100,
+        dnsLookupFn: pubDns,
         fetchFn: async () => new Response(bigStream, { status: 200 }),
       })
     ).rejects.toThrow(/exceeded 100 bytes/i);
@@ -193,6 +204,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     await expect(
       safeExternalFetch(validUrl, {
         maxBytes: 100,
+        dnsLookupFn: pubDns,
         fetchFn: async () => fakeNoBodyResponse,
       })
     ).rejects.toThrow(/exceeded 100 bytes/i);
@@ -206,6 +218,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     } as unknown as Response;
     const ok = await safeExternalFetch(validUrl, {
       maxBytes: 100,
+      dnsLookupFn: pubDns,
       fetchFn: async () => smallNoBodyResponse,
     });
     expect(ok).toEqual({ status: 200, body: 'small-ok' });
@@ -219,6 +232,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     });
     const exactStreamRes = await safeExternalFetch(validUrl, {
       maxBytes: 100,
+      dnsLookupFn: pubDns,
       fetchFn: async () => new Response(exact100Stream, { status: 200 }),
     });
     expect(exactStreamRes.body).toHaveLength(100);
@@ -231,6 +245,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     } as unknown as Response;
     const exactNoBodyRes = await safeExternalFetch(validUrl, {
       maxBytes: 100,
+      dnsLookupFn: pubDns,
       fetchFn: async () => exactNoBody,
     });
     expect(exactNoBodyRes.body).toHaveLength(100);
@@ -254,6 +269,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     let hops = 0;
     await expect(
       safeExternalFetch(validUrl, {
+        dnsLookupFn: pubDns,
         fetchFn: async () => {
           hops += 1;
           return new Response(null, {
@@ -268,6 +284,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     // Assert fetch init redirect mode ('error' without validator, 'manual' with validator) & User-Agent
     let seenInit: RequestInit | undefined;
     await safeExternalFetch(validUrl, {
+      dnsLookupFn: pubDns,
       fetchFn: async (_u, init) => {
         seenInit = init;
         return new Response('ok', { status: 200 });
@@ -282,6 +299,7 @@ describe('REQ-034 & REQ-040: Adversarial SSRF, DNS rebinding, traversal & stream
     await expect(
       safeExternalFetch(validUrl, {
         timeoutMs: 15,
+        dnsLookupFn: pubDns,
         fetchFn: async (_u, init) =>
           new Promise((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => reject(new Error('ABORTED_BY_TIMEOUT')));

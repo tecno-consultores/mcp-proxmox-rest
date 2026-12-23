@@ -22,6 +22,7 @@ import {
   MAX_APIDOC_BYTES,
   assertAllowedApiDocUrl,
   safeExternalFetch,
+  type DnsLookupAllFn,
 } from '../security/externalFetch.js';
 import { evaluateCisAudit } from '../services/cisAudit.js';
 import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
@@ -222,7 +223,8 @@ type DocsReachability = boolean | 'skipped_offline';
 
 async function probeDocsReachability(
   offline: boolean,
-  docsFetchFn?: typeof fetch
+  docsFetchFn?: typeof fetch,
+  docsDnsLookupFn?: DnsLookupAllFn
 ): Promise<DocsReachability> {
   if (offline) {
     return 'skipped_offline';
@@ -232,6 +234,7 @@ async function probeDocsReachability(
       timeoutMs: 5_000,
       maxBytes: MAX_APIDOC_BYTES,
       ...(docsFetchFn ? { fetchFn: docsFetchFn } : {}),
+      ...(docsDnsLookupFn ? { dnsLookupFn: docsDnsLookupFn } : {}),
     });
     return res.status === 200;
   } catch {
@@ -265,6 +268,7 @@ function shouldRunLiveDoctor(args: readonly string[], inv: InventoryAuditResult)
 export interface DoctorAsyncOptions {
   readonly clientOptions?: ProxmoxRestClientOptions;
   readonly docsFetchFn?: typeof fetch;
+  readonly docsDnsLookupFn?: DnsLookupAllFn;
 }
 
 function isDoctorOffline(args: readonly string[], env: CliEnvMap): boolean {
@@ -304,7 +308,11 @@ export async function runDoctorAsync(
   });
   const [probes, docsReachable] = await Promise.all([
     Promise.all(inv.inventory!.targets.map((t) => probeTargetVersion(t, pool))),
-    probeDocsReachability(isDoctorOffline(args, effectiveEnv), resolved.docsFetchFn),
+    probeDocsReachability(
+      isDoctorOffline(args, effectiveEnv),
+      resolved.docsFetchFn,
+      resolved.docsDnsLookupFn
+    ),
   ]);
   const allReachable = probes.every((p) => p.reachable);
   io.stdout(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { PlanStore } from '../proxmox/planStore.js';
 import {
   HttpSlidingWindowRateLimiter,
   SingleUseNonceStore,
@@ -8,11 +9,12 @@ import {
   type AuditSinkFn,
   type RateLimitOptions,
 } from '../security/httpSecurity.js';
-import { OidcJwksVerifier } from '../security/oidcJwks.js';
-import type { HttpAuthConfig } from '../security/rbac.js';
+import type { OidcJwksVerifier } from '../security/oidcJwks.js';
+import { createOidcVerifierFromConfig, type HttpAuthConfig } from '../security/rbac.js';
 
 export interface RuntimeSecurityState {
   readonly nonceStore: SingleUseNonceStore;
+  readonly planStore: PlanStore;
   readonly rateLimiter: HttpSlidingWindowRateLimiter;
   readonly oidcJwksVerifier?: OidcJwksVerifier;
   readonly auditSink?: AuditSinkFn;
@@ -24,27 +26,18 @@ export interface SecurityStateBuildOptions {
   readonly auditLogFile?: string;
 }
 
-function hasOidcSettings(auth?: HttpAuthConfig): auth is HttpAuthConfig {
-  return Boolean(auth?.oidcJwksUrl && auth.jwtIssuer && auth.jwtAudience);
-}
-
-function createOidcVerifierFromAuth(auth: HttpAuthConfig): OidcJwksVerifier {
-  return new OidcJwksVerifier({
-    jwksUrl: auth.oidcJwksUrl!,
-    issuer: auth.jwtIssuer!,
-    audience: auth.jwtAudience!,
-    expectedAlg: auth.jwtAlg ?? 'RS256',
-    offlineMode: auth.oidcOfflineMode ?? false,
-    ...(auth.oidcUrlPolicy ? { urlPolicy: auth.oidcUrlPolicy } : {}),
-    ...(auth.nowSeconds ? { nowMs: () => auth.nowSeconds!() * 1000 } : {}),
-  });
+function hasCompleteOidcConfig(auth: HttpAuthConfig): boolean {
+  return (
+    auth.oidcJwksVerifier !== undefined ||
+    (Boolean(auth.oidcJwksUrl) && Boolean(auth.jwtIssuer) && Boolean(auth.jwtAudience))
+  );
 }
 
 function buildOptionalOidcVerifier(auth?: HttpAuthConfig): OidcJwksVerifier | undefined {
-  if (auth?.oidcJwksVerifier !== undefined) {
-    return auth.oidcJwksVerifier;
+  if (!auth) {
+    return undefined;
   }
-  return hasOidcSettings(auth) ? createOidcVerifierFromAuth(auth) : undefined;
+  return hasCompleteOidcConfig(auth) ? createOidcVerifierFromConfig(auth) : undefined;
 }
 
 export function createRuntimeSecurityState(
@@ -54,6 +47,7 @@ export function createRuntimeSecurityState(
   const auditSink = options.auditLogFile ? createNdjsonAuditSink(options.auditLogFile) : undefined;
   return {
     nonceStore: new SingleUseNonceStore(),
+    planStore: new PlanStore(),
     rateLimiter: new HttpSlidingWindowRateLimiter(options.rateLimit),
     ...(oidcJwksVerifier ? { oidcJwksVerifier } : {}),
     ...(auditSink ? { auditSink } : {}),

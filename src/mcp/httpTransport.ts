@@ -11,11 +11,14 @@ import {
 } from '../security/httpSecurity.js';
 import {
   MCP_SCOPES,
-  authenticateHttpRequestAsync,
+  authenticateCompiledHttpRequestAsync,
+  principalHasScope,
+  validateAndCompileHttpAuth,
+  type CompiledHttpAuth,
   type HttpAuthConfig,
   type ScopedPrincipal,
 } from '../security/rbac.js';
-import { isIpInCidr } from '../security/ssrfGuard.js';
+import { isIpInCidr, validateCidrEntry } from '../security/ssrfGuard.js';
 import { createProxmoxMcpServer, type ProxmoxServerOptions } from '../server.js';
 
 export interface StreamableHttpServerOptions {
@@ -23,6 +26,8 @@ export interface StreamableHttpServerOptions {
   readonly serverOptions?: Omit<ProxmoxServerOptions, 'principal'>;
   readonly allowedHosts?: readonly string[];
   readonly allowedClientCidrs?: readonly string[];
+  readonly trustedProxies?: readonly string[];
+  readonly publicOrigin?: string;
   readonly resourceOrigin?: string;
   readonly authorizationServers?: readonly string[];
   readonly rateLimiter?: HttpSlidingWindowRateLimiter;
@@ -36,17 +41,40 @@ const HTTP_HEADERS_TIMEOUT_MS = 10_000;
 const HTTP_REQUEST_TIMEOUT_MS = 30_000;
 const HTTP_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
-export const OSHP_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
-  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+export const OSHP_BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
 });
 
+export const OSHP_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+  ...OSHP_BASE_SECURITY_HEADERS,
+});
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function resolveNormalizedOrigin(options: StreamableHttpServerOptions): string {
+  const raw = (options.publicOrigin ?? options.resourceOrigin ?? 'http://127.0.0.1').trim();
+  const withoutTrailing = stripTrailingSlashes(raw);
+  return withoutTrailing.endsWith('/mcp') ? withoutTrailing.slice(0, -4) : withoutTrailing;
+}
+
+function buildSecurityHeaders(origin: string): Readonly<Record<string, string>> {
+  return origin.startsWith('https://') ? OSHP_SECURITY_HEADERS : OSHP_BASE_SECURITY_HEADERS;
+}
+
 class HttpRedMetrics {
   private requestsTotal = 0;
   private errorsTotal = 0;
+  private auditErrorsTotal = 0;
   private durationMsSum = 0;
   private durationMsCount = 0;
 
@@ -59,6 +87,10 @@ class HttpRedMetrics {
     this.durationMsCount += 1;
   }
 
+  public recordAuditError(): void {
+    this.auditErrorsTotal += 1;
+  }
+
   public renderPrometheus(): string {
     return [
       '# HELP mcp_proxmox_http_requests_total Total HTTP requests handled.',
@@ -67,6 +99,9 @@ class HttpRedMetrics {
       '# HELP mcp_proxmox_http_errors_total Total HTTP 4xx/5xx error responses.',
       '# TYPE mcp_proxmox_http_errors_total counter',
       `mcp_proxmox_http_errors_total ${this.errorsTotal}`,
+      '# HELP mcp_proxmox_audit_errors_total Total non-fatal HTTP audit sink write failures.',
+      '# TYPE mcp_proxmox_audit_errors_total counter',
+      `mcp_proxmox_audit_errors_total ${this.auditErrorsTotal}`,
       '# HELP mcp_proxmox_http_request_duration_ms_sum Cumulative HTTP request duration in ms.',
       '# TYPE mcp_proxmox_http_request_duration_ms_sum counter',
       `mcp_proxmox_http_request_duration_ms_sum ${this.durationMsSum.toFixed(3)}`,
@@ -83,8 +118,11 @@ interface RequestAuditState {
   error?: string;
 }
 
-function applyOshpHeaders(res: http.ServerResponse): void {
-  for (const [header, value] of Object.entries(OSHP_SECURITY_HEADERS)) {
+function applyOshpHeaders(
+  res: http.ServerResponse,
+  securityHeaders: Readonly<Record<string, string>>
+): void {
+  for (const [header, value] of Object.entries(securityHeaders)) {
     res.setHeader(header, value);
   }
 }
@@ -96,7 +134,6 @@ function sendJson(
   extraHeaders: Readonly<Record<string, string>> = {}
 ): void {
   res.writeHead(status, {
-    ...OSHP_SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     ...extraHeaders,
@@ -104,8 +141,7 @@ function sendJson(
   res.end(JSON.stringify(body));
 }
 
-function sendUnauthorized(res: http.ServerResponse, options: StreamableHttpServerOptions): void {
-  const origin = options.resourceOrigin ?? 'http://127.0.0.1';
+function sendUnauthorized(res: http.ServerResponse, origin: string): void {
   sendJson(
     res,
     401,
@@ -140,15 +176,38 @@ export function normalizeRemoteIp(rawIp: string | undefined): string {
   return rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
 }
 
-function isClientAllowed(
-  remoteAddress: string | undefined,
-  allowedCidrs?: readonly string[]
-): boolean {
+function normalizeHeaderString(value: string | string[] | undefined): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  return Array.isArray(value) ? (value[0] ?? '') : '';
+}
+
+function extractFirstForwardedIp(xff: string | string[] | undefined): string | null {
+  const firstHop = (normalizeHeaderString(xff).split(',')[0] ?? '').trim();
+  return firstHop.length > 0 ? normalizeRemoteIp(firstHop) : null;
+}
+
+function isFromTrustedProxy(socketIp: string, trustedProxies?: readonly string[]): boolean {
+  return (trustedProxies ?? []).some((cidr) => isIpInCidr(socketIp, cidr));
+}
+
+function resolveEffectiveClientIp(
+  req: http.IncomingMessage,
+  trustedProxies?: readonly string[]
+): string {
+  const socketIp = normalizeRemoteIp(req.socket.remoteAddress);
+  if (!isFromTrustedProxy(socketIp, trustedProxies)) {
+    return socketIp;
+  }
+  return extractFirstForwardedIp(req.headers['x-forwarded-for']) ?? socketIp;
+}
+
+function isClientIpAllowed(clientIp: string, allowedCidrs?: readonly string[]): boolean {
   if (allowedCidrs === undefined || allowedCidrs.length === 0) {
     return true;
   }
-  const ip = normalizeRemoteIp(remoteAddress);
-  return allowedCidrs.some((cidr) => isIpInCidr(ip, cidr));
+  return allowedCidrs.some((cidr) => isIpInCidr(clientIp, cidr));
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {
@@ -189,10 +248,12 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
-function buildResourceMetadata(options: StreamableHttpServerOptions): Record<string, unknown> {
-  const resource = options.resourceOrigin ?? 'http://127.0.0.1/mcp';
+function buildResourceMetadata(
+  origin: string,
+  options: StreamableHttpServerOptions
+): Record<string, unknown> {
   return {
-    resource,
+    resource: `${origin}/mcp`,
     authorization_servers: [...(options.authorizationServers ?? [])],
     scopes_supported: [...MCP_SCOPES],
     bearer_methods_supported: ['header'],
@@ -250,6 +311,7 @@ async function handleAuthorizedMcpPost(
 function handlePublicGetRoute(
   pathname: string,
   res: http.ServerResponse,
+  origin: string,
   options: StreamableHttpServerOptions
 ): boolean {
   if (pathname === '/healthz') {
@@ -261,7 +323,7 @@ function handlePublicGetRoute(
     return true;
   }
   if (pathname === '/.well-known/oauth-protected-resource') {
-    sendJson(res, 200, buildResourceMetadata(options));
+    sendJson(res, 200, buildResourceMetadata(origin, options));
     return true;
   }
   return false;
@@ -269,9 +331,13 @@ function handlePublicGetRoute(
 
 interface HttpDispatchContext {
   readonly options: StreamableHttpServerOptions;
+  readonly compiledAuth: CompiledHttpAuth;
+  readonly origin: string;
+  readonly securityHeaders: Readonly<Record<string, string>>;
   readonly metrics: HttpRedMetrics;
   readonly rateLimiter: HttpSlidingWindowRateLimiter;
   readonly auditState: RequestAuditState;
+  readonly clientIp: string;
 }
 
 async function handleMetricsEndpoint(
@@ -283,14 +349,20 @@ async function handleMetricsEndpoint(
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
   }
-  const principal = await authenticateHttpRequestAsync(req.headers.authorization, ctx.options.auth);
+  const principal = await authenticateCompiledHttpRequestAsync(
+    req.headers.authorization,
+    ctx.compiledAuth
+  );
   if (principal === null) {
-    sendUnauthorized(res, ctx.options);
+    sendUnauthorized(res, ctx.origin);
     return;
   }
   ctx.auditState.principalId = principal.principalId;
+  if (!principalHasScope(principal, 'proxmox:audit')) {
+    sendJson(res, 403, { error: 'FORBIDDEN_SCOPE_REQUIRED' });
+    return;
+  }
   res.writeHead(200, {
-    ...OSHP_SECURITY_HEADERS,
     'content-type': 'text/plain; version=0.0.4; charset=utf-8',
     'cache-control': 'no-store',
   });
@@ -306,23 +378,23 @@ async function handleMcpEndpoint(
     sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
     return;
   }
-  const principal = await authenticateHttpRequestAsync(req.headers.authorization, ctx.options.auth);
+  const principal = await authenticateCompiledHttpRequestAsync(
+    req.headers.authorization,
+    ctx.compiledAuth
+  );
   if (principal === null) {
-    sendUnauthorized(res, ctx.options);
+    sendUnauthorized(res, ctx.origin);
     return;
   }
   ctx.auditState.principalId = principal.principalId;
   await handleAuthorizedMcpPost(req, res, principal, ctx.options);
 }
 
-function isRequestSourceAllowed(
-  req: http.IncomingMessage,
-  options: StreamableHttpServerOptions
-): boolean {
-  const allowedHosts = options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
+function isRequestSourceAllowed(req: http.IncomingMessage, ctx: HttpDispatchContext): boolean {
+  const allowedHosts = ctx.options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
   return (
     isHostAllowed(req.headers.host, allowedHosts) &&
-    isClientAllowed(req.socket.remoteAddress, options.allowedClientCidrs)
+    isClientIpAllowed(ctx.clientIp, ctx.options.allowedClientCidrs)
   );
 }
 
@@ -335,10 +407,10 @@ function extractPathname(rawUrl: string | undefined): string {
 async function dispatchAuthorizedPath(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  ctx: HttpDispatchContext
+  ctx: HttpDispatchContext,
+  pathname: string
 ): Promise<void> {
-  const pathname = extractPathname(req.url);
-  if (req.method === 'GET' && handlePublicGetRoute(pathname, res, ctx.options)) {
+  if (req.method === 'GET' && handlePublicGetRoute(pathname, res, ctx.origin, ctx.options)) {
     return;
   }
   if (pathname === '/metrics') {
@@ -357,20 +429,20 @@ async function routeHttpRequest(
   res: http.ServerResponse,
   ctx: HttpDispatchContext
 ): Promise<void> {
-  applyOshpHeaders(res);
-  if (!isRequestSourceAllowed(req, ctx.options)) {
+  applyOshpHeaders(res, ctx.securityHeaders);
+  if (!isRequestSourceAllowed(req, ctx)) {
     sendJson(res, 403, { error: 'FORBIDDEN_HOST_OR_CLIENT' });
     return;
   }
-  const clientIp = normalizeRemoteIp(req.socket.remoteAddress);
-  if (!ctx.rateLimiter.allow(clientIp)) {
+  const pathname = extractPathname(req.url);
+  if (pathname !== '/healthz' && !ctx.rateLimiter.allow(ctx.clientIp)) {
     sendJson(res, 429, { error: 'TOO_MANY_REQUESTS' }, { 'retry-after': '60' });
     return;
   }
-  await dispatchAuthorizedPath(req, res, ctx);
+  await dispatchAuthorizedPath(req, res, ctx, pathname);
 }
 
-function emitAuditOnFinish(
+function emitAuditSafely(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   startedAt: number,
@@ -378,16 +450,23 @@ function emitAuditOnFinish(
 ): void {
   const durationMs = performance.now() - startedAt;
   ctx.metrics.record(res.statusCode, durationMs);
-  ctx.options.auditSink?.({
-    ts: new Date().toISOString(),
-    method: req.method!,
-    path: extractPathname(req.url),
-    status: res.statusCode,
-    clientIp: normalizeRemoteIp(req.socket.remoteAddress),
-    principalId: ctx.auditState.principalId,
-    durationMs: Number(durationMs.toFixed(3)),
-    ...(ctx.auditState.error ? { error: ctx.auditState.error } : {}),
-  });
+  if (ctx.options.auditSink === undefined) {
+    return;
+  }
+  try {
+    ctx.options.auditSink({
+      ts: new Date().toISOString(),
+      method: req.method!,
+      path: extractPathname(req.url),
+      status: res.statusCode,
+      clientIp: ctx.clientIp,
+      principalId: ctx.auditState.principalId,
+      durationMs: Number(durationMs.toFixed(3)),
+      ...(ctx.auditState.error ? { error: ctx.auditState.error } : {}),
+    });
+  } catch {
+    ctx.metrics.recordAuditError();
+  }
 }
 
 function handleRequestError(
@@ -405,20 +484,39 @@ function handleRequestError(
   }
 }
 
+function validateStartupCidrLists(options: StreamableHttpServerOptions): void {
+  for (const cidr of options.allowedClientCidrs ?? []) {
+    validateCidrEntry(cidr);
+  }
+  for (const cidr of options.trustedProxies ?? []) {
+    validateCidrEntry(cidr);
+  }
+}
+
 export function createStreamableHttpServer(options: StreamableHttpServerOptions): http.Server {
+  const compiledAuth = validateAndCompileHttpAuth(options.auth);
+  validateStartupCidrLists(options);
+  const origin = resolveNormalizedOrigin(options);
+  const securityHeaders = buildSecurityHeaders(origin);
   const metrics = new HttpRedMetrics();
   const rateLimiter = options.rateLimiter ?? new HttpSlidingWindowRateLimiter();
   const server = http.createServer((req, res) => {
     const startedAt = performance.now();
+    const clientIp = resolveEffectiveClientIp(req, options.trustedProxies);
     const ctx: HttpDispatchContext = {
       options,
+      compiledAuth,
+      origin,
+      securityHeaders,
       metrics,
       rateLimiter,
       auditState: { principalId: 'anonymous' },
+      clientIp,
     };
-    res.once('finish', () => emitAuditOnFinish(req, res, startedAt, ctx));
+    res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
     void routeHttpRequest(req, res, ctx).catch((err: unknown) => handleRequestError(err, res, ctx));
   });
+  server.once('close', () => options.auditSink?.close?.());
   server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
   server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;

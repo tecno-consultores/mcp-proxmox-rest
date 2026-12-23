@@ -6,7 +6,12 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import { readSecureFileUtf8Sync, type SecureFileReadOptions } from './fileGuard.js';
-import { verifyPemJwt, type JwtSupportedAlg, type VerifiedJwtClaims } from './jwtVerifier.js';
+import {
+  createPublicKeyObject,
+  verifyJwtWithKey,
+  type JwtSupportedAlg,
+  type VerifiedJwtClaims,
+} from './jwtVerifier.js';
 import { OidcJwksVerifier } from './oidcJwks.js';
 import type { TargetUrlPolicy } from './ssrfGuard.js';
 
@@ -30,7 +35,8 @@ export const MCP_SCOPES = [
 ] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 
-export type AuthMethod = 'bearer_token' | 'scoped_token_env' | 'jwt_pem' | 'jwt_oidc_jwks';
+export type AuthMethod =
+  'bearer_token' | 'scoped_token_env' | 'jwt_pem' | 'jwt_oidc_jwks' | 'stdio_local';
 
 export interface ScopedPrincipal {
   readonly principalId: string;
@@ -73,6 +79,20 @@ export const ROLE_DEFAULT_SCOPES: Readonly<Record<OperatorRole, readonly McpScop
     ] as const),
   });
 
+export const ROLE_MAX_SCOPES: Readonly<Record<OperatorRole, ReadonlySet<McpScope>>> = Object.freeze(
+  {
+    viewer: new Set<McpScope>(['proxmox:read']),
+    secops: new Set<McpScope>(['proxmox:read', 'proxmox:audit']),
+    operator: new Set<McpScope>(['proxmox:read', 'proxmox:audit', 'proxmox:mutate']),
+    admin: new Set<McpScope>([
+      'proxmox:read',
+      'proxmox:audit',
+      'proxmox:mutate',
+      'proxmox:semaphore',
+    ]),
+  }
+);
+
 const MIN_BEARER_LENGTH = 32;
 const PROFILE_SET: ReadonlySet<string> = new Set(TOOLSET_PROFILE_NAMES);
 const ROLE_SET: ReadonlySet<string> = new Set(OPERATOR_ROLES);
@@ -96,6 +116,21 @@ const ScopedTokensFileSchema = z
 
 type ScopedTokenEntry = z.infer<typeof ScopedTokenEntrySchema>;
 
+export interface CompiledHttpAuth {
+  readonly rawConfig: HttpAuthConfig;
+  readonly defaultProfile: ToolsetProfileName;
+  readonly scopedTokens?: readonly ScopedTokenEntry[];
+  readonly jwtKey?: {
+    readonly keyObject: crypto.KeyObject;
+    readonly expectedAlg: JwtSupportedAlg;
+    readonly issuer: string;
+    readonly audience: string;
+  };
+  readonly oidcVerifier?: OidcJwksVerifier;
+  readonly bearerToken?: string;
+  readonly defaultRole: OperatorRole;
+}
+
 export function parseToolsetProfile(raw: string | undefined): ToolsetProfileName {
   if (raw === undefined || raw.trim() === '') {
     return 'full';
@@ -111,8 +146,44 @@ export function parseToolsetProfile(raw: string | undefined): ToolsetProfileName
   return normalized as ToolsetProfileName;
 }
 
+export function parseMcpScopesCsv(raw: string | undefined): Set<McpScope> {
+  if (raw === undefined || raw.trim() === '') {
+    return new Set<McpScope>(['proxmox:read', 'proxmox:audit']);
+  }
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const scopes = new Set<McpScope>();
+  for (const tok of tokens) {
+    if (!SCOPE_SET.has(tok)) {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        `Unknown MCP scope '${tok}'; expected subset of ${MCP_SCOPES.join(', ')}.`,
+        EXIT_CONFIG
+      );
+    }
+    scopes.add(tok as McpScope);
+  }
+  return scopes;
+}
+
 export function principalHasScope(principal: ScopedPrincipal, scope: McpScope): boolean {
   return principal.scopes.has(scope);
+}
+
+function intersectScopesWithRoleMax(
+  role: OperatorRole,
+  requested: Iterable<McpScope>
+): Set<McpScope> {
+  const allowed = ROLE_MAX_SCOPES[role];
+  const effective = new Set<McpScope>();
+  for (const scope of requested) {
+    if (allowed.has(scope)) {
+      effective.add(scope);
+    }
+  }
+  return effective;
 }
 
 function sha256Digest(value: string): Buffer {
@@ -163,47 +234,158 @@ function buildPrincipalFromJwt(
   if (!ROLE_SET.has(claims.role)) {
     return null;
   }
-  const scopes = filterValidScopes(claims.scopes);
+  const role = claims.role as OperatorRole;
+  const scopes = intersectScopesWithRoleMax(role, filterValidScopes(claims.scopes));
   if (scopes.size === 0) {
     return null;
   }
   return {
     principalId: claims.principalId,
     authMethod,
-    role: claims.role as OperatorRole,
+    role,
     scopes,
     toolsetProfile: resolveJwtProfile(claims.toolsetProfile, defaultProfile),
   };
 }
 
-function hasJwtConfig(config: HttpAuthConfig): boolean {
-  const hasPem = Boolean(config.preloadedJwtPublicKeyPem || config.jwtPubkeyFile);
-  return Boolean(hasPem && config.jwtIssuer && config.jwtAudience);
-}
-
-function resolveJwtPublicKeyPem(config: HttpAuthConfig): string {
-  return (
-    config.preloadedJwtPublicKeyPem ??
-    readSecureFileUtf8Sync(config.jwtPubkeyFile!, config.fileOptions)
-  );
-}
-
-function tryAuthenticateJwt(
-  token: string,
-  config: HttpAuthConfig,
-  defaultProfile: ToolsetProfileName
-): ScopedPrincipal | null {
-  if (!hasJwtConfig(config)) {
-    return null;
+function resolveScopedTokensRaw(config: HttpAuthConfig): string | null {
+  if (config.preloadedScopedTokensRaw !== undefined) {
+    return config.preloadedScopedTokensRaw;
   }
-  const claims = verifyPemJwt(token, {
-    publicKeyPem: resolveJwtPublicKeyPem(config),
-    expectedAlg: config.jwtAlg ?? 'ES256',
+  return config.scopedTokensFile
+    ? readSecureFileUtf8Sync(config.scopedTokensFile, config.fileOptions)
+    : null;
+}
+
+function parseScopedTokensEntries(config: HttpAuthConfig): readonly ScopedTokenEntry[] | undefined {
+  const raw = resolveScopedTokensRaw(config);
+  if (raw === null) {
+    return undefined;
+  }
+  const parsed = ScopedTokensFileSchema.safeParse(parseYaml(raw));
+  if (!parsed.success) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'Invalid scoped RBAC tokens file.',
+      EXIT_CONFIG
+    );
+  }
+  return parsed.data.tokens;
+}
+
+function resolveOptionalJwtPem(config: HttpAuthConfig): string | undefined {
+  if (config.preloadedJwtPublicKeyPem !== undefined) {
+    return config.preloadedJwtPublicKeyPem;
+  }
+  return config.jwtPubkeyFile
+    ? readSecureFileUtf8Sync(config.jwtPubkeyFile, config.fileOptions)
+    : undefined;
+}
+
+function compileJwtKeyConfig(config: HttpAuthConfig): CompiledHttpAuth['jwtKey'] {
+  const pem = resolveOptionalJwtPem(config);
+  if (pem === undefined) {
+    return undefined;
+  }
+  if (!config.jwtIssuer || !config.jwtAudience) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'JWT PEM authentication requires both PROXMOX_JWT_ISSUER and PROXMOX_JWT_AUDIENCE.',
+      EXIT_CONFIG
+    );
+  }
+  const expectedAlg = config.jwtAlg ?? 'RS256';
+  const keyObject = createPublicKeyObject(pem, expectedAlg);
+  return { keyObject, expectedAlg, issuer: config.jwtIssuer, audience: config.jwtAudience };
+}
+
+function buildOidcVerifierOptions(config: HttpAuthConfig) {
+  return {
+    jwksUrl: config.oidcJwksUrl!,
     issuer: config.jwtIssuer!,
     audience: config.jwtAudience!,
-    ...(config.nowSeconds ? { nowSeconds: config.nowSeconds } : {}),
-  });
-  return claims === null ? null : buildPrincipalFromJwt(claims, defaultProfile);
+    expectedAlg: config.jwtAlg ?? 'RS256',
+    offlineMode: config.oidcOfflineMode ?? false,
+    ...(config.oidcUrlPolicy ? { urlPolicy: config.oidcUrlPolicy } : {}),
+    ...(config.nowSeconds ? { nowMs: () => config.nowSeconds!() * 1000 } : {}),
+  };
+}
+
+export function createOidcVerifierFromConfig(config: HttpAuthConfig): OidcJwksVerifier | undefined {
+  if (config.oidcJwksVerifier !== undefined) {
+    return config.oidcJwksVerifier;
+  }
+  if (!config.oidcJwksUrl) {
+    return undefined;
+  }
+  if (!config.jwtIssuer || !config.jwtAudience) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'OIDC JWKS authentication requires both PROXMOX_JWT_ISSUER and PROXMOX_JWT_AUDIENCE.',
+      EXIT_CONFIG
+    );
+  }
+  return new OidcJwksVerifier(buildOidcVerifierOptions(config));
+}
+
+function validateBearerTokenConfig(bearerToken: string | undefined): string | undefined {
+  if (bearerToken === undefined) {
+    return undefined;
+  }
+  if (bearerToken.length < MIN_BEARER_LENGTH) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Static bearer token must be at least ${MIN_BEARER_LENGTH} characters.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return bearerToken;
+}
+
+interface CompiledAuthParts {
+  readonly scopedTokens?: readonly ScopedTokenEntry[] | undefined;
+  readonly jwtKey?: CompiledHttpAuth['jwtKey'] | undefined;
+  readonly oidcVerifier?: OidcJwksVerifier | undefined;
+  readonly bearerToken?: string | undefined;
+}
+
+function pickOptionalAuthMethods(parts: CompiledAuthParts) {
+  return {
+    ...(parts.scopedTokens ? { scopedTokens: parts.scopedTokens } : {}),
+    ...(parts.jwtKey ? { jwtKey: parts.jwtKey } : {}),
+    ...(parts.oidcVerifier ? { oidcVerifier: parts.oidcVerifier } : {}),
+    ...(parts.bearerToken ? { bearerToken: parts.bearerToken } : {}),
+  };
+}
+
+function assembleCompiledAuth(config: HttpAuthConfig, parts: CompiledAuthParts): CompiledHttpAuth {
+  return {
+    rawConfig: config,
+    defaultProfile: config.defaultToolsetProfile ?? 'full',
+    defaultRole: config.defaultRole ?? 'viewer',
+    ...pickOptionalAuthMethods(parts),
+  };
+}
+
+function hasAnyCompiledAuth(parts: CompiledAuthParts): boolean {
+  return Boolean(parts.scopedTokens || parts.jwtKey || parts.oidcVerifier || parts.bearerToken);
+}
+
+export function validateAndCompileHttpAuth(config: HttpAuthConfig): CompiledHttpAuth {
+  const parts = {
+    scopedTokens: parseScopedTokensEntries(config),
+    jwtKey: compileJwtKeyConfig(config),
+    oidcVerifier: createOidcVerifierFromConfig(config),
+    bearerToken: validateBearerTokenConfig(config.bearerToken),
+  };
+  if (!hasAnyCompiledAuth(parts)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'HTTP transport requires at least one valid auth method (PROXMOX_HTTP_TOKEN, PROXMOX_RBAC_TOKENS_FILE, PROXMOX_JWT_PUBLIC_KEY_FILE, or PROXMOX_OIDC_JWKS_URL).',
+      EXIT_CONFIG
+    );
+  }
+  return assembleCompiledAuth(config, parts);
 }
 
 function isMatchingScopedEntry(
@@ -222,143 +404,149 @@ function isMatchingScopedEntry(
 function toScopedPrincipal(
   entry: ScopedTokenEntry,
   defaultProfile: ToolsetProfileName
-): ScopedPrincipal {
+): ScopedPrincipal | null {
+  const requested = entry.scopes ?? ROLE_DEFAULT_SCOPES[entry.role];
+  const scopes = intersectScopesWithRoleMax(entry.role, requested);
+  if (scopes.size === 0) {
+    return null;
+  }
   return {
     principalId: entry.principal_id,
     authMethod: 'scoped_token_env',
     role: entry.role,
-    scopes: new Set<McpScope>(entry.scopes ?? ROLE_DEFAULT_SCOPES[entry.role]),
+    scopes,
     toolsetProfile: entry.toolset_profile ?? defaultProfile,
   };
 }
 
-function resolveScopedTokensRaw(config: HttpAuthConfig): string | null {
-  if (config.preloadedScopedTokensRaw !== undefined) {
-    return config.preloadedScopedTokensRaw;
+function authenticateWithCompiledScoped(
+  token: string,
+  compiled: CompiledHttpAuth
+): ScopedPrincipal | null {
+  if (!compiled.scopedTokens) {
+    return null;
   }
-  return config.scopedTokensFile
-    ? readSecureFileUtf8Sync(config.scopedTokensFile, config.fileOptions)
-    : null;
+  const env = compiled.rawConfig.env ?? process.env;
+  const matched = compiled.scopedTokens.find((entry) => isMatchingScopedEntry(token, entry, env));
+  return matched ? toScopedPrincipal(matched, compiled.defaultProfile) : null;
 }
 
-function tryAuthenticateScopedFile(
+function authenticateWithCompiledJwt(
   token: string,
-  config: HttpAuthConfig,
-  defaultProfile: ToolsetProfileName
+  compiled: CompiledHttpAuth
 ): ScopedPrincipal | null {
-  const raw = resolveScopedTokensRaw(config);
-  if (raw === null) {
+  if (!compiled.jwtKey) {
     return null;
   }
-  const parsed = ScopedTokensFileSchema.safeParse(parseYaml(raw));
-  if (!parsed.success) {
-    throw new ProxmoxSecurityError(
-      'INVALID_CONFIG',
-      'Invalid scoped RBAC tokens file.',
-      EXIT_CONFIG
-    );
-  }
-  const env = config.env ?? process.env;
-  const matched = parsed.data.tokens.find((entry) => isMatchingScopedEntry(token, entry, env));
-  return matched ? toScopedPrincipal(matched, defaultProfile) : null;
+  const claims = verifyJwtWithKey(token, compiled.jwtKey.keyObject, {
+    expectedAlg: compiled.jwtKey.expectedAlg,
+    issuer: compiled.jwtKey.issuer,
+    audience: compiled.jwtKey.audience,
+    ...(compiled.rawConfig.nowSeconds ? { nowSeconds: compiled.rawConfig.nowSeconds } : {}),
+  });
+  return claims === null ? null : buildPrincipalFromJwt(claims, compiled.defaultProfile);
 }
 
-function tryAuthenticateStaticBearer(
+function authenticateWithCompiledBearer(
   token: string,
-  config: HttpAuthConfig,
-  defaultProfile: ToolsetProfileName
+  compiled: CompiledHttpAuth
 ): ScopedPrincipal | null {
-  if (config.bearerToken === undefined) {
+  if (compiled.bearerToken === undefined || !constantTimeEquals(token, compiled.bearerToken)) {
     return null;
   }
-  if (config.bearerToken.length < MIN_BEARER_LENGTH) {
-    throw new ProxmoxSecurityError(
-      'INVALID_CONFIG',
-      `Static bearer token must be at least ${MIN_BEARER_LENGTH} characters.`,
-      EXIT_GUARDRAIL
-    );
-  }
-  if (!constantTimeEquals(token, config.bearerToken)) {
-    return null;
-  }
-  const role = config.defaultRole ?? 'viewer';
   return {
     principalId: 'static-bearer',
     authMethod: 'bearer_token',
-    role,
-    scopes: new Set<McpScope>(ROLE_DEFAULT_SCOPES[role]),
-    toolsetProfile: defaultProfile,
+    role: compiled.defaultRole,
+    scopes: new Set<McpScope>(ROLE_DEFAULT_SCOPES[compiled.defaultRole]),
+    toolsetProfile: compiled.defaultProfile,
   };
 }
 
-function hasOidcConfig(config: HttpAuthConfig): boolean {
-  return Boolean(config.oidcJwksUrl && config.jwtIssuer && config.jwtAudience);
-}
-
-function buildOidcVerifier(config: HttpAuthConfig): OidcJwksVerifier {
-  return new OidcJwksVerifier({
-    jwksUrl: config.oidcJwksUrl!,
-    issuer: config.jwtIssuer!,
-    audience: config.jwtAudience!,
-    expectedAlg: config.jwtAlg ?? 'RS256',
-    offlineMode: config.oidcOfflineMode ?? false,
-    ...(config.oidcUrlPolicy ? { urlPolicy: config.oidcUrlPolicy } : {}),
-    ...(config.nowSeconds ? { nowMs: () => config.nowSeconds!() * 1000 } : {}),
-  });
-}
-
-function resolveOidcVerifier(config: HttpAuthConfig): OidcJwksVerifier | null {
-  if (config.oidcJwksVerifier !== undefined) {
-    return config.oidcJwksVerifier;
+export function authenticateCompiledHttpRequest(
+  authHeader: string | undefined,
+  compiled: CompiledHttpAuth
+): ScopedPrincipal | null {
+  const credential = extractBearerValue(authHeader);
+  if (credential === null) {
+    return null;
   }
-  return hasOidcConfig(config) ? buildOidcVerifier(config) : null;
+  return (
+    authenticateWithCompiledScoped(credential, compiled) ??
+    authenticateWithCompiledJwt(credential, compiled) ??
+    authenticateWithCompiledBearer(credential, compiled)
+  );
 }
 
-async function tryAuthenticateOidcJwks(
-  token: string,
-  config: HttpAuthConfig,
-  defaultProfile: ToolsetProfileName
+async function verifyOidcBearer(
+  credential: string,
+  compiled: CompiledHttpAuth
 ): Promise<ScopedPrincipal | null> {
-  const verifier = resolveOidcVerifier(config);
-  if (verifier === null) {
+  if (!compiled.oidcVerifier) {
     return null;
   }
   try {
-    const claims = await verifier.verifyToken(token);
-    return claims === null ? null : buildPrincipalFromJwt(claims, defaultProfile, 'jwt_oidc_jwks');
+    const claims = await compiled.oidcVerifier.verifyToken(credential);
+    return claims === null
+      ? null
+      : buildPrincipalFromJwt(claims, compiled.defaultProfile, 'jwt_oidc_jwks');
   } catch {
     return null;
   }
+}
+
+export async function authenticateCompiledHttpRequestAsync(
+  authHeader: string | undefined,
+  compiled: CompiledHttpAuth
+): Promise<ScopedPrincipal | null> {
+  const syncPrincipal = authenticateCompiledHttpRequest(authHeader, compiled);
+  if (syncPrincipal !== null) {
+    return syncPrincipal;
+  }
+  const credential = extractBearerValue(authHeader);
+  return credential === null ? null : verifyOidcBearer(credential, compiled);
+}
+
+function hasCompletePemConfig(config: HttpAuthConfig): boolean {
+  return Boolean(
+    (config.preloadedJwtPublicKeyPem || config.jwtPubkeyFile) &&
+    config.jwtIssuer &&
+    config.jwtAudience
+  );
+}
+
+function hasCompleteOidcConfig(config: HttpAuthConfig): boolean {
+  return (
+    config.oidcJwksVerifier !== undefined ||
+    Boolean(config.oidcJwksUrl && config.jwtIssuer && config.jwtAudience)
+  );
+}
+
+function tryCompileLenient(config: HttpAuthConfig): CompiledHttpAuth {
+  return assembleCompiledAuth(config, {
+    scopedTokens: parseScopedTokensEntries(config),
+    jwtKey: hasCompletePemConfig(config) ? compileJwtKeyConfig(config) : undefined,
+    oidcVerifier: hasCompleteOidcConfig(config) ? createOidcVerifierFromConfig(config) : undefined,
+    bearerToken: validateBearerTokenConfig(config.bearerToken),
+  });
 }
 
 export function authenticateHttpRequest(
   authHeader: string | undefined,
   config: HttpAuthConfig
 ): ScopedPrincipal | null {
-  const credential = extractBearerValue(authHeader);
-  if (credential === null) {
+  if (extractBearerValue(authHeader) === null) {
     return null;
   }
-  const defaultProfile = config.defaultToolsetProfile ?? 'full';
-  return (
-    tryAuthenticateScopedFile(credential, config, defaultProfile) ??
-    tryAuthenticateJwt(credential, config, defaultProfile) ??
-    tryAuthenticateStaticBearer(credential, config, defaultProfile)
-  );
+  return authenticateCompiledHttpRequest(authHeader, tryCompileLenient(config));
 }
 
 export async function authenticateHttpRequestAsync(
   authHeader: string | undefined,
   config: HttpAuthConfig
 ): Promise<ScopedPrincipal | null> {
-  const syncPrincipal = authenticateHttpRequest(authHeader, config);
-  if (syncPrincipal !== null) {
-    return syncPrincipal;
-  }
-  const credential = extractBearerValue(authHeader);
-  if (credential === null) {
+  if (extractBearerValue(authHeader) === null) {
     return null;
   }
-  const defaultProfile = config.defaultToolsetProfile ?? 'full';
-  return tryAuthenticateOidcJwks(credential, config, defaultProfile);
+  return authenticateCompiledHttpRequestAsync(authHeader, tryCompileLenient(config));
 }

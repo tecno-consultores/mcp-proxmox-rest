@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as crypto from 'node:crypto';
+import * as dns from 'node:dns';
 import * as net from 'node:net';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import { isIpv6BigIntInRange, parseIpv6ToBigInt } from './ipv6Canonical.js';
@@ -109,6 +110,31 @@ export function isIpInCidr(ip: string, cidr: string): boolean {
   return isIpv4InCidr(ip, cidr);
 }
 
+export function validateCidrEntry(cidr: string): void {
+  if (cidr.includes(':')) {
+    if (parseIpv6CidrParts(cidr) === null) {
+      throw new ProxmoxSecurityError(
+        'SSRF_BLOCKED',
+        `Unsupported or invalid IPv6 CIDR entry: ${cidr}`,
+        EXIT_GUARDRAIL
+      );
+    }
+    return;
+  }
+  parseCidrParts(cidr);
+}
+
+export type TargetDnsLookupFn = (
+  hostname: string
+) => Promise<readonly { readonly address: string }[]>;
+
+/* v8 ignore next 5 */
+async function defaultTargetDnsLookup(
+  hostname: string
+): Promise<readonly { readonly address: string }[]> {
+  return dns.promises.lookup(hostname, { all: true, verbatim: true });
+}
+
 function parseRawUrl(rawUrl: string): URL {
   if (hasControlCharacters(rawUrl)) {
     throw new ProxmoxSecurityError(
@@ -143,6 +169,10 @@ function parseHttpsUrl(rawUrl: string): URL {
   return parsed;
 }
 
+function stripHostBrackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
 function matchesHostOrCidr(hostname: string, policy: TargetUrlPolicy): boolean {
   const hostMatch = (policy.allowedHosts ?? []).some(
     (entry) => entry.toLowerCase() === hostname.toLowerCase()
@@ -150,7 +180,65 @@ function matchesHostOrCidr(hostname: string, policy: TargetUrlPolicy): boolean {
   if (hostMatch) {
     return true;
   }
-  return (policy.allowedCidrs ?? []).some((cidr) => isIpv4InCidr(hostname, cidr));
+  const cleanHost = stripHostBrackets(hostname);
+  return (policy.allowedCidrs ?? []).some((cidr) => isIpInCidr(cleanHost, cidr));
+}
+
+function assertIpInAllowedCidrs(ip: string, cidrs: readonly string[], label: string): void {
+  if (!cidrs.some((cidr) => isIpInCidr(ip, cidr))) {
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `Target host '${label}' is outside configured PROXMOX_ALLOWED_CIDRS.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+async function resolveHostnameOrThrow(
+  cleanHost: string,
+  dnsLookup: TargetDnsLookupFn
+): Promise<readonly { readonly address: string }[]> {
+  try {
+    const records = await dnsLookup(cleanHost);
+    if (records.length === 0) {
+      throw new Error('empty');
+    }
+    return records;
+  } catch {
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `DNS resolution failed for target host '${cleanHost}'.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function assertAllRecordsAllowed(
+  records: readonly { readonly address: string }[],
+  cidrs: readonly string[],
+  label: string
+): void {
+  for (const rec of records) {
+    assertIpInAllowedCidrs(rec.address, cidrs, label);
+  }
+}
+
+export async function assertTargetDnsAllowed(
+  parsedUrl: URL,
+  policy: TargetUrlPolicy = {},
+  dnsLookup: TargetDnsLookupFn = defaultTargetDnsLookup
+): Promise<void> {
+  const cidrs = policy.allowedCidrs;
+  if (!hasEntries(cidrs)) {
+    return;
+  }
+  const cleanHost = stripHostBrackets(parsedUrl.hostname);
+  if (net.isIP(cleanHost) !== 0) {
+    assertIpInAllowedCidrs(cleanHost, cidrs!, cleanHost);
+    return;
+  }
+  const records = await resolveHostnameOrThrow(cleanHost, dnsLookup);
+  assertAllRecordsAllowed(records, cidrs!, cleanHost);
 }
 
 function hasEntries(list: readonly string[] | undefined): boolean {

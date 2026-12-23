@@ -4,9 +4,12 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { redactUnknown } from '../security/redactor.js';
 import { PACKAGE_VERSION } from '../version.js';
 import type { CisAuditReport, CisDirectiveResult, CisSeverity } from './cisAudit.js';
+
+export const DEFAULT_EXPORT_DIR = '/tmp/mcp-proxmox-exports';
 
 export interface ComplianceExportResult {
   readonly sarifPath: string;
@@ -25,10 +28,7 @@ function mapSarifLevel(severity: CisSeverity): 'error' | 'warning' | 'note' {
 }
 
 function fingerprintFinding(targetId: string, finding: CisDirectiveResult): string {
-  return crypto
-    .createHash('sha256')
-    .update(`${targetId}:${finding.id}:${finding.status}`, 'utf8')
-    .digest('hex');
+  return crypto.createHash('sha256').update(`${targetId}:${finding.id}`, 'utf8').digest('hex');
 }
 
 function toSarifResult(targetId: string, finding: CisDirectiveResult): Record<string, unknown> {
@@ -58,7 +58,9 @@ export function buildSarif210Report(
   targetId: string,
   cisReport: CisAuditReport
 ): Record<string, unknown> {
-  const findings = cisReport.results.filter((r) => r.status !== 'PASS');
+  const findings = cisReport.results.filter(
+    (r) => r.status !== 'PASS' && r.status !== 'NOT_APPLICABLE'
+  );
   const rules = cisReport.results.map((r) => ({
     id: r.id,
     name: r.title,
@@ -107,17 +109,92 @@ export function buildFederationBundleV1(
   return redactUnknown(raw) as Record<string, unknown>;
 }
 
+function assertNotSymlinkIfExists(filePath: string): void {
+  try {
+    if (fs.lstatSync(filePath).isSymbolicLink()) {
+      throw new ProxmoxSecurityError(
+        'SYMLINK_FORBIDDEN',
+        `Refusing to write to symlink path '${filePath}'.`,
+        EXIT_GUARDRAIL
+      );
+    }
+  } catch (err) {
+    if (err instanceof ProxmoxSecurityError) {
+      throw err;
+    }
+  }
+}
+
+export function writeFileAtomic0600NoFollow(filePath: string, content: string): void {
+  assertNotSymlinkIfExists(filePath);
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(tmpPath, flags, 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
+function assertWithinBase(
+  realBase: string,
+  targetPath: string,
+  code: 'PERMISSION_DENIED' | 'SYMLINK_FORBIDDEN',
+  message: string
+): void {
+  const rel = path.relative(realBase, targetPath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new ProxmoxSecurityError(code, message, EXIT_GUARDRAIL);
+  }
+}
+
+export function assertConfinedExportDir(
+  requestedDir: string | undefined,
+  allowedBaseDir = DEFAULT_EXPORT_DIR
+): string {
+  fs.mkdirSync(allowedBaseDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(allowedBaseDir, 0o700);
+  const realBase = fs.realpathSync(allowedBaseDir);
+  if (requestedDir === undefined || requestedDir.trim() === '') {
+    return realBase;
+  }
+  const candidate = path.isAbsolute(requestedDir)
+    ? path.resolve(requestedDir)
+    : path.resolve(realBase, requestedDir);
+  assertWithinBase(
+    realBase,
+    candidate,
+    'PERMISSION_DENIED',
+    `Export output_dir '${requestedDir}' escapes allowed PROXMOX_EXPORT_DIR '${realBase}'.`
+  );
+  fs.mkdirSync(candidate, { recursive: true, mode: 0o700 });
+  const realTarget = fs.realpathSync(candidate);
+  assertWithinBase(
+    realBase,
+    realTarget,
+    'SYMLINK_FORBIDDEN',
+    `Export output_dir '${requestedDir}' resolves via symlink outside PROXMOX_EXPORT_DIR.`
+  );
+  fs.chmodSync(realTarget, 0o700);
+  return realTarget;
+}
+
 function write0600WithSha256(
   filePath: string,
   payload: Record<string, unknown>
 ): { readonly sha256Path: string; readonly sha256: string } {
   const content = `${JSON.stringify(payload, null, 2)}\n`;
   const sha256 = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-  fs.writeFileSync(filePath, content, { mode: 0o600 });
-  fs.chmodSync(filePath, 0o600);
+  writeFileAtomic0600NoFollow(filePath, content);
   const sha256Path = `${filePath}.sha256`;
-  fs.writeFileSync(sha256Path, `${sha256}\n`, { mode: 0o600 });
-  fs.chmodSync(sha256Path, 0o600);
+  writeFileAtomic0600NoFollow(sha256Path, `${sha256}\n`);
   return { sha256Path, sha256 };
 }
 
@@ -128,6 +205,7 @@ export function writeComplianceArtifacts0600(
   hostFqdns?: readonly string[]
 ): ComplianceExportResult {
   fs.mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(outputDir, 0o700);
   const safeName = targetId.replaceAll(/[^a-zA-Z0-9_-]/g, '_');
   const sarifPath = path.join(outputDir, `${safeName}.sarif`);
   const sarif = buildSarif210Report(targetId, cisReport);

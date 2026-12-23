@@ -374,6 +374,7 @@ tokens:
     expect(
       authenticateHttpRequest(`Bearer ${unknownScopesOnly}`, {
         jwtPubkeyFile: pubFile,
+        jwtAlg: 'ES256',
         jwtIssuer: baseCfg.issuer,
         jwtAudience: baseCfg.audience,
       })
@@ -395,6 +396,7 @@ tokens:
     );
     const p = authenticateHttpRequest(`Bearer ${unknownProfileFallback}`, {
       jwtPubkeyFile: pubFile,
+      jwtAlg: 'ES256',
       jwtIssuer: baseCfg.issuer,
       jwtAudience: baseCfg.audience,
       defaultToolsetProfile: 'sre-ro',
@@ -418,6 +420,7 @@ tokens:
     );
     const p2 = authenticateHttpRequest(`Bearer ${validProfileJwt}`, {
       jwtPubkeyFile: pubFile,
+      jwtAlg: 'ES256',
       jwtIssuer: baseCfg.issuer,
       jwtAudience: baseCfg.audience,
     });

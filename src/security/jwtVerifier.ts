@@ -201,6 +201,25 @@ export function createPublicKeyObject(pem: string, expectedAlg: JwtSupportedAlg)
   return key;
 }
 
+function isHeaderAlgAllowed(
+  header: Record<string, unknown>,
+  expectedAlg: JwtSupportedAlg
+): boolean {
+  return header.alg === expectedAlg && header.crit === undefined;
+}
+
+export function parseJwtHeaderForLookup(
+  token: string,
+  expectedAlg: JwtSupportedAlg
+): { readonly valid: true; readonly kid?: string } | { readonly valid: false } {
+  const parsed = parseJwtSections(token);
+  if (parsed === null || !isHeaderAlgAllowed(parsed.header, expectedAlg)) {
+    return { valid: false };
+  }
+  const kid = parsed.header.kid;
+  return typeof kid === 'string' && kid.length > 0 ? { valid: true, kid } : { valid: true };
+}
+
 export function extractJwtHeaderKid(token: string): string | undefined {
   const parsed = parseJwtSections(token);
   const kid = parsed?.header.kid;
