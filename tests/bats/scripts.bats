@@ -11,8 +11,8 @@ teardown() {
   rm -rf "${TMP_WORK}"
 }
 
-@test "all 6 scripts pass bash -n syntax check and are executable" {
-  for s in qa.sh auditar-infra.sh limpieza.sh verificar-secretos.sh publicar-mcp.sh actualizar-grafos-graphify.sh; do
+@test "all 7 scripts pass bash -n syntax check and are executable" {
+  for s in qa.sh auditar-infra.sh limpieza.sh verificar-secretos.sh publicar-mcp.sh actualizar-grafos-graphify.sh capturar-fixtures-proxmox.sh; do
     [ -x "${REPO_ROOT}/scripts/${s}" ]
     run bash -n "${REPO_ROOT}/scripts/${s}"
     [ "$status" -eq 0 ]
@@ -73,4 +73,20 @@ teardown() {
 
   run bash "${REPO_ROOT}/scripts/actualizar-grafos-graphify.sh" --unknown-flag
   [ "$status" -ne 0 ]
+}
+
+@test "capturar-fixtures-proxmox.sh --help exits 0, forbids argv secrets and rejects 0664 token files" {
+  run bash "${REPO_ROOT}/scripts/capturar-fixtures-proxmox.sh" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--token-file"* ]]
+
+  run bash "${REPO_ROOT}/scripts/capturar-fixtures-proxmox.sh" --token secret-on-argv
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"forbidden"* ]]
+
+  printf 'auditor@pve!ro=fake-only\n' > "${TMP_WORK}/token.txt"
+  chmod 0664 "${TMP_WORK}/token.txt"
+  run bash "${REPO_ROOT}/scripts/capturar-fixtures-proxmox.sh" --kind pve --url https://10.0.0.1:8006 --token-file "${TMP_WORK}/token.txt"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chmod 0600 required"* ]]
 }

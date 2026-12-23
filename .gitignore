@@ -23,3 +23,5 @@ reports/
 .env
 .env.local
 .env.deploy
+config/
+tests/fixtures/captures/_raw/
