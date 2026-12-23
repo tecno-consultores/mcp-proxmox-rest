@@ -5,6 +5,7 @@
 
 - **Spec-ID:** SPEC-V020-MCP-TRANSPORT-RBAC
 - **Status:** APPROVED
+- **Lifecycle:** IMPLEMENTED (`v0.2.0`)
 - **Origin:** FORWARD
 - **Scope:** `src/security/rbac.ts`, `src/mcp/`, `src/server.ts`, `scripts/qa.sh`, `tests/`
 - **Updated:** 2026-12-19

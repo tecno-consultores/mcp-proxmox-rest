@@ -5,6 +5,7 @@ import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import { hasControlCharacters, redactUnknown } from '../security/redactor.js';
+import { asRecord } from '../util/coerce.js';
 import type { TargetClientPool } from './liveCollector.js';
 import type { ProxmoxRestClient } from './restClient.js';
 import {
@@ -30,10 +31,6 @@ interface ResolvedMutationAction {
   readonly verifyEndpoint: string;
   readonly verifyField?: string;
   readonly verifyExpected?: unknown;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function asString(value: unknown): string {

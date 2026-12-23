@@ -13,20 +13,13 @@ if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="${MCP_PROXMOX_REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77"
 MCP_PUBLISHER_VERSION="v1.8.16"
 MCP_PUBLISHER_SHA256_AMD64="6e2f799550cf843c6fd3350498d56cc49be3dc0af1e6237eb0e6435c7a9d5c05"
 MCP_PUBLISHER_SHA256_ARM64="5a967e51a24389b496f65e02fc9ce6bb187763c1de59e37a8f3018323e295a6a"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
-
-if [[ -f "${REPO_ROOT}/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${REPO_ROOT}/.env"
-  set +a
-fi
 
 DRY_RUN=false
 PUBLISH_REGISTRY=false
@@ -47,6 +40,44 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+read_env_key_safely() {
+  local env_file="$1"
+  local key="$2"
+  local perms line val
+  if [[ ! -f "${env_file}" ]]; then
+    return 0
+  fi
+  if [[ -L "${env_file}" ]]; then
+    echo "ERROR: .env must not be a symlink." >&2
+    exit 6
+  fi
+  perms="$(stat -c '%a' "${env_file}" 2>/dev/null || stat -f '%Lp' "${env_file}")"
+  if [[ "${perms}" != "600" && "${perms}" != "400" ]]; then
+    echo "ERROR: ${env_file} has insecure permissions ${perms}; chmod 0600 required." >&2
+    exit 6
+  fi
+  line="$(grep -E "^[[:space:]]*${key}=" "${env_file}" | tail -n 1 || true)"
+  if [[ -z "${line}" ]]; then
+    return 0
+  fi
+  val="${line#*=}"
+  val="${val%\"}"
+  val="${val#\"}"
+  val="${val%\'}"
+  val="${val#\'}"
+  printf '%s' "${val}"
+}
+
+load_publish_tokens() {
+  local env_file="${REPO_ROOT}/.env"
+  if [[ -z "${NPM_TOKEN:-}" ]]; then
+    NPM_TOKEN="$(read_env_key_safely "${env_file}" "NPM_TOKEN")"
+  fi
+  if [[ -z "${MCP_GITHUB_TOKEN:-}" ]]; then
+    MCP_GITHUB_TOKEN="$(read_env_key_safely "${env_file}" "MCP_GITHUB_TOKEN")"
+  fi
+}
 
 verify_manifest_parity() {
   docker run --rm --restart=no --network none \
@@ -85,26 +116,28 @@ publish_npm() {
     echo "ERROR: NPM_TOKEN is required in .env (0600) or environment for 100% local Docker npm publish." >&2
     exit 4
   fi
+  local auth_dir
+  auth_dir="$(mktemp -d /tmp/mcp-proxmox-npm.XXXXXX)"
+  chmod 700 "${auth_dir}"
+  trap 'rm -rf "${auth_dir}"' RETURN
+  (
+    umask 077
+    printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "${NPM_TOKEN}" > "${auth_dir}/.npmrc"
+    chmod 600 "${auth_dir}/.npmrc"
+  )
   docker run --rm --restart=no \
     --security-opt=no-new-privileges:true --cap-drop=ALL \
     -u "${QA_UID}:${QA_GID}" \
     -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
     -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
-    -e NODE_AUTH_TOKEN="${NPM_TOKEN}" \
+    -e NPM_CONFIG_USERCONFIG=/run/secrets/.npmrc -e npm_config_userconfig=/run/secrets/.npmrc \
+    -v "${auth_dir}/.npmrc:/run/secrets/.npmrc:ro" \
     -v "${REPO_ROOT}:/app:ro" -w /app "${NODE_IMAGE}" \
-    bash -euo pipefail -c '
-      umask 077
-      trap "rm -f /tmp/.npmrc" EXIT
-      printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
-      chmod 600 /tmp/.npmrc
-      export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
-      export npm_config_userconfig=/tmp/.npmrc
-      pnpm publish --access public --no-git-checks --ignore-scripts
-    '
+    pnpm publish --access public --no-git-checks --ignore-scripts
 }
 
 publish_mcp_registry() {
-  local arch url sha mode auth
+  local arch url sha mode auth_dir
   arch="$(uname -m)"
   case "${arch}" in
     x86_64 | amd64)
@@ -124,20 +157,29 @@ publish_mcp_registry() {
   if [[ "${DRY_RUN}" == "true" ]]; then
     mode="validate"
   fi
-  auth="github-token"
   if [[ "${mode}" == "publish" && -z "${MCP_GITHUB_TOKEN:-}" ]]; then
     echo "ERROR: MCP_GITHUB_TOKEN (GitHub Classic PAT with read:org) is required for local MCP Registry publish." >&2
     exit 4
   fi
+  auth_dir="$(mktemp -d /tmp/mcp-proxmox-reg.XXXXXX)"
+  chmod 700 "${auth_dir}"
+  trap 'rm -rf "${auth_dir}"' RETURN
+  (
+    umask 077
+    printf '%s' "${MCP_GITHUB_TOKEN:-}" > "${auth_dir}/gh.token"
+    chmod 600 "${auth_dir}/gh.token"
+  )
   docker run --rm --restart=no \
     --security-opt=no-new-privileges:true --cap-drop=ALL \
     -u "${QA_UID}:${QA_GID}" \
     -e HOME=/tmp -e MCP_PUB_URL="${url}" -e MCP_PUB_SHA="${sha}" \
-    -e MCP_MODE="${mode}" -e MCP_AUTH="${auth}" -e MCP_GITHUB_TOKEN="${MCP_GITHUB_TOKEN:-}" \
+    -e MCP_MODE="${mode}" \
+    -v "${auth_dir}/gh.token:/run/secrets/gh.token:ro" \
     -v "${REPO_ROOT}:/app:ro" -w /app "${NODE_IMAGE}" \
-    sh -c 'set -eu; set +x; umask 077; curl -fsSL "$MCP_PUB_URL" -o /tmp/m.tgz; printf "%s  /tmp/m.tgz\n" "$MCP_PUB_SHA" | sha256sum -c - >/dev/null; tar -xzf /tmp/m.tgz -C /tmp mcp-publisher; /tmp/mcp-publisher validate /app/server.json; if [ "$MCP_MODE" = publish ]; then /tmp/mcp-publisher login github --token "$MCP_GITHUB_TOKEN" && /tmp/mcp-publisher publish /app/server.json; fi'
+    sh -c 'set -eu; set +x; umask 077; curl -fsSL "$MCP_PUB_URL" -o /tmp/m.tgz; printf "%s  /tmp/m.tgz\n" "$MCP_PUB_SHA" | sha256sum -c - >/dev/null; tar -xzf /tmp/m.tgz -C /tmp mcp-publisher; /tmp/mcp-publisher validate /app/server.json; if [ "$MCP_MODE" = publish ]; then /tmp/mcp-publisher login github --token "$(cat /run/secrets/gh.token)" && /tmp/mcp-publisher publish /app/server.json; fi'
 }
 
+load_publish_tokens
 "${REPO_ROOT}/scripts/qa.sh" build
 verify_manifest_parity
 

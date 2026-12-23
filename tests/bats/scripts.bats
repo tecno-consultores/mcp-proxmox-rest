@@ -90,12 +90,19 @@ teardown() {
   [[ "$output" == *"chmod 0600 required"* ]]
 }
 
-@test "publicar-mcp.sh --help exits 0, rejects unknown flags, and propagates version-parity failure" {
+@test "publicar-mcp.sh --help exits 0, rejects unknown flags, rejects 0664 .env, and propagates version-parity failure" {
   run bash "${REPO_ROOT}/scripts/publicar-mcp.sh" --help
   [ "$status" -eq 0 ]
 
   run bash "${REPO_ROOT}/scripts/publicar-mcp.sh" --unknown-flag
   [ "$status" -ne 0 ]
+
+  mkdir -p "${TMP_WORK}/pub-repo"
+  printf 'NPM_TOKEN=fake_test_only_token\n' > "${TMP_WORK}/pub-repo/.env"
+  chmod 0664 "${TMP_WORK}/pub-repo/.env"
+  run env MCP_PROXMOX_REPO_ROOT="${TMP_WORK}/pub-repo" NPM_TOKEN="" bash "${REPO_ROOT}/scripts/publicar-mcp.sh" --dry-run
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"chmod 0600 required"* ]]
 
   run bash -c 'docker() { echo "Version mismatch in server.json" >&2; return 1; }; export -f docker; bash "$1" --dry-run' _ "${REPO_ROOT}/scripts/publicar-mcp.sh"
   [ "$status" -ne 0 ]

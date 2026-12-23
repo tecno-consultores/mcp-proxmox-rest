@@ -6,7 +6,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createWave2BRoHandlers } from '../src/mcp/roHandlers.js';
+import { createLiveRoHandlers } from '../src/mcp/liveRoHandlers.js';
+import { TargetClientPool } from '../src/proxmox/liveCollector.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../src/security/errors.js';
 import {
   canonicalizeConfig,
@@ -32,7 +33,7 @@ afterEach(() => {
 });
 
 describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signature verification', () => {
-  it('REQ-015: strips volatile counters, saves 0600 golden snapshot + .sha256, and verifies Ed25519 signature', () => {
+  it('REQ-015: strips volatile counters, saves 0600 golden snapshot + .sha256, and verifies Ed25519 signature', async () => {
     const dir = makeTempDir();
     const baselineFile = path.join(dir, 'cluster.golden.json');
     const saved = saveGoldenSnapshot0600(baselineFile, {
@@ -84,11 +85,12 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
       'removed:removedKey',
     ]);
 
-    // Handler invocation
-    const handlers = createWave2BRoHandlers({
+    // Handler invocation via unified live RO handlers
+    const handlers = createLiveRoHandlers({
+      clientPool: new TargetClientPool(),
       diffOptions: { ed25519PublicKeyPath: pubPath, signatureFilePath: sigPath },
     });
-    const handlerOut = handlers.proxmox_diff_config!(
+    const handlerOut = await handlers.proxmox_diff_config!(
       {
         params: {
           baseline_path: saved.filePath,
@@ -99,7 +101,7 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
     );
     expect((handlerOut as { ok: boolean }).ok).toBe(true);
 
-    const cleanHandlerOut = handlers.proxmox_diff_config!(
+    const cleanHandlerOut = await handlers.proxmox_diff_config!(
       {
         params: {
           baseline_path: saved.filePath,
@@ -109,12 +111,6 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
       { inventory: { targets: [] }, toolsetProfile: 'full', allowWrites: false }
     );
     expect((cleanHandlerOut as { summary: string }).summary).toBe('No config drift.');
-
-    const defaultLiveOut = handlers.proxmox_diff_config!(
-      { params: { baseline_path: saved.filePath } },
-      { inventory: { targets: [] }, toolsetProfile: 'full', allowWrites: false }
-    );
-    expect((defaultLiveOut as { ok: boolean }).ok).toBe(true);
   });
 
   it('REQ-015: fails closed on tampered SHA-256 sidecar, missing signature path, or forged Ed25519 signature', () => {

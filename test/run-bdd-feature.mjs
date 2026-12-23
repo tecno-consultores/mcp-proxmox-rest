@@ -70,7 +70,13 @@ async function runFeature(featureFile) {
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (line === '' || line.startsWith('#') || line.startsWith('Feature:') || line.startsWith('Background:') || line.startsWith('*')) {
+    if (
+      line === '' ||
+      line.startsWith('#') ||
+      line.startsWith('Feature:') ||
+      line.startsWith('Background:') ||
+      line.startsWith('*')
+    ) {
       continue;
     }
     if (line.startsWith('Scenario:')) {
@@ -119,7 +125,10 @@ async function runFeature(featureFile) {
       assert(m !== null, `Unparsed header match: ${line}`);
       const actual = lastRes?.headers[m[1].toLowerCase()];
       const expected = unquote(m[2]);
-      assert(actual === expected, `[${scenario}] header ${m[1]}: expected '${expected}', got '${actual}'`);
+      assert(
+        actual === expected,
+        `[${scenario}] header ${m[1]}: expected '${expected}', got '${actual}'`
+      );
       checks += 1;
       continue;
     }
@@ -128,7 +137,10 @@ async function runFeature(featureFile) {
       if (eqMatch) {
         const expected = unquote(eqMatch[2]);
         const actual = lastRes?.json?.[eqMatch[1]];
-        assert(actual === expected, `[${scenario}] response.${eqMatch[1]}: expected '${expected}', got '${actual}'`);
+        assert(
+          actual === expected,
+          `[${scenario}] response.${eqMatch[1]}: expected '${expected}', got '${actual}'`
+        );
         checks += 1;
         continue;
       }
@@ -154,7 +166,9 @@ async function runFeature(featureFile) {
       }
     }
   }
-  console.log(`✅ [BDD] Executed ${featureFile} (${checks} assertions passed against ${BASE_URL}).`);
+  console.log(
+    `✅ [BDD] Executed ${featureFile} (${checks} assertions passed against ${BASE_URL}).`
+  );
 }
 
 runFeature(FEATURE_PATH).catch((err) => {

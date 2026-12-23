@@ -16,6 +16,13 @@ import type {
   StoragePoolStatus,
   WorkloadSummary,
 } from '../services/diagnostics.js';
+import {
+  asRecord,
+  toNumber,
+  toStringValue as toString,
+  unwrapDataArray,
+  unwrapDataObject,
+} from '../util/coerce.js';
 import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
 import { collectLiveCisForTarget, safeProbeJson } from './liveCisCollector.js';
 import { normalizePagination } from './readonlyGuard.js';
@@ -68,27 +75,6 @@ const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.fre
   'ceph-common': 'ceph',
   ceph: 'ceph',
 });
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-}
-
-function unwrapDataArray(payload: unknown): readonly Record<string, unknown>[] {
-  const data = asRecord(payload).data;
-  return Array.isArray(data) ? data.map(asRecord) : [];
-}
-
-function unwrapDataObject(payload: unknown): Record<string, unknown> {
-  return asRecord(asRecord(payload).data);
-}
-
-function toNumber(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function toString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
 
 function parseTags(raw: unknown): readonly string[] {
   if (typeof raw !== 'string' || raw.trim() === '') {

@@ -8,12 +8,14 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
+const IPV4_RE =
+  /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 const IPV6_RE =
   /(?<![:\w])(?:(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:)(?![:\w])/g;
 const MAC_RE = /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-const UPID_RE = /\bUPID:([^:\s]+):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([^:\s]*):([^:\s]*):([^:\s]*):([^:\s]*)/g;
+const UPID_RE =
+  /\bUPID:([^:\s]+):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([^:\s]*):([^:\s]*):([^:\s]*):([^:\s]*)/g;
 const FINGERPRINT_RE = /\b(?:[0-9A-Fa-f]{2}:){15,31}[0-9A-Fa-f]{2}\b/g;
 const SERIAL_KEYS = new Set([
   'serial',
@@ -74,7 +76,11 @@ function mapIpv4(ctx, ip) {
   if (ip === '127.0.0.1' || ip === '0.0.0.0') {
     return ip;
   }
-  return stableIndex(ctx.ipv4, ip, (i) => `10.200.${Math.floor((i - 1) / 250)}.${((i - 1) % 250) + 1}`);
+  return stableIndex(
+    ctx.ipv4,
+    ip,
+    (i) => `10.200.${Math.floor((i - 1) / 250)}.${((i - 1) % 250) + 1}`
+  );
 }
 
 function mapIpv6(ctx, ip) {
@@ -170,7 +176,9 @@ function sanitizeValue(ctx, value, keyName = '') {
   if (Array.isArray(value)) {
     if (keyName.toLowerCase() === 'san') {
       return value.map((item, idx) =>
-        typeof item === 'string' ? `DNS:pve-node-${idx + 1}.example.invalid` : sanitizeValue(ctx, item)
+        typeof item === 'string'
+          ? `DNS:pve-node-${idx + 1}.example.invalid`
+          : sanitizeValue(ctx, item)
       );
     }
     return value.map((item) => sanitizeValue(ctx, item, keyName));
@@ -204,7 +212,9 @@ function isPrivateOrSyntheticIpv4(ip) {
 export function assertNoSensitiveLeaks(serialized, label) {
   for (const pattern of SECRET_LEAK_PATTERNS) {
     if (pattern.test(serialized)) {
-      throw new Error(`Sanitization fail-closed: sensitive pattern ${pattern} remained in ${label}.`);
+      throw new Error(
+        `Sanitization fail-closed: sensitive pattern ${pattern} remained in ${label}.`
+      );
     }
   }
   for (const match of serialized.matchAll(EMAIL_RE)) {
@@ -292,7 +302,10 @@ function isDirect() {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return path.resolve(fs.realpathSync(entry)) === path.resolve(fs.realpathSync(new URL(import.meta.url).pathname));
+    return (
+      path.resolve(fs.realpathSync(entry)) ===
+      path.resolve(fs.realpathSync(new URL(import.meta.url).pathname))
+    );
   } catch {
     return false;
   }

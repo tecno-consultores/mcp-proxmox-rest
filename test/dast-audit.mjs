@@ -13,7 +13,11 @@ function rawRequest(port, options, body) {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () =>
-        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') })
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        })
       );
     });
     req.on('error', reject);
@@ -35,7 +39,8 @@ async function main() {
       path: '/healthz',
       headers: { Host: 'attacker.evil' },
     });
-    if (forgedHost.status !== 403) throw new Error(`Expected 403 on forged Host, got ${forgedHost.status}`);
+    if (forgedHost.status !== 403)
+      throw new Error(`Expected 403 on forged Host, got ${forgedHost.status}`);
 
     const badCt = await rawRequest(
       port,
@@ -67,7 +72,9 @@ async function main() {
     );
     if (huge.status !== 413) throw new Error(`Expected 413 on >1MiB payload, got ${huge.status}`);
 
-    console.log('✅ [DAST] All active probes passed (forged Host=403, bad Content-Type=415, oversized=413).');
+    console.log(
+      '✅ [DAST] All active probes passed (forged Host=403, bad Content-Type=415, oversized=413).'
+    );
   } finally {
     await new Promise((r) => server.close(() => r()));
   }

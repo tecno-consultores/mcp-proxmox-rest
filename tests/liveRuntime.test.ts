@@ -703,7 +703,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
   it('REQ-025: verifies hardened non-root docker-compose.yml, .env.example & 100% local Docker publish (zero CI deploy)', () => {
     const root = process.cwd();
     const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
-    expect(compose).toMatch(/user:\s*['"]10001:10001['"]/);
+    expect(compose).toMatch(/user:\s*['"]\$\{PROXMOX_UID:-10001\}:\$\{PROXMOX_GID:-10001\}['"]/);
     expect(compose).toContain('read_only: true');
     expect(compose).toContain('no-new-privileges:true');
     expect(compose).toContain('PROXMOX_ALLOW_WRITES: ${PROXMOX_ALLOW_WRITES:-false}');

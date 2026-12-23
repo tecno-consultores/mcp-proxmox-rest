@@ -6,6 +6,9 @@ import tseslint from 'typescript-eslint';
 import sonarjs from 'eslint-plugin-sonarjs';
 import security from 'eslint-plugin-security';
 
+const TS_FILES = ['src/**/*.ts', 'tests/**/*.ts'];
+const MJS_FILES = ['scripts/*.mjs', 'test/**/*.mjs', 'tests/e2e/*.mjs'];
+
 export default tseslint.config(
   {
     ignores: [
@@ -20,11 +23,20 @@ export default tseslint.config(
     ],
   },
   js.configs.recommended,
-  ...tseslint.configs.recommendedTypeChecked,
-  sonarjs.configs.recommended,
-  security.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked.map((cfg) => ({
+    ...cfg,
+    files: TS_FILES,
+  })),
   {
-    files: ['src/**/*.ts', 'tests/**/*.ts'],
+    ...sonarjs.configs.recommended,
+    files: TS_FILES,
+  },
+  {
+    ...security.configs.recommended,
+    files: TS_FILES,
+  },
+  {
+    files: TS_FILES,
     languageOptions: {
       parserOptions: {
         project: ['./tsconfig.typecheck.json'],
@@ -68,6 +80,30 @@ export default tseslint.config(
       '@typescript-eslint/no-unsafe-return': 'off',
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/unbound-method': 'off',
+    },
+  },
+  {
+    files: MJS_FILES,
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      globals: {
+        AbortSignal: 'readonly',
+        Buffer: 'readonly',
+        TextDecoder: 'readonly',
+        TextEncoder: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        clearTimeout: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+        setTimeout: 'readonly',
+        __ENV: 'readonly',
+      },
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   }
 );

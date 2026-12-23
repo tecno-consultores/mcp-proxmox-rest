@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  qa-11x-enterprise:
-    name: Rule Zero Non-Root Docker QA Gate
+  qa:
+    name: Rule Zero Docker QA Gate (Lint, Unit, BATS, DAST, Chaos, Pack, Security)
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -33,16 +33,52 @@ jobs:
       - name: Install dependencies in ephemeral Docker
         run: ./scripts/qa.sh install
 
-      - name: Run QA-11X PR gate (lint, format, unit, bats, dast, chaos, pack)
-        run: ./scripts/qa.sh all
-
-      - name: Run Stryker mutation testing gate (MSI >= 80%)
-        run: ./scripts/qa.sh mutation
-
-      - name: Refresh Graphify AST & verify zero cycles / boundaries + CALM
+      - name: Run lint, format, unit (>=95% per-file), BATS, DAST, Chaos & pack
         run: |
-          ./scripts/actualizar-grafos-graphify.sh
-          npx -y @sinfallas/mcp-qa-11x@3.24.0 audit --mode calm --project-path . --architecture-path architecture/mcp-proxmox-rest.calm.json --profile generic
+          ./scripts/qa.sh lint
+          ./scripts/qa.sh format
+          ./scripts/qa.sh unit
+          ./scripts/qa.sh bats
+          ./scripts/qa.sh dast
+          ./scripts/qa.sh chaos
+          ./scripts/qa.sh pack
+
+      - name: Refresh Graphify AST & verify zero cycles / boundary integrity
+        run: ./scripts/actualizar-grafos-graphify.sh
 
       - name: Dependency audit, secret scan & Trivy IaC/CVE audit
         run: ./scripts/qa.sh security
+
+  e2e:
+    name: Real Docker Compose + TLS 1.3 Replay + MCP SDK & BDD E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies in ephemeral Docker
+        run: ./scripts/qa.sh install
+
+      - name: Run full Docker Compose E2E suite
+        run: ./scripts/qa.sh e2e
+
+  mutation:
+    name: Stryker Mutation Testing Gate (MSI >= 80%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies in ephemeral Docker
+        run: ./scripts/qa.sh install
+
+      - name: Run Stryker mutation testing (MSI >= 80%)
+        run: ./scripts/qa.sh mutation

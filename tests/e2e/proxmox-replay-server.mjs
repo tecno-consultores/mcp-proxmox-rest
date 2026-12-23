@@ -75,7 +75,9 @@ const server = https.createServer({ key, cert, minVersion: 'TLSv1.3' }, (req, re
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  process.stderr.write(`[e2e-replay] TLS 1.3 replay listening on :${PORT} (${entries.size} routes)\n`);
+  process.stderr.write(
+    `[e2e-replay] TLS 1.3 replay listening on :${PORT} (${entries.size} routes)\n`
+  );
 });
 
 process.on('SIGTERM', () => server.close(() => process.exit(0)));

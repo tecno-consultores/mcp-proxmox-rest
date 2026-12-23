@@ -9,6 +9,7 @@ import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/e
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { evaluateChangeBlastRadius, type BlastRadiusInput } from '../services/blastRadius.js';
+import { asRecord } from '../util/coerce.js';
 import { resolveContextTarget } from './liveRoHandlers.js';
 import type { ToolOutputEnvelope } from './outputEnvelope.js';
 
@@ -23,10 +24,6 @@ function asParams(args: Record<string, unknown>): Record<string, unknown> {
 
 function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function okEnvelope(

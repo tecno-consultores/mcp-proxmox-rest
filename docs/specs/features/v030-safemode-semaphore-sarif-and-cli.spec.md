@@ -5,6 +5,7 @@
 
 - **Spec-ID:** SPEC-V030-SAFEMODE-SEMAPHORE-SARIF-CLI
 - **Status:** APPROVED
+- **Lifecycle:** IMPLEMENTED (`v1.0.0`)
 - **Origin:** FORWARD
 - **Scope:** `src/proxmox/safeMode.ts`, `src/semaphore/`, `src/services/remediationExport.ts`, `src/services/complianceExport.ts`, `src/mcp/wave3Handlers.ts`, `src/cli/`, `src/cli.ts`, `assets/SKILL.md`, `tests/`
 - **Updated:** 2026-12-19

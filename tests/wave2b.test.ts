@@ -4,7 +4,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
-import { createWave2BRoHandlers } from '../src/mcp/roHandlers.js';
+import { createLiveRoHandlers } from '../src/mcp/liveRoHandlers.js';
+import { TargetClientPool } from '../src/proxmox/liveCollector.js';
 import {
   MAX_PAGINATION_LIMIT,
   assertReadonlyApiQuery,
@@ -125,6 +126,14 @@ describe('REQ-011..REQ-016: Wave 2B diagnostics, readonlyGuard, CIS, CVEs, blast
       offset: 0,
     });
     expect(normalizePagination(undefined, undefined)).toEqual({ limit: 50, offset: 0 });
+    expect(normalizePagination(Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+      limit: 50,
+      offset: 0,
+    });
+    expect(normalizePagination(Number.NEGATIVE_INFINITY, Number.NaN)).toEqual({
+      limit: 50,
+      offset: 0,
+    });
     expect(paginateList([1, 2, 3], 2, 0)).toEqual({
       items: [1, 2],
       total: 3,
@@ -396,14 +405,43 @@ describe('REQ-011..REQ-016: Wave 2B diagnostics, readonlyGuard, CIS, CVEs, blast
     expect(postReady.warnings).toEqual([]);
   });
 
-  it('REQ-011..REQ-016: wires Wave 2B RO handlers end-to-end through MCP SDK InMemoryTransport', async () => {
-    const handlers = createWave2BRoHandlers({
-      queryReadonlyFn: async (_t, p) => ({ path: p, ok: true }),
+  it('REQ-011..REQ-016: wires unified live RO handlers end-to-end through MCP SDK InMemoryTransport', async () => {
+    const clientPool = new TargetClientPool({
+      env: { PVE_TOK_W2B: 'fake_w2b_token_only' },
+      clientOptions: {
+        fetchFn: async (url) => ({
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ data: { path: new URL(url).pathname, ok: true } }),
+        }),
+        dnsLookupFn: async () => [{ address: '10.10.0.10', family: 4 }],
+      },
+    });
+    const handlers = createLiveRoHandlers({
+      clientPool,
       cveOptions: { offlineMode: true },
     });
-    const server = createProxmoxMcpServer({ handlers });
+    const server = createProxmoxMcpServer({
+      handlers,
+      inventory: {
+        targets: [
+          {
+            id: 'pve-w2b',
+            name: 'PVE W2B',
+            kind: 'pve',
+            host: 'https://pve-w2b.internal',
+            port: 8006,
+            tokenId: 'auditor@pve!ro',
+            tokenSecretEnv: 'PVE_TOK_W2B',
+            allowWrites: false,
+            tlsFingerprintSha256: 'AA:'.repeat(31) + 'AA',
+            tags: ['lab'],
+          },
+        ],
+      },
+    });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: 'wave2b-test', version: '0.2.5' });
+    const client = new Client({ name: 'wave2b-test', version: '2.0.0' });
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     try {
@@ -431,17 +469,11 @@ describe('REQ-011..REQ-016: Wave 2B diagnostics, readonlyGuard, CIS, CVEs, blast
       });
       expect((cveRes.structuredContent as Record<string, unknown>).ok).toBe(true);
 
-      const defaultHandlers = createWave2BRoHandlers();
-      const emptyCve = await defaultHandlers.proxmox_check_fleet_cves!(
-        {},
+      const emptyCve = await handlers.proxmox_check_fleet_cves!(
+        { params: { components: [] } },
         { inventory: { targets: [] }, toolsetProfile: 'full', allowWrites: false }
       );
       expect(emptyCve.ok).toBe(true);
-      const nullQuery = await defaultHandlers.proxmox_query_readonly!(
-        { params: { path: '/api2/json/version' } },
-        { inventory: { targets: [] }, toolsetProfile: 'full', allowWrites: false }
-      );
-      expect(nullQuery.data.payload).toBeNull();
 
       const brRes = await client.callTool({
         name: 'proxmox_evaluate_change_blast_radius',

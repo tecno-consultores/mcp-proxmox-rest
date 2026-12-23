@@ -3,14 +3,25 @@
 
 export const MAX_PAGINATION_LIMIT = 100;
 
+function normalizeLimit(limit: number | undefined): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) {
+    return 50;
+  }
+  return Math.min(Math.max(1, Math.trunc(limit)), MAX_PAGINATION_LIMIT);
+}
+
+function normalizeOffset(offset: number | undefined): number {
+  if (typeof offset !== 'number' || !Number.isFinite(offset)) {
+    return 0;
+  }
+  return Math.max(0, Math.trunc(offset));
+}
+
 export function normalizePagination(
   limit: number | undefined,
   offset: number | undefined
 ): { readonly limit: number; readonly offset: number } {
-  const safeLimit =
-    limit === undefined ? 50 : Math.min(Math.max(1, Math.trunc(limit)), MAX_PAGINATION_LIMIT);
-  const safeOffset = offset === undefined ? 0 : Math.max(0, Math.trunc(offset));
-  return { limit: safeLimit, offset: safeOffset };
+  return { limit: normalizeLimit(limit), offset: normalizeOffset(offset) };
 }
 
 export function paginateList<T>(

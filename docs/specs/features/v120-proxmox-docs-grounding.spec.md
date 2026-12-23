@@ -5,6 +5,7 @@
 
 - **Spec-ID:** SPEC-V120-PROXMOX-DOCS-AND-QA11X
 - **Status:** APPROVED
+- **Lifecycle:** IMPLEMENTED (`v1.2.0`)
 - **Origin:** FORWARD
 - **Scope:** `src/security/externalFetch.ts`, `src/security/errors.ts`, `src/services/docsGrounding.ts`, `src/proxmox/restClient.ts`, `src/mcp/toolCatalog.ts`, `src/mcp/liveRoHandlers.ts`, `src/mcp/httpTransport.ts`, `src/server.ts`, `src/runtime/bootstrap.ts`, `src/cli/commands.ts`, `src/index.ts`, `src/version.ts`, `server.json`, `assets/SKILL.md`, `architecture/mcp-proxmox-rest.calm.json`, `scripts/actualizar-grafos-graphify.sh`, `scripts/qa.sh`, `Makefile`, `docker-compose.chaos.yml`, `.agents/boundaries.json`, `tests/`
 - **Updated:** 2026-12-21
@@ -42,7 +43,7 @@
 
 | REQ-ID | Priority | Status | Implementation | Verification Test | Notes |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| REQ-033 | MUST | PASS | `src/services/docsGrounding.ts:L550` | `tests/docsGrounding.unit.ts:L74` | Zero-eval linear bracket-balanced `apiSchema` extractor (`83.63%` MSI), 24h TTL / 5m cooldown / in-flight coalescing & curated offline index |
+| REQ-033 | MUST | PASS | `src/services/docsGrounding.ts:L1`, `src/services/docsSchemaParser.ts:L1` | `tests/docsGrounding.unit.ts:L74` | Zero-eval linear bracket-balanced `apiSchema` extractor, 24h TTL / 5m cooldown / in-flight coalescing & curated offline index |
 | REQ-034 | MUST | PASS | `src/security/externalFetch.ts:L495` | `tests/adversarialSecurity.unit.ts:L12` | Strict HTTPS `:443` `pve.proxmox.com`/`pbs.proxmox.com` SSRF/DNS/IPv6/traversal/redirect/size/offline guard (`79.62%` / `80.49%` cov MSI) |
 | REQ-035 | MUST | PASS | `src/mcp/toolCatalog.ts:L12` | `tests/docsGrounding.unit.ts:L253` | Expanded `MAX_MCP_TOOLS` to `28` (`23` RO + `5` mutations): `proxmox_search_docs` & `proxmox_get_doc_topic` across all `5` profiles |
 | REQ-036 | SHOULD | PASS | `src/proxmox/restClient.ts:L175` | `tests/docsGrounding.unit.ts:L368` | Local PVE node `/pve-docs/api-viewer/apidoc.js` air-gap grounding (`source: 'local_node'`) over pinned TLS/CIDR `TargetClientPool` |

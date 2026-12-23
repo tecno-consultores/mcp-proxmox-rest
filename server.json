@@ -3,7 +3,7 @@
   "name": "io.github.tecno-consultores/mcp-proxmox-rest",
   "title": "Proxmox VE & PBS REST MCP",
   "description": "Zero-trust Proxmox VE/PBS/PDM REST MCP: 28 tools, API docs, 30 CIS, Safe Mode, OIDC JWKS & SARIF.",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-proxmox-rest",
-      "version": "1.2.1",
+      "version": "2.0.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
@@ -70,8 +70,23 @@
           "choices": ["false", "true"]
         },
         {
+          "name": "PROXMOX_STDIO_SCOPES",
+          "description": "Comma-separated RBAC scopes granted to the synthetic local stdio principal (default proxmox:read,proxmox:audit).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "proxmox:read,proxmox:audit"
+        },
+        {
+          "name": "PROXMOX_NVD_ENABLED",
+          "description": "Opt-in live NVD API v2.0 CVE enrichment (default false; offline bundled catalog used unless explicitly enabled).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false",
+          "choices": ["false", "true"]
+        },
+        {
           "name": "PROXMOX_ALLOWED_CIDRS",
-          "description": "Optional comma-separated IPv4 CIDR/host allowlist enforced by the SSRF guard.",
+          "description": "Optional comma-separated IPv4/IPv6 CIDR/host allowlist enforced by the SSRF guard.",
           "isRequired": false,
           "isSecret": false,
           "placeholder": "10.10.0.0/24,192.168.10.0/24"

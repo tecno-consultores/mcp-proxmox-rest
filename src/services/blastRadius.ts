@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { isIacManagedTags } from './diagnostics.js';
+import { hasProtectedTags, isIacManagedTags } from '../security/policy.js';
 
 export type BlastRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'DESTRUCTIVE';
 
@@ -28,8 +28,6 @@ export interface BlastRadiusReport {
   readonly blockers: readonly string[];
   readonly recommendations: readonly string[];
 }
-
-const PROTECTED_TAGS: ReadonlySet<string> = new Set(['prod', 'protected', 'quorum', 'pinned']);
 
 function evaluateQuorumSurvival(input: BlastRadiusInput): boolean {
   if (input.totalVotingNodes <= 1) {
@@ -104,7 +102,7 @@ export function evaluateChangeBlastRadius(input: BlastRadiusInput): BlastRadiusR
   const nPlusOneSafe = remainingRamRatio <= 0.85;
   const cephDegraded = input.cephDegraded === true;
   const iacDriftWarning = isIacManagedTags(tags);
-  const protectedTagHit = tags.some((t) => PROTECTED_TAGS.has(t.trim().toLowerCase()));
+  const protectedTagHit = hasProtectedTags(tags);
 
   return {
     riskLevel: classifyRisk(quorumSurvives, nPlusOneSafe, cephDegraded, protectedTagHit),

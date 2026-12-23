@@ -7,6 +7,37 @@
 
 Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan en este archivo (Keep a Changelog / SemVer).
 
+## [Unreleased]
+
+## [2.0.0] - 2026-12-23
+
+### Cambios Incompatibles (BREAKING)
+- **Safe Mode v2 (`REQ-057..REQ-059`, [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md)):**
+  - `proxmox_plan_remediation` almacena planes firmados en memoria del servidor dentro de `PlanStore` (`<= 256` entradas, `TTL <= 300s`, un solo uso) y devuelve solo `plan_id` (no expone `approvalCode` ni `signatureHex` al LLM).
+  - `proxmox_apply_planned_change` acepta únicamente `plan_id` (eliminados `signed_plan` y `explicit_approved`).
+  - Bajo `PROXMOX_APPROVAL_MODE=code-only` (por defecto), se emite un código aleatorio independiente Base32 de 128 bits exclusivamente a `stderr`. Bajo `elicitation-required`, invoca `elicitInput` MCP real (`APPROVAL_UNAVAILABLE` si el cliente no lo soporta). `auto` está prohibido en Streamable HTTP (`EXIT_CONFIG`).
+- **Triple Candado RBAC en Stdio (`REQ-060`):** Stdio construye un `ScopedPrincipal` sintético desde `PROXMOX_STDIO_SCOPES` (por defecto `proxmox:read,proxmox:audit`). `assertTripleLockWriteGate` exige `principal` en todos los transportes.
+- **SARIF en Servidor y Sidecar `.sha256` Obligatorio (`REQ-063`):** Se eliminó `cis_report` de entrada en `proxmox_export_compliance_sarif` (calculado en servidor y confinado en `PROXMOX_EXPORT_DIR`). `proxmox_diff_config` falla en modo fail-closed si falta `.sha256`.
+- **NVD CVE Opt-In (`REQ-055`):** Las consultas en vivo a NIST NVD v2.0 están desactivadas por defecto (`PROXMOX_NVD_ENABLED=false`) para garantizar cero egreso no solicitado.
+- **Esquemas Zod Estrictos por Herramienta y `snake_case` en Semaphore (`REQ-062`, `REQ-067`):** Las 28 herramientas aplican esquemas Zod estrictos individuales; `proxmox_semaphore_run_template` usa `template_id` y `dry_run_task_id`.
+- **Eliminación de Exports Huérfanos (`REQ-079`):** Eliminados `src/mcp/roHandlers.ts` (`createWave2BRoHandlers`) y `EXIT_RUNTIME`; usar `createLiveRoHandlers` / `createFullRuntimeHandlers`.
+
+### Agregado
+- **Pipeline de Capturas Reales PVE/PBS y Replay Estricto (`REQ-069..REQ-070`, [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md)):** Script Docker no-root solo lectura (`scripts/capturar-fixtures-proxmox.sh` + `scripts/capturar-fixtures-worker.mjs`), sanitizador determinista fail-closed (`scripts/sanear-capturas.mjs`), 46 endpoints centralizados (`src/proxmox/collectorEndpoints.ts`) validados contra `apidoc.js` (`tests/contract/apidocPaths.unit.ts`) y 43 capturas sanitizadas con replay estricto `404` (`tests/fixtures/replayFetch.ts`).
+- **E2E Real en Docker Compose y Proxy de Caos TCP (`REQ-073..REQ-076`, [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)):** Etapa `./scripts/qa.sh e2e` (`docker-compose.e2e.yml`, replay TLS 1.3 real, validación `docker inspect`, `tests/e2e/e2e-probe.mjs` con `StreamableHTTPClientTransport`, 16 aserciones BDD vivas de `test/api_test.feature`, prueba negativa sin inventario), caos con proxy TCP real (`tests/chaos/faultProxy.int.test.ts`), E2E real de prompt-injection MCP (`tests/e2e/promptInjection.e2e.test.ts` + `test/promptfoo-mcp-provider.mjs`) y prueba automatizada de deriva documental (`tests/docsDrift.unit.ts`).
+- **Gobernanza y Arquitectura Ampliada (`REQ-077..REQ-079`):** ADRs `0003..0008`, `docs/specs/README.md`, `CONTRIBUTING.md`, FINOS CALM ampliado (`12/11/3` con PDM, OIDC IdP, scraper Prometheus y sumidero NDJSON), `src/util/coerce.ts`, `Makefile` delgado delegando 100% a `./scripts/qa.sh`, cobertura ESLint/Prettier sobre `.mjs` y CI dividido en jobs `qa` / `e2e` / `mutation` 100% Docker.
+
+### Corregido
+- **Correcciones Funcionales Críticas (`REQ-049..REQ-056`):** Respeto al `port` normalizado del inventario (`8006`/`8007`/`8443`/personalizado) y rechazo de IDs duplicados o puertos conflictivos; `isDirectEntrypoint` seguro ante symlinks (`fs.realpathSync`), stdio automático sin TTY, `packageArguments` en `server.json` y flags CLI (`--stdio`, `--port`, `init-inventory --force`, `print-config`, mapeo de códigos de salida); extracción del nodo desde UPID, éxito en `WARNINGS: n`, backoff exponencial + `PROXMOX_TASK_TIMEOUT_MS` y cero rollback en `UPID_TIMEOUT` (`applied: 'unknown'`); circuit breaker solo en errores de red/5xx + sonda única `HALF_OPEN` + `CIRCUIT_OPEN` -> `FAIL_CLOSED`; tope incremental `readStreamBounded`; seguridad en `normalizePagination(NaN)`.
+- **Paridad Real API Proxmox (`REQ-071..REQ-072`):** Alineación de recolectores y CIS con respuestas reales PVE 8.3 y PBS 3.2 (`access/users?full=1`, `/config` por invitado, `/nodes/{n}/certificates/info`, PBS `gc-status`/`crypt-mode`/`admin/verify`/`admin/prune`, `/cluster/backup-info/not-backed-up`, `/cluster/config/nodes`, `policy_in=DROP`, parser completo de firewall con rangos/macros/`::/0`/`out`, puntuación cruzada `NOT_APPLICABLE`, respaldos más recientes conscientes de namespace); comparación CVE con epoch Debian, separación `qemu-server` vs `pve-qemu-kvm`, eliminación de `CVE-2024-50602` no-PBS; eliminación de `cpu` de `VOLATILE_KEYS`; limpieza de corchetes IPv6 en inventario Ansible.
+- **Fallos Reales de Socket, TLS 1.3 y Contenedor Detectados en Ola C:** Paso directo de `headersTimeout`/`requestTimeout`/`keepAliveTimeout`/`connectionsCheckingInterval` a `http.createServer(opts, fn)`; `maxCachedSessions: 0` en `buildConnector` TLS pinning (reanudación TLS 1.3); parametrización `user: '${PROXMOX_UID:-10001}:${PROXMOX_GID:-10001}'` en `docker-compose.yml`.
+
+### Seguridad
+- **Endurecimiento RBAC, OIDC, SSRF, Auditoría y Publicador (`REQ-061..REQ-068`, `REQ-079`):** Intersección `ROLE_MAX_SCOPES` en JWT/YAML; conector `undici` con DNS fijado, `readStreamBounded`, prevalidación JWT, cooldown de 30s y `stale-if-error` de 15m en `OidcJwksVerifier`; bloqueo SSRF IPv6 CIDR/6to4/Teredo/NAT64/TEST-NET-2/3; redactor ampliado (`41` subcadenas + `token` exacto + `11` regex); sumidero NDJSON asíncrono `O_APPEND|O_NOFOLLOW` + `mcp_proxmox_audit_errors_total`; validación al arranque de auth/CIDR/PEM/YAML, limitador de tasa acotado (`/healthz` exento), `PROXMOX_HTTP_TRUSTED_PROXIES`, `PROXMOX_HTTP_PUBLIC_ORIGIN`, `proxmox:audit` en `/metrics`, HSTS solo HTTPS y `closeAllConnections()`; endurecimiento de `scripts/publicar-mcp.sh` (eliminados `source .env` y exposición de tokens por CLI/env).
+
+### Migración
+- Consulta la **Guía de Migración `v1.x -> v2.0.0`** en `README.es.md`.
+
 ## [1.2.1] - 2026-12-22
 
 ### Seguridad y Endurecimiento (Ola 0 + Ola 1)
@@ -42,7 +73,7 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 - **Descubrimiento Remoto OIDC JWKS Multi-Tenant (`REQ-029`):** Se añadió `src/security/oidcJwks.ts`, `verifyJwtWithKey` / `extractJwtHeaderKid` en `src/security/jwtVerifier.ts` y `authenticateHttpRequestAsync` en `src/security/rbac.ts` + `src/mcp/httpTransport.ts` con verificación remota `ES256`/`RS256` por `kid`, caché acotada (`<= 3600s`), guardia HTTPS/SSRF, bloqueo *fail-closed* bajo `PROXMOX_OFFLINE=true` y metadatos RFC 9728 `authorization_servers`.
 - **Proxmox Datacenter Manager (PDM) Solo Lectura y Playbooks Curados de Semaphore (`REQ-030`):** Soporte `kind: 'pdm'` en `src/config/inventory.ts` (puerto `8443`, rechazo *fail-closed* de `allow_writes: true`), esquema `PDMAPIToken` en `src/proxmox/restClient.ts`, descubrimiento RO en `src/proxmox/liveCollector.ts` y `4` playbooks curados de Semaphore por dominio CIS (`CURATED_SEMAPHORE_PLAYBOOKS`) en `src/services/remediationExport.ts`.
 - **Subcomandos CLI de Producción (`REQ-031`):** `doctor` valida inventario `0600`, variables de secretos faltantes y sondeo HTTPS `--live`; `export-compliance` ejecuta auditoría CIS viva con respaldo `--offline-baseline`; `install-skill` copia `assets/SKILL.md` completo; y `completion` genera scripts ejecutables para `bash`, `zsh` y `fish`.
-- **Official MCP Registry, Publicación 100% Docker Local y Fixtures de Paridad (`REQ-032`):** Manifiesto `server.json` (`io.github.tecno-consultores/mcp-proxmox-rest` `v1.1.0`), publicador 100% local en Docker Rule Zero `scripts/publicar-mcp.sh` (`pnpm publish` + `mcp-publisher v1.8.16` verificado por SHA-256, eliminando `.github/workflows/release.yml` para que todo despliegue sea estrictamente local sin GitHub Actions ni GitLab CI), fixtures sanitizados PVE 8.3 / PBS 3.2 (`tests/fixtures/proxmoxFleetFixtures.ts`) y restauración de permisos `+x` (`100755`) en `scripts/*.sh`.
+- **Official MCP Registry, Publicación 100% Docker Local y Fixtures de Paridad (`REQ-032`):** Manifiesto `server.json` (`io.github.tecno-consultores/mcp-proxmox-rest` `v1.1.0`), publicador 100% local en Docker Rule Zero `scripts/publicar-mcp.sh` (`pnpm publish` + `mcp-publisher v1.8.16` verificado por SHA-256, eliminando `.github/workflows/release.yml` para que todo despliegue sea estrictamente local sin workflows de despliegue en GitHub Actions ni GitLab CI), fixtures sanitizados PVE 8.3 / PBS 3.2 (`tests/fixtures/proxmoxFleetFixtures.ts`) y restauración de permisos `+x` (`100755`) en `scripts/*.sh`.
 - **Certificación QA-11X Enterprise (`v1.1.0`):** `32/32` requisitos EARS `PASS`, `63/63` pruebas en `17` suites (`99.93%` líneas / `97.94%`+ ramas / `99.77%` funciones), **`80.63%` Stryker MSI** en `37` archivos mutados, `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `v1.1.0` verificado.
 
 ## [1.0.0] - 2026-12-19
@@ -80,3 +111,10 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Colector HTTPS REST vivo para Proxmox VE 8/9 y PBS 3/4 con pool de clientes `TargetClientPool`, detección HTTP `403` -> `FAIL_CLOSED` en CIS y consulta de tareas (`src/proxmox/liveCollector.ts`).
   - Cableado completo **`26/26`** tools MCP sin stubs `NOT_CONFIGURED` (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), arranque real `serve --stdio` (`StdioServerTransport`) y `serve --http` (`createStreamableHttpServer` *fail-closed* sin autenticación) en `src/cli.ts`, hoja única `src/version.ts`, despliegue hardened `docker-compose.yml` + `.env.example` y workflow `.github/workflows/release.yml` (GHCR + npm provenance).
   - Certificación completa `v1.0.0` GA QA-11X Enterprise en Docker offline: `26/26` requisitos EARS `PASS`, `54/54` pruebas en `15` suites (`99.95%` líneas / `98.42%` ramas / `100%` funciones), **`81.26%` Stryker MSI** (`2862` eliminados / `43` timeout en `34` archivos mutados), `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `7/6/3` verificado.
+
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.1...v2.0.0
+[1.2.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/releases/tag/v1.0.0

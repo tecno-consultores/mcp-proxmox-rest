@@ -3,30 +3,45 @@
 
 # 🛡️ Estrategia de Pruebas y Tablero (`TESTING.es.md`) — `@sinfallas/mcp-proxmox-rest`
 
-> 🌐 **Idioma:** [🇺🇸 English (Canónico)](TESTING.md) · **Español (Espejo)**
+> 🌐 **Idioma:** [🇬🇧 Read in English](TESTING.md) · **Español**
 
-- **Tier QA-11X:** `enterprise`
-- **Stack Objetivo:** `node-backend` (TypeScript 5.9+, Node.js `>= 20.19.0`, `pnpm`, Vitest, Stryker, ESLint security/sonarjs)
-- **Rule Zero:** Todas las pruebas, linters, análisis de mutación y escáneres estáticos se ejecutan en contenedores Docker efímeros non-root serializados (`--rm --restart=no --cap-drop=ALL --network none`).
+- **Nivel QA-11X:** `enterprise`
+- **Stack Objetivo:** `node-backend` (TypeScript 5.9+, Node.js `>= 20.19.0`, `pnpm`, Vitest, Stryker, ESLint security/sonarjs, ShellCheck, BATS, Trivy)
+- **Regla Cero:** Todas las pruebas, linters, corridas de mutación, pilas E2E Compose y escáneres estáticos se ejecutan en contenedores Docker efímeros no-root serializados (`--rm --restart=no --cap-drop=ALL`).
 
-## Matriz de Verificación (Release `v1.2.0` GA Certificado)
+## Matriz de Verificación (Lanzamiento `v2.0.0` — QA-11X Enterprise)
 
-| Capa / Invariante | Herramienta / Gate | Umbral Mínimo | Estado Actual |
+| Capa / Invariante | Herramientas / Compuerta | Umbral Mínimo | Estado Actual |
 | :--- | :--- | :--- | :--- |
-| L01 Estático y SAST | ESLint (`security`, `sonarjs`), `tsc --noEmit`, Trivy offline, STIG/OWASP | `0` warnings, `0` CRITICAL/HIGH/MEDIUM | ✅ PASS (`0` ESLint, `0` Trivy, `0` STIG/OWASP incl. `SEC-08` OSHP) |
-| L02 Complejidad y Tipos | `tsc --noEmit` (`strict: true`), ESLint `CC <= 5` y cognitiva `<= 5` | `CC <= 5`, Cognitiva `<= 5` | ✅ PASS (todos los `40` `src/*.ts`) |
-| L03 Cobertura Unitaria | Vitest + `@vitest/coverage-v8` (`perFile: true`, `*.test.ts` + `*.unit.ts`) | `>= 95%` líneas y ramas | ✅ PASS (`84/84` en `21` suites, `99.89%` líneas, `97.87%` ramas, `99.65%` funciones) |
-| L05 Contrato SDK MCP (`QA-CONTRACT-SDK-01`) | `InMemoryTransport` real + `Client` + `serve --http` (PEM y OIDC JWKS) | `28/28` tools cableadas + `5` perfiles + HTTP `401/403/200` | ✅ PASS (`tests/serverContract.test.ts`, `tests/httpTransport.test.ts`, `tests/liveRuntime.test.ts`, `tests/docsGrounding.unit.ts`) |
-| L08 Mutation Testing | Stryker (`@stryker-mutator/vitest-runner`) | `MSI >= 80%` | ✅ PASS (`81.14%` MSI en `39` archivos mutados; `docsGrounding` `83.63%`, `httpTransport` `81.48%`, `externalFetch` `79.62%`/`80.49%` cov) |
-| L12 Caos y Telemetría RED | `docker-compose.chaos.yml` (`make qa-chaos`), Prometheus `GET /metrics` | Métricas RED + resiliencia ante fallos | ✅ PASS (`tests/trimodalAndChaos.unit.ts`, `/metrics` `0.0.4` + recuperación de breaker tras tormenta 503) |
-| L13 Trimodal, Adversarial y Smoke `--prod` | `tests/fixtures/trimodalFixtures.ts`, `tests/adversarialSecurity.unit.ts`, `make qa-pack` | Virgen/Nominal/Degradado + cero fuga `devDependencies` | ✅ PASS (`tests/trimodalAndChaos.unit.ts`, `tests/adversarialSecurity.unit.ts`, smoke `.tgz` aislado `--prod`) |
-| Anti-Bloqueo CLI (`QA-CLI-TTY-01`) | `tests/cli.test.ts` + `tests/v110Features.test.ts` + smoke `dist/cli.js` | Ayuda + `exit(0)` en `<= 5s` | ✅ PASS (`< 50ms`, `doctor --live` + `docs_reachable`, `export-compliance` vivo, `SKILL.md`) |
-| Grafo AST, Spec y CALM | `./scripts/actualizar-grafos-graphify.sh`, `.agents/boundaries.json`, `validate_calm_architecture`, `certify_11x_gate` | `100%` `REQ` `MUST` activos `PASS` | ✅ PASS (`41/41` REQs `v1.2.0` `PASS`, CALM `8/7/3` `v1.2.0`, Grafo AST sincronizado) |
+| L01 Estático, Formato y SAST | Prettier (`TS`+`.mjs`+`YAML`+`JSON`), `tsc --noEmit`, ESLint (`security`, `sonarjs`, `--max-warnings 0`), Trivy offline/IaC/CVE, STIG/OWASP | `0` warnings, `0` CRITICAL/HIGH/MEDIUM | ✅ PASS (`0` ESLint, `0` Trivy HIGH/CRITICAL, `0` STIG/OWASP) |
+| L02 Complejidad y Fronteras | `tsc --noEmit` (`strict: true`), ESLint `CC <= 5` y cognitiva `<= 5`, Graphify AST + `.agents/boundaries.json` | `CC <= 5`, `0` ciclos, `0` violaciones de frontera | ✅ PASS (verificado por `./scripts/actualizar-grafos-graphify.sh`) |
+| L03 Unitarias, Paridad y Cobertura | Vitest + `@vitest/coverage-v8` (`perFile: true`, replay estricto 404 de 43 capturas reales, contrato `apidoc.js`, `docsDrift`) | `>= 95%` líneas, sentencias, ramas y funciones por archivo | ✅ PASS (`33/33` suites, `141/141` pruebas, `99.67%` líneas, `97.71%` ramas, `99.87%` funcs) |
+| L05 Contrato SDK MCP (`QA-CONTRACT-SDK-01`) | `InMemoryTransport` + `StreamableHTTPClientTransport` reales + Safe Mode v2 (`PlanStore`, `elicitInput`, código `stderr`) + OIDC JWKS | `28/28` herramientas + `5` perfiles + Zod estricto + HTTP `401/403/413/415/429/200` | ✅ PASS (`tests/serverContract.test.ts`, `tests/httpTransport.test.ts`, `tests/waveBSecurityAndSafeMode.test.ts`, `tests/integration/realHttpsTlsAndOidc.int.test.ts`) |
+| L06 E2E Real en Docker Compose y BDD | `./scripts/qa.sh e2e` (`docker compose config`, `Dockerfile` `USER 10001:10001`, contenedor replay TLS 1.3 real, `docker inspect`, `e2e-probe.mjs`, `test/run-bdd-feature.mjs test/api_test.feature`, prueba negativa sin inventario) | `100%` PASS + contenedor `healthy` / `ReadonlyRootfs` / `CapDrop=ALL` | ✅ PASS (16 aserciones BDD en vivo + SDK MCP E2E + prueba negativa) |
+| L07 Scripts Operativos y CLI | `./scripts/qa.sh bats` (ShellCheck + `tests/bats/scripts.bats`), `./scripts/qa.sh pack` (`.tgz` `--prod` aislado + stdio por symlink `.bin`) | `0` warnings ShellCheck, `100%` BATS y pack PASS | ✅ PASS (`8/8` BATS cubriendo `7/7` `scripts/*.sh`; smoke stdio `--prod` por symlink) |
+| L08 Pruebas de Mutación | Stryker (`@stryker-mutator/vitest-runner`) en `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**` | `MSI >= 80%` | ✅ PASS (`80.51%` MSI >= `80%`) |
+| L09 DAST HTTP Activo e Inyección de Prompt | `./scripts/qa.sh dast` (`test/dast-audit.mjs`), `tests/e2e/promptInjection.e2e.test.ts`, `ai-evals/promptfooconfig.yaml` + `test/promptfoo-mcp-provider.mjs` | `0` hallazgos DAST, `100%` bloqueos de prompt-injection y tool-poisoning | ✅ PASS (`403` Host forjado, `415`, `413`, `28/28` tool-poisoning + E2E real de prompt-injection) |
+| L12 Caos con Proxy TCP Real y Telemetría RED | `./scripts/qa.sh chaos` (`docker-compose.chaos.yml`, `tests/chaos/faultProxy.int.test.ts`, Prometheus `GET /metrics`) | Resiliencia ante latencia/stall/RST/corte + 4xx no abre breaker + sin rollback en UPID timeout + RED | ✅ PASS (`2/2` suites de caos, inyección real vía proxy TCP) |
+| Grafo AST, Specs y CALM | `./scripts/actualizar-grafos-graphify.sh`, `validate_calm_architecture`, `certify_11x_gate` | `100%` REQs `MUST` en `PASS`, CALM `12/11/3` válido | ✅ PASS (`REQ-001..REQ-080`, CALM `12/11/3` `v2.0.0`) |
 
-## Comandos de Verificación (Sin GNU `make` en Host — Solo Docker)
+## Evidencia Medida de Certificación `v2.0.0`
 
-- `./scripts/qa.sh all` (`lint`, `format`, `unit`, `chaos`, `pack`)
+> Completado a partir de la ejecución limpia en Docker previa al commit de `v2.0.0` (ver `CHANGELOG.es.md`).
+
+- **Unitarias y Cobertura (`./scripts/qa.sh unit`):** `33/33` suites, `141/141` pruebas PASS — `99.67%` líneas / `99.67%` sentencias / `97.71%` ramas / `99.87%` funciones (todos los archivos `>= 95%`).
+- **Mutación (`./scripts/qa.sh mutation`):** **`80.51%` MSI** (`>= 80%` PASS en el alcance ampliado `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**`).
+- **BATS (`./scripts/qa.sh bats`):** `8/8` pruebas PASS, `0` warnings ShellCheck (`7/7` `scripts/*.sh`).
+- **E2E Docker Compose (`./scripts/qa.sh e2e`):** PASS (config Compose, `Dockerfile` `USER 10001:10001`, replay TLS 1.3, `docker inspect`, sonda SDK MCP, `16` aserciones BDD en vivo, prueba negativa sin inventario).
+- **Caos (`./scripts/qa.sh chaos`):** PASS (`2/2` suites, proxy TCP de inyección de fallos + Prometheus RED).
+- **DAST y Pack (`./scripts/qa.sh dast && ./scripts/qa.sh pack`):** PASS.
+- **Seguridad (`./scripts/qa.sh security`):** PASS (`pnpm audit --prod` 0 high/critical, Trivy secretos offline 0 hallazgos, Trivy IaC/CVE 0 HIGH/CRITICAL).
+
+## Comandos de Verificación (Fuente Única de Verdad — Solo Docker)
+
+- `./scripts/qa.sh all` (`lint`, `format`, `unit`, `bats`, `dast`, `chaos`, `e2e`, `pack`)
 - `./scripts/qa.sh mutation`
 - `./scripts/qa.sh security`
 - `./scripts/actualizar-grafos-graphify.sh`
 - `./scripts/publicar-mcp.sh --dry-run --registry`
+- `validate_calm_architecture(architecturePath="architecture/mcp-proxmox-rest.calm.json")`
+- `certify_11x_gate(project_path=".")`

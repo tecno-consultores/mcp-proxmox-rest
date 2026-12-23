@@ -5,6 +5,7 @@
 
 - **Spec-ID:** SPEC-V010-FOUNDATION
 - **Status:** APPROVED
+- **Lifecycle:** IMPLEMENTED (`v0.1.0`)
 - **Origin:** FORWARD
 - **Scope:** `src/config/`, `src/security/`, `src/proxmox/`, `src/cli.ts`, `tests/`
 - **Updated:** 2026-12-19

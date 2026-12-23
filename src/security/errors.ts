@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Tecno Consultores
 
 export const EXIT_SUCCESS = 0;
-export const EXIT_RUNTIME = 1;
 export const EXIT_CONFIG = 2;
 export const EXIT_TRANSPORT = 4;
 export const EXIT_GUARDRAIL = 6;

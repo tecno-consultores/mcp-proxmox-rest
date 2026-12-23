@@ -91,7 +91,10 @@ async function main() {
     const healthEnv = health.structuredContent;
     assert(healthEnv?.ok === true, `Cluster health call failed: ${JSON.stringify(healthEnv)}`);
     assert(healthEnv.data?.quorate === true, 'Expected quorate=true from real PVE replay');
-    assert(healthEnv.data?.nodeCount === 3, `Expected nodeCount=3, got ${healthEnv.data?.nodeCount}`);
+    assert(
+      healthEnv.data?.nodeCount === 3,
+      `Expected nodeCount=3, got ${healthEnv.data?.nodeCount}`
+    );
 
     // Protected-tag VM 101 (tags: prod) MUST be blocked authoritatively even without params.tags
     const prodBlocked = await admin.client.callTool({
@@ -131,7 +134,10 @@ async function main() {
       },
     });
     const planData = planRes.structuredContent?.data ?? {};
-    assert(typeof planData.plan_id === 'string' && planData.plan_id.startsWith('plan_'), 'Expected plan_id');
+    assert(
+      typeof planData.plan_id === 'string' && planData.plan_id.startsWith('plan_'),
+      'Expected plan_id'
+    );
     assert(!('approvalCode' in planData), 'approvalCode MUST NOT appear in plan response');
     assert(!('signatureHex' in planData), 'signatureHex MUST NOT appear in plan response');
 

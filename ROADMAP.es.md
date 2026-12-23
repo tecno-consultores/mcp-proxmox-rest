@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# 🗺️ Roadmap Vivo — `@sinfallas/mcp-proxmox-rest`
+# 🗺️ Hoja de Ruta Viva — `@sinfallas/mcp-proxmox-rest`
 
-> 🌐 **Idioma:** [🇺🇸 English (Canónico)](ROADMAP.md) · **Español (Espejo)**
+> 🌐 **Idioma:** [🇬🇧 Read in English](ROADMAP.md) · **Español**
 >
-> **Política Patrón A (Roadmap Vivo):** registra únicamente hitos activos y planificados. Todos los hitos de `v1.0.0`, `v1.1.0` y `v1.2.0` (**Milestones 1–6**, `REQ-001..REQ-041`) completaron la certificación QA-11X Enterprise y se graduaron en [`CHANGELOG.es.md`](CHANGELOG.es.md).
+> **Política Patrón A (Hoja de Ruta Viva):** registra únicamente hitos activos y planificados. Todos los hitos `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1` y **`v2.0.0`** (**Olas 1–5**, `REQ-001..REQ-080`) completaron su certificación QA-11X Enterprise y se graduaron en [`CHANGELOG.es.md`](CHANGELOG.es.md).
 
-## Hitos Activos y Planificados (`v1.3.0+`)
+## Hitos Activos y Planificados (`v2.1.0+`)
 
-No hay hitos activos en cola posteriores a `v1.2.0`. Cualquier mejora futura post-`v1.2.0` requiere una nueva especificación EARS aprobada en [`docs/specs/features/`](docs/specs/features/) antes de ingresar al roadmap.
+No hay hitos activos en cola más allá de `v2.0.0`. Cualquier mejora futura (como graduar Proxmox Datacenter Manager `kind: 'pdm'` de solo lectura experimental a paridad completa con `apidoc.js` cuando estabilice su esquema) requerirá una nueva especificación EARS aprobada en [`docs/specs/features/`](docs/specs/features/) antes de entrar en la hoja de ruta.

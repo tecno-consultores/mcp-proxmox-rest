@@ -4,7 +4,6 @@
 export {
   EXIT_CONFIG,
   EXIT_GUARDRAIL,
-  EXIT_RUNTIME,
   EXIT_SUCCESS,
   EXIT_TRANSPORT,
   ProxmoxSecurityError,
@@ -20,7 +19,9 @@ export {
 } from './security/redactor.js';
 export { readSecureFileUtf8Sync, type SecureFileReadOptions } from './security/fileGuard.js';
 export {
+  isIpInCidr,
   isIpv4InCidr,
+  isIpv6InCidr,
   normalizeTlsFingerprint,
   validateTargetUrl,
   verifyTlsFingerprint,
@@ -217,7 +218,6 @@ export {
   type VmwareMigrationInput,
   type VmwareMigrationReport,
 } from './services/vmwareMigration.js';
-export { createWave2BRoHandlers, type RoHandlersDeps } from './mcp/roHandlers.js';
 export {
   assertTripleLockWriteGate,
   createSignedRemediationPlan,

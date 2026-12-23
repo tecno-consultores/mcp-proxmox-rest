@@ -19,13 +19,18 @@ const MAX_DATASTORES = 5;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 function normalizeFingerprint(raw) {
-  return raw.trim().toUpperCase().replaceAll(/[^0-9A-F]/g, '');
+  return raw
+    .trim()
+    .toUpperCase()
+    .replaceAll(/[^0-9A-F]/g, '');
 }
 
 function readTokenFile(tokenPath) {
   const raw = fs.readFileSync(tokenPath, 'utf8').trim();
   if (!raw.includes('=')) {
-    throw new Error('Token file must contain a single line formatted as "<token_id>=<token_secret>".');
+    throw new Error(
+      'Token file must contain a single line formatted as "<token_id>=<token_secret>".'
+    );
   }
   return raw;
 }
@@ -182,12 +187,18 @@ async function capturePve(state) {
 
   const resources = extractArray(state.captured.get('/api2/json/cluster/resources'));
   const guests = resources.filter(
-    (r) => (r?.type === 'qemu' || r?.type === 'lxc') && typeof r?.node === 'string' && typeof r?.vmid === 'number'
+    (r) =>
+      (r?.type === 'qemu' || r?.type === 'lxc') &&
+      typeof r?.node === 'string' &&
+      typeof r?.vmid === 'number'
   );
   for (const guest of guests.slice(0, MAX_GUEST_CONFIGS)) {
     const enc = encodeURIComponent(guest.node);
     await captureEndpoint(state, `/api2/json/nodes/${enc}/${guest.type}/${guest.vmid}/config`);
-    await captureEndpoint(state, `/api2/json/nodes/${enc}/${guest.type}/${guest.vmid}/firewall/options`);
+    await captureEndpoint(
+      state,
+      `/api2/json/nodes/${enc}/${guest.type}/${guest.vmid}/firewall/options`
+    );
   }
   for (const guest of guests.slice(0, MAX_SNAPSHOT_PROBES)) {
     const enc = encodeURIComponent(guest.node);
@@ -215,7 +226,9 @@ async function capturePbs(state) {
   }
 
   const datastores = extractArray(state.captured.get('/api2/json/admin/datastore'))
-    .map((d) => (typeof d?.name === 'string' ? d.name : typeof d?.store === 'string' ? d.store : ''))
+    .map((d) =>
+      typeof d?.name === 'string' ? d.name : typeof d?.store === 'string' ? d.store : ''
+    )
     .filter(Boolean);
 
   for (const ds of datastores.slice(0, MAX_DATASTORES)) {
@@ -279,9 +292,13 @@ async function main() {
       .update([...state.captured.keys()].sort().join('\n'))
       .digest('hex'),
   };
-  fs.writeFileSync(path.join(outDir, '_capture_meta.json'), `${JSON.stringify(summary, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  fs.writeFileSync(
+    path.join(outDir, '_capture_meta.json'),
+    `${JSON.stringify(summary, null, 2)}\n`,
+    {
+      mode: 0o600,
+    }
+  );
   console.log(JSON.stringify(summary, null, 2));
 }
 

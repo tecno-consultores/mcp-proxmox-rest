@@ -8,10 +8,17 @@ import {
   isOpenIngressFirewallRuleForPort,
   type FirewallRuleSummary,
 } from '../services/diagnostics.js';
+import {
+  asRecord,
+  toNumber as toNum,
+  toStringValue as toStr,
+  unwrapDataArray as unwrapArray,
+  unwrapDataObject as unwrapObject,
+} from '../util/coerce.js';
 import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
 import type { ProxmoxRestClient } from './restClient.js';
 
-export interface SafeGetResult {
+interface SafeGetResult {
   readonly ok: boolean;
   readonly forbidden: boolean;
   readonly circuitOpen?: boolean;
@@ -34,27 +41,6 @@ const PVE_NA_DIRECTIVES: readonly string[] = Object.freeze([
 const PBS_NA_DIRECTIVES: readonly string[] = Object.freeze(
   CIS_30_DIRECTIVES.filter((d) => d.domain !== 'PBS-BAK').map((d) => d.id)
 );
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-}
-
-function unwrapArray(payload: unknown): readonly Record<string, unknown>[] {
-  const data = asRecord(payload).data;
-  return Array.isArray(data) ? data.map(asRecord) : [];
-}
-
-function unwrapObject(payload: unknown): Record<string, unknown> {
-  return asRecord(asRecord(payload).data);
-}
-
-function toNum(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function toStr(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
 
 function classifyProbeError(err: unknown): SafeGetResult {
   if (err instanceof ProxmoxSecurityError && err.code === 'CIRCUIT_OPEN') {

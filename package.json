@@ -1,6 +1,6 @@
 {
   "name": "@sinfallas/mcp-proxmox-rest",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "mcpName": "io.github.tecno-consultores/mcp-proxmox-rest",
   "description": "Zero-trust standalone MCP server for Proxmox VE and Proxmox Backup Server (PBS) fleets over native HTTPS REST APIs with zero SSH, 30-directive CIS audit, Safe Mode, and opt-in Semaphore REST connector.",
   "keywords": [
@@ -63,9 +63,9 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
     "prepublishOnly": "pnpm run build",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
-    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --max-warnings 0",
-    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"*.{json,mjs,ts,yml,yaml}\" \".github/workflows/*.yml\"",
-    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"*.{json,mjs,ts,yml,yaml}\" \".github/workflows/*.yml\"",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/*.mjs\" \"test/**/*.mjs\" \"tests/e2e/*.mjs\" --max-warnings 0",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/*.mjs\" \"test/**/*.mjs\" \"tests/e2e/*.mjs\" \"*.{json,mjs,ts,yml,yaml}\" \".github/workflows/*.yml\"",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/*.mjs\" \"test/**/*.mjs\" \"tests/e2e/*.mjs\" \"*.{json,mjs,ts,yml,yaml}\" \".github/workflows/*.yml\"",
     "test": "pnpm run build && vitest run",
     "test:unit": "pnpm run build && vitest run --coverage",
     "test:mutation": "stryker run",

@@ -17,7 +17,7 @@ import {
 import { TargetCircuitBreaker, type CircuitSnapshot } from './circuitBreaker.js';
 
 export type RestAuthScheme = 'pve' | 'pbs' | 'pdm' | 'semaphore';
-export type RestHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+type RestHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 export interface RestFetchResponse {
   readonly status: number;

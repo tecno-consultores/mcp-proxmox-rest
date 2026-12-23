@@ -5,6 +5,7 @@
 
 - **Spec-ID:** SPEC-V101-LIVE-RUNTIME
 - **Status:** APPROVED
+- **Lifecycle:** IMPLEMENTED (`v1.0.0`; `REQ-025` CI deploy superseded by ADR-0006)
 - **Origin:** FORWARD
 - **Scope:** `src/proxmox/restClient.ts`, `src/proxmox/upidPoller.ts`, `src/proxmox/liveCollector.ts`, `src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`, `src/cli.ts`, `src/server.ts`, `src/mcp/httpTransport.ts`, `docker-compose.yml`, `.env.example`, `.github/workflows/release.yml`, `tests/`
 - **Updated:** 2026-12-19
@@ -31,5 +32,5 @@
 | REQ-022 | MUST | PASS | `src/proxmox/liveCollector.ts:L231` | `tests/liveCollector.test.ts:L206` | Live PVE 8/9 + PBS 3/4 collector (`88.13%` MSI) + all `21` RO/audit/plan/export handlers (`src/mcp/liveRoHandlers.ts`, `100%` coverage), HTTP `403` -> `FAIL_CLOSED` |
 | REQ-023 | MUST | PASS | `src/mcp/liveMutationHandlers.ts:L298` | `tests/liveRuntime.test.ts:L180` | Full `26/26` MCP tools wired end-to-end (zero `NOT_CONFIGURED` stubs); triple-lock Safe Mode, `dry_run=true` default, protected tags & `DESTRUCTIVE` blast-radius block |
 | REQ-024 | MUST | PASS | `src/runtime/bootstrap.ts:L331` | `tests/liveRuntime.test.ts:L550` | Live `serve --stdio` (`StdioServerTransport`) & `serve --http` (`createStreamableHttpServer`) via `src/cli.ts:runServeAsync`; fail-closed `PERMISSION_DENIED` when HTTP auth missing |
-| REQ-025 | SHOULD | PASS | `docker-compose.yml:L1` | `tests/liveRuntime.test.ts:L690` | Non-root UID `10001` read-only `docker-compose.yml`, `.env.example`, and `.github/workflows/release.yml` (GHCR + npm provenance); Trivy `0` HIGH/CRITICAL |
+| REQ-025 | SHOULD | PASS | `docker-compose.yml:L1`, `Dockerfile:L1`, `scripts/publicar-mcp.sh:L1` | `tests/liveRuntime.test.ts:L703` | Non-root `docker-compose.yml` & `.env.example` verified in real Compose E2E (`scripts/qa.sh e2e`); `.github/workflows/release.yml` formally superseded by ADR-0006 / REQ-032 (100% local Docker publish only) |
 | REQ-026 | MUST | PASS | `src/version.ts:L4` | `tests/liveRuntime.test.ts:L550` | Single leaf `PACKAGE_VERSION` source across `cli.ts`, `server.ts`, `httpTransport.ts`, `complianceExport.ts`; Graphify AST verified zero cycles |

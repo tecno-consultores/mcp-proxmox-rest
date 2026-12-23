@@ -3,6 +3,7 @@
 
 import { EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { redactString } from '../security/redactor.js';
+import { asRecord } from '../util/coerce.js';
 import type { ProxmoxRestClient } from './restClient.js';
 
 export interface UpidPollOptions {
@@ -63,10 +64,6 @@ export function resolveTaskTimeoutMs(rawEnvValue: string | undefined): number {
     return MIN_TASK_TIMEOUT_MS;
   }
   return Math.floor(parsed);
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function extractLogLines(payload: unknown): readonly string[] {
