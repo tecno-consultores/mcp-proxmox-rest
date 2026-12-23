@@ -44,7 +44,7 @@ function captureCli(argv: readonly string[], isTTY: boolean) {
 
 describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-TTY-01) and secret-flag block', () => {
   it('REQ-008: prints exact help and exits 0 in <= 5000ms on bare interactive TTY invocation', () => {
-    expect(CLI_SUBCOMMANDS).toHaveLength(9);
+    expect(CLI_SUBCOMMANDS).toHaveLength(10);
     const expectedHelp = [
       `@sinfallas/mcp-proxmox-rest v${CLI_VERSION}`,
       'Zero-trust standalone MCP server for Proxmox VE & PBS over HTTPS REST (0 SSH, 0 DB).',
@@ -79,7 +79,7 @@ describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-T
       node: process.version,
       zero_ssh: true,
       zero_external_db: true,
-      subcommands: 9,
+      subcommands: 10,
       inventory_status: 'NOT_CONFIGURED',
       targets: 0,
       missing_secret_envs: [],
@@ -187,9 +187,9 @@ describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-T
     expect(pwRes.err).toContain("'--password'");
   });
 
-  it('REQ-008: handles non-TTY bare invocation and unexpected IO errors cleanly', () => {
+  it('REQ-008 & REQ-050: handles non-TTY bare invocation as stdio serve and unexpected IO errors cleanly', () => {
     const bareNonTty = captureCli([], false);
-    expect(bareNonTty.code).toBe(EXIT_CONFIG);
+    expect(bareNonTty.code).toBe(EXIT_SUCCESS);
 
     let errOut = '';
     const errCode = runCli(['--version'], {

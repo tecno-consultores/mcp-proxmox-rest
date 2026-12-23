@@ -8,27 +8,62 @@ import type { ProxmoxRestClient } from './restClient.js';
 export interface UpidPollOptions {
   readonly maxPolls?: number;
   readonly pollIntervalMs?: number;
+  readonly timeoutMs?: number;
   readonly logLimit?: number;
+  readonly nowMs?: () => number;
   readonly sleepFn?: (ms: number) => Promise<void>;
 }
+
+export type UpidOutcome = 'ok' | 'warnings';
 
 export interface UpidPollResult {
   readonly upid: string;
   readonly node: string;
   readonly status: 'stopped';
   readonly exitstatus: string;
+  readonly outcome: UpidOutcome;
+  readonly warnings: readonly string[];
   readonly polls: number;
   readonly logs: readonly string[];
 }
 
-export const MAX_UPID_POLLS = 60;
-const DEFAULT_MAX_POLLS = 20;
-const DEFAULT_POLL_INTERVAL_MS = 1_000;
+export const MAX_UPID_POLLS = 600;
+export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
+export const MIN_TASK_TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_POLLS = 120;
+const BASE_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 10_000;
 const DEFAULT_LOG_LIMIT = 50;
+const UPID_NODE_RE = /^UPID:([^:\s]+):/;
+const WARNINGS_EXIT_RE = /^WARNINGS:\s*\d+$/;
 
 /* v8 ignore next 2 */
 const DEFAULT_SLEEP: (ms: number) => Promise<void> = (ms) =>
   new Promise((resolve) => setTimeout(resolve, ms));
+
+/* v8 ignore next */
+const DEFAULT_NOW: () => number = () => Date.now();
+
+export function extractNodeFromUpid(upid: string): string | null {
+  const match = UPID_NODE_RE.exec(upid.trim());
+  const node = match?.[1];
+  return node !== undefined && node.length > 0 ? node : null;
+}
+
+export function isWarningExitStatus(exitstatus: string): boolean {
+  return WARNINGS_EXIT_RE.test(exitstatus.trim());
+}
+
+export function resolveTaskTimeoutMs(rawEnvValue: string | undefined): number {
+  if (rawEnvValue === undefined || rawEnvValue.trim() === '') {
+    return DEFAULT_TASK_TIMEOUT_MS;
+  }
+  const parsed = Number(rawEnvValue);
+  if (!Number.isFinite(parsed) || parsed < MIN_TASK_TIMEOUT_MS) {
+    return MIN_TASK_TIMEOUT_MS;
+  }
+  return Math.floor(parsed);
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -72,17 +107,62 @@ interface UpidAttemptSpec {
 
 interface ResolvedPollSettings {
   readonly maxPolls: number;
-  readonly pollIntervalMs: number;
+  readonly fixedIntervalMs?: number;
+  readonly timeoutMs: number;
   readonly logLimit: number;
+  readonly nowMs: () => number;
   readonly sleepFn: (ms: number) => Promise<void>;
+}
+
+function clampBound(value: number | undefined, fallback: number, max: number): number {
+  return Math.min(Math.max(1, value ?? fallback), max);
+}
+
+function resolveFixedInterval(pollIntervalMs: number | undefined): Partial<ResolvedPollSettings> {
+  return pollIntervalMs !== undefined ? { fixedIntervalMs: Math.max(0, pollIntervalMs) } : {};
 }
 
 function resolvePollSettings(options: UpidPollOptions): ResolvedPollSettings {
   return {
-    maxPolls: Math.min(Math.max(1, options.maxPolls ?? DEFAULT_MAX_POLLS), MAX_UPID_POLLS),
-    pollIntervalMs: Math.max(0, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS),
-    logLimit: Math.min(Math.max(1, options.logLimit ?? DEFAULT_LOG_LIMIT), 100),
+    maxPolls: clampBound(options.maxPolls, DEFAULT_MAX_POLLS, MAX_UPID_POLLS),
+    ...resolveFixedInterval(options.pollIntervalMs),
+    timeoutMs: Math.max(1, options.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS),
+    logLimit: clampBound(options.logLimit, DEFAULT_LOG_LIMIT, 100),
+    nowMs: options.nowMs ?? DEFAULT_NOW,
     sleepFn: options.sleepFn ?? DEFAULT_SLEEP,
+  };
+}
+
+function computePollDelayMs(settings: ResolvedPollSettings, attempt: number): number {
+  if (settings.fixedIntervalMs !== undefined) {
+    return settings.fixedIntervalMs;
+  }
+  const shift = Math.min(attempt - 1, 4);
+  return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** shift);
+}
+
+function classifyStoppedExit(
+  spec: UpidAttemptSpec,
+  exitstatus: string,
+  logs: readonly string[]
+): UpidPollResult {
+  const isWarning = isWarningExitStatus(exitstatus);
+  if (exitstatus !== 'OK' && !isWarning) {
+    throw new ProxmoxSecurityError(
+      'TRANSPORT_ERROR',
+      `UPID task '${spec.upid}' failed with exitstatus '${redactString(exitstatus)}'.`,
+      EXIT_TRANSPORT
+    );
+  }
+  return {
+    upid: spec.upid,
+    node: spec.node,
+    status: 'stopped',
+    exitstatus,
+    outcome: isWarning ? 'warnings' : 'ok',
+    warnings: isWarning ? [`UPID task '${spec.upid}' completed with ${exitstatus}.`] : [],
+    polls: spec.attempt,
+    logs,
   };
 }
 
@@ -101,21 +181,43 @@ async function checkSingleUpidAttempt(
   }
   const exitstatus = typeof data.exitstatus === 'string' ? data.exitstatus : 'UNKNOWN';
   const logs = await fetchRedactedUpidLogs(client, spec.node, spec.upid, spec.logLimit);
-  if (exitstatus !== 'OK') {
-    throw new ProxmoxSecurityError(
-      'TRANSPORT_ERROR',
-      `UPID task '${spec.upid}' failed with exitstatus '${redactString(exitstatus)}'.`,
-      EXIT_TRANSPORT
-    );
+  return classifyStoppedExit(spec, exitstatus, logs);
+}
+
+async function waitBetweenPolls(
+  settings: ResolvedPollSettings,
+  startedAt: number,
+  attempt: number
+): Promise<boolean> {
+  if (attempt >= settings.maxPolls || settings.nowMs() - startedAt >= settings.timeoutMs) {
+    return false;
   }
-  return {
-    upid: spec.upid,
-    node: spec.node,
-    status: 'stopped',
-    exitstatus,
-    polls: spec.attempt,
-    logs,
-  };
+  await settings.sleepFn(computePollDelayMs(settings, attempt));
+  return true;
+}
+
+async function runPollLoop(
+  client: ProxmoxRestClient,
+  effectiveNode: string,
+  upid: string,
+  settings: ResolvedPollSettings
+): Promise<UpidPollResult | null> {
+  const startedAt = settings.nowMs();
+  for (let attempt = 1; attempt <= settings.maxPolls; attempt += 1) {
+    const completed = await checkSingleUpidAttempt(client, {
+      node: effectiveNode,
+      upid,
+      attempt,
+      logLimit: settings.logLimit,
+    });
+    if (completed !== null) {
+      return completed;
+    }
+    if (!(await waitBetweenPolls(settings, startedAt, attempt))) {
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function pollUpidTask(
@@ -124,24 +226,14 @@ export async function pollUpidTask(
   upid: string,
   options: UpidPollOptions = {}
 ): Promise<UpidPollResult> {
-  const settings = resolvePollSettings(options);
-  for (let attempt = 1; attempt <= settings.maxPolls; attempt += 1) {
-    const completed = await checkSingleUpidAttempt(client, {
-      node,
-      upid,
-      attempt,
-      logLimit: settings.logLimit,
-    });
-    if (completed !== null) {
-      return completed;
-    }
-    if (attempt < settings.maxPolls) {
-      await settings.sleepFn(settings.pollIntervalMs);
-    }
+  const effectiveNode = extractNodeFromUpid(upid) ?? node;
+  const completed = await runPollLoop(client, effectiveNode, upid, resolvePollSettings(options));
+  if (completed !== null) {
+    return completed;
   }
   throw new ProxmoxSecurityError(
-    'TRANSPORT_ERROR',
-    `UPID task '${upid}' timed out after ${settings.maxPolls} poll(s).`,
+    'UPID_TIMEOUT',
+    `UPID task '${upid}' timed out after polling node '${effectiveNode}'; task may still be running.`,
     EXIT_TRANSPORT
   );
 }

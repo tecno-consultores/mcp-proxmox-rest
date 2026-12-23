@@ -29,6 +29,7 @@ export class TargetCircuitBreaker {
   private state: CircuitState = 'CLOSED';
   private consecutiveFailures = 0;
   private openedAtMs: number | null = null;
+  private probeInFlight = false;
 
   public constructor(targetId: string, options: CircuitBreakerOptions = {}) {
     this.targetId = targetId;
@@ -56,20 +57,41 @@ export class TargetCircuitBreaker {
         EXIT_TRANSPORT
       );
     }
+    this.acquireHalfOpenProbe();
   }
 
   public recordSuccess(): void {
+    this.probeInFlight = false;
     this.state = 'CLOSED';
     this.consecutiveFailures = 0;
     this.openedAtMs = null;
   }
 
   public recordFailure(): void {
+    this.probeInFlight = false;
     this.consecutiveFailures += 1;
     if (this.state === 'HALF_OPEN' || this.consecutiveFailures >= this.failureThreshold) {
       this.state = 'OPEN';
       this.openedAtMs = this.now();
     }
+  }
+
+  public releaseProbe(): void {
+    this.probeInFlight = false;
+  }
+
+  private acquireHalfOpenProbe(): void {
+    if (this.state !== 'HALF_OPEN') {
+      return;
+    }
+    if (this.probeInFlight) {
+      throw new ProxmoxSecurityError(
+        'CIRCUIT_OPEN',
+        `Circuit breaker HALF_OPEN probe already in flight for target '${this.targetId}'.`,
+        EXIT_TRANSPORT
+      );
+    }
+    this.probeInFlight = true;
   }
 
   private refreshState(): void {
@@ -78,6 +100,7 @@ export class TargetCircuitBreaker {
     }
     if (this.now() - this.openedAtMs >= this.cooldownMs) {
       this.state = 'HALF_OPEN';
+      this.probeInFlight = false;
     }
   }
 }

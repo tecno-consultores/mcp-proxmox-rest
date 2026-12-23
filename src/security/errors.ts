@@ -18,6 +18,8 @@ export type SecurityErrorCode =
   | 'TLS_PIN_MISMATCH'
   | 'INVALID_CONFIG'
   | 'CIRCUIT_OPEN'
+  | 'UPID_TIMEOUT'
+  | 'APPROVAL_UNAVAILABLE'
   | 'TRANSPORT_ERROR';
 
 export class ProxmoxSecurityError extends Error {

@@ -18,7 +18,11 @@ import {
   type ApprovalMode,
   type SafeModeCallbacks,
 } from '../proxmox/safeMode.js';
-import type { UpidPollOptions } from '../proxmox/upidPoller.js';
+import {
+  DEFAULT_TASK_TIMEOUT_MS,
+  resolveTaskTimeoutMs,
+  type UpidPollOptions,
+} from '../proxmox/upidPoller.js';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import {
@@ -27,6 +31,7 @@ import {
   type ToolsetProfileName,
 } from '../security/rbac.js';
 import { SemaphoreRestClient, type SemaphoreFetchFn } from '../semaphore/client.js';
+import { createSafeNvdFetchFn, type CveCheckOptions } from '../services/cveMatcher.js';
 import { ProxmoxDocsCache } from '../services/docsGrounding.js';
 import { createProxmoxMcpServer, type ToolHandlerFn } from '../server.js';
 import { createRuntimeSecurityState, type RuntimeSecurityState } from './securityState.js';
@@ -40,6 +45,8 @@ export interface RuntimeConfig {
   readonly allowWrites: boolean;
   readonly approvalMode: ApprovalMode;
   readonly offline: boolean;
+  readonly nvdEnabled?: boolean;
+  readonly taskTimeoutMs?: number;
   readonly allowedCidrs?: readonly string[];
   readonly planSigningSecret: string;
   readonly semaphoreClient?: SemaphoreRestClient;
@@ -221,6 +228,8 @@ function resolvePlanSigningSecret(env: EnvMap): string {
 
 export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConfig {
   const offline = nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true';
+  const nvdEnabled = nonEmptyEnv(env, 'PROXMOX_NVD_ENABLED') === 'true';
+  const taskTimeoutMs = resolveTaskTimeoutMs(nonEmptyEnv(env, 'PROXMOX_TASK_TIMEOUT_MS'));
   const httpAuditLogFile = nonEmptyEnv(env, 'PROXMOX_HTTP_AUDIT_LOG_FILE');
   return {
     inventory: loadOptionalInventory(env),
@@ -228,6 +237,8 @@ export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConf
     allowWrites: nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true',
     approvalMode: parseApprovalMode(nonEmptyEnv(env, 'PROXMOX_APPROVAL_MODE')),
     offline,
+    nvdEnabled,
+    taskTimeoutMs,
     planSigningSecret: resolvePlanSigningSecret(env),
     httpHost: nonEmptyEnv(env, 'PROXMOX_HTTP_HOST') ?? '127.0.0.1',
     httpPort: parseHttpPort(nonEmptyEnv(env, 'PROXMOX_HTTP_PORT')),
@@ -273,12 +284,23 @@ function buildListTargetsHandler(clientPool: TargetClientPool): ToolHandlerFn {
   };
 }
 
+function resolveDefaultPollOptions(
+  config: RuntimeConfig,
+  override?: UpidPollOptions
+): UpidPollOptions {
+  return {
+    timeoutMs: config.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    ...override,
+  };
+}
+
 function buildWave3RuntimeHandlers(
   config: RuntimeConfig,
   clientPool: TargetClientPool,
   deps: FullRuntimeHandlersDeps,
   securityState: RuntimeSecurityState
 ): Record<string, ToolHandlerFn> {
+  const pollOptions = resolveDefaultPollOptions(config, deps.pollOptions);
   return createWave3Handlers({
     planSigningSecret: config.planSigningSecret,
     approvalMode: config.approvalMode,
@@ -289,12 +311,22 @@ function buildWave3RuntimeHandlers(
         clientPool,
         plan,
         params,
-        ...(deps.pollOptions ? { pollOptions: deps.pollOptions } : {}),
+        pollOptions,
       }),
     ...(config.semaphoreClient ? { semaphoreClient: config.semaphoreClient } : {}),
     ...(deps.safeModeCallbacks ? { safeModeCallbacks: deps.safeModeCallbacks } : {}),
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   });
+}
+
+function buildCveOptions(config: RuntimeConfig): CveCheckOptions {
+  if (config.nvdEnabled !== true || config.offline) {
+    return { offlineMode: config.offline };
+  }
+  return {
+    offlineMode: false,
+    fetchNvdFn: createSafeNvdFetchFn({ offlineMode: false }),
+  };
 }
 
 function buildLiveRoDeps(
@@ -304,7 +336,7 @@ function buildLiveRoDeps(
 ) {
   return {
     clientPool,
-    cveOptions: { offlineMode: config.offline },
+    cveOptions: buildCveOptions(config),
     docsCache: deps.docsCache ?? new ProxmoxDocsCache(),
     docsOffline: config.offline,
     ...(deps.docsFetchFn ? { docsFetchFn: deps.docsFetchFn } : {}),
@@ -334,7 +366,7 @@ export function createFullRuntimeHandlers(
   const liveRo = createLiveRoHandlers(buildLiveRoDeps(config, clientPool, deps));
   const liveMutations = createLiveMutationHandlers({
     clientPool,
-    ...(deps.pollOptions ? { pollOptions: deps.pollOptions } : {}),
+    pollOptions: resolveDefaultPollOptions(config, deps.pollOptions),
   });
   return {
     proxmox_list_targets: buildListTargetsHandler(clientPool),

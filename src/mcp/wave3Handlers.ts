@@ -121,17 +121,29 @@ function buildSafeExecutionRequest(params: Record<string, unknown>, deps: Wave3H
   };
 }
 
+function formatSafeApplySummary(
+  planId: string,
+  receipt: Awaited<ReturnType<typeof executeSafeModePlan>>
+): string {
+  if (receipt.applied === true) {
+    return `Applied plan ${planId} and verified post-fix (snapshot ${receipt.snapshotId}).`;
+  }
+  if (receipt.applied === 'unknown') {
+    return `Plan ${planId} status UNKNOWN after UPID poll timeout (automatic rollback skipped; inspect manually).`;
+  }
+  return `Rolled back plan ${planId} to ${receipt.snapshotId}.`;
+}
+
 function formatSafeApplyEnvelope(
   planId: string,
   receipt: Awaited<ReturnType<typeof executeSafeModePlan>>
 ): ToolOutputEnvelope {
+  const ok = receipt.applied === true;
   return {
-    ok: receipt.applied,
+    ok,
     tool: 'proxmox_apply_planned_change',
-    status: receipt.applied ? 'OK' : 'ERROR',
-    summary: receipt.applied
-      ? `Applied plan ${planId} and verified post-fix (snapshot ${receipt.snapshotId}).`
-      : `Rolled back plan ${planId} to ${receipt.snapshotId}.`,
+    status: ok ? 'OK' : 'ERROR',
+    summary: formatSafeApplySummary(planId, receipt),
     data: receipt as unknown as Record<string, unknown>,
     warnings: [...receipt.warnings],
   };

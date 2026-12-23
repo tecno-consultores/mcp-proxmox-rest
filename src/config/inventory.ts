@@ -89,11 +89,22 @@ const DEFAULT_PORTS: Readonly<Record<ProxmoxTargetKind, number>> = Object.freeze
   pdm: 8443,
 });
 
+function assertNoPortConflict(explicitPort: number | undefined, urlPort: string): void {
+  if (explicitPort !== undefined && urlPort !== '' && Number(urlPort) !== explicitPort) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Conflicting explicit port (${explicitPort}) vs host URL port (${urlPort}).`,
+      EXIT_CONFIG
+    );
+  }
+}
+
 function resolveTargetPort(
   kind: ProxmoxTargetKind,
   explicitPort: number | undefined,
   urlPort: string
 ): number {
+  assertNoPortConflict(explicitPort, urlPort);
   if (explicitPort !== undefined) {
     return explicitPort;
   }
@@ -134,6 +145,20 @@ function buildFleetTarget(raw: z.infer<typeof RawTargetSchema>): FleetTarget {
   };
 }
 
+function assertUniqueTargetIds(targets: readonly z.infer<typeof RawTargetSchema>[]): void {
+  const seen = new Set<string>();
+  for (const target of targets) {
+    if (seen.has(target.id)) {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        `Duplicate target id '${target.id}' in fleet inventory.`,
+        EXIT_CONFIG
+      );
+    }
+    seen.add(target.id);
+  }
+}
+
 export function parseFleetInventoryContent(rawContent: string): FleetInventory {
   let parsed: unknown;
   try {
@@ -154,6 +179,7 @@ export function parseFleetInventoryContent(rawContent: string): FleetInventory {
       EXIT_CONFIG
     );
   }
+  assertUniqueTargetIds(validated.data.targets);
   return { targets: Object.freeze(validated.data.targets.map(buildFleetTarget)) };
 }
 

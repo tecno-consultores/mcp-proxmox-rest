@@ -5,6 +5,7 @@ import type * as tls from 'node:tls';
 import { Agent, buildConnector, fetch as undiciFetch, type Dispatcher } from 'undici';
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
+import { readStreamBounded } from '../security/externalFetch.js';
 import { redactString } from '../security/redactor.js';
 import {
   validateTargetUrl,
@@ -19,6 +20,7 @@ export type RestHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface RestFetchResponse {
   readonly status: number;
   readonly ok: boolean;
+  readonly body?: ReadableStream<Uint8Array> | null;
   readonly text: () => Promise<string>;
 }
 
@@ -128,9 +130,34 @@ export function createPinnedTlsDispatcher(expectedFingerprint?: string): Dispatc
   });
 }
 
+export function resolveTargetOrigin(target: Pick<FleetTarget, 'host' | 'port'>): string {
+  const url = new URL(target.host);
+  url.port = String(target.port);
+  return url.origin;
+}
+
 function buildApiUrl(baseOrigin: string, apiPath: string): string {
   const normalized = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   return `${baseOrigin}${normalized}`;
+}
+
+async function readResponseBounded(
+  response: RestFetchResponse,
+  maxBytes: number,
+  controller: AbortController
+): Promise<string> {
+  if (response.body !== undefined && response.body !== null) {
+    return readStreamBounded(response.body, maxBytes, controller);
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new ProxmoxSecurityError(
+      'RESPONSE_TOO_LARGE',
+      `Target response exceeded ${maxBytes} bytes.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return text;
 }
 
 function parseJsonPayload(bodyText: string, status: number): unknown {
@@ -208,7 +235,7 @@ export class ProxmoxRestClient {
   }
 
   public async getText(apiPath: string, maxBytes = 8 * 1024 * 1024): Promise<string> {
-    const targetUrl = buildApiUrl(this.target.host, apiPath);
+    const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
     validateTargetUrl(targetUrl, this.config.urlPolicy);
     this.config.breaker.assertCanExecute();
     return this.executeTextRequest(targetUrl, maxBytes);
@@ -237,11 +264,55 @@ export class ProxmoxRestClient {
     apiPath: string,
     body?: Readonly<Record<string, unknown>>
   ): Promise<unknown> {
-    const targetUrl = buildApiUrl(this.target.host, apiPath);
+    const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
     validateTargetUrl(targetUrl, this.config.urlPolicy);
     this.config.breaker.assertCanExecute();
     const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
     return this.executeRequest(method, targetUrl, serializedBody);
+  }
+
+  private async fetchWithTimeout(
+    targetUrl: string,
+    init: Omit<Parameters<RestFetchFn>[1], 'signal' | 'dispatcher'>,
+    maxBytes: number
+  ): Promise<{ status: number; ok: boolean; bodyText: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error('Request timed out')),
+      this.config.timeoutMs
+    );
+    try {
+      const response = await this.config.fetchFn(targetUrl, {
+        ...init,
+        signal: controller.signal,
+        dispatcher: this.dispatcher,
+      });
+      const bodyText = await readResponseBounded(response, maxBytes, controller);
+      return { status: response.status, ok: response.ok, bodyText };
+    } catch (error) {
+      if (error instanceof ProxmoxSecurityError && error.code === 'RESPONSE_TOO_LARGE') {
+        this.config.breaker.releaseProbe();
+        throw error;
+      }
+      this.config.breaker.recordFailure();
+      throw toRedactedTransportError(error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private handleHttpFailure(status: number, bodyText: string): never {
+    if (status >= 500) {
+      this.config.breaker.recordFailure();
+    } else {
+      this.config.breaker.recordSuccess();
+    }
+    const safeSnippet = redactString(bodyText.slice(0, 200));
+    throw new ProxmoxSecurityError(
+      'TRANSPORT_ERROR',
+      `HTTP ${status} from target '${this.target.id}': ${safeSnippet}`,
+      EXIT_TRANSPORT
+    );
   }
 
   private async executeRequest(
@@ -254,47 +325,37 @@ export class ProxmoxRestClient {
       Accept: 'application/json',
       ...(serializedBody !== undefined ? { 'Content-Type': 'application/json' } : {}),
     };
-    try {
-      const response = await this.config.fetchFn(targetUrl, {
+    const { status, ok, bodyText } = await this.fetchWithTimeout(
+      targetUrl,
+      {
         method,
         headers,
         redirect: 'error',
         ...(serializedBody !== undefined ? { body: serializedBody } : {}),
-        signal: AbortSignal.timeout(this.config.timeoutMs),
-        dispatcher: this.dispatcher,
-      });
-      const bodyText = await response.text();
-      return this.handleHttpResponse(response.status, response.ok, bodyText);
-    } catch (error) {
-      this.config.breaker.recordFailure();
-      throw toRedactedTransportError(error);
-    }
+      },
+      MAX_JSON_RESPONSE_BYTES
+    );
+    return this.handleHttpResponse(status, ok, bodyText);
   }
 
   private handleHttpResponse(status: number, ok: boolean, bodyText: string): unknown {
     if (!ok) {
-      const safeSnippet = redactString(bodyText.slice(0, 200));
-      throw new ProxmoxSecurityError(
-        'TRANSPORT_ERROR',
-        `HTTP ${status} from target '${this.target.id}': ${safeSnippet}`,
-        EXIT_TRANSPORT
-      );
+      this.handleHttpFailure(status, bodyText);
     }
-    if (Buffer.byteLength(bodyText, 'utf8') > MAX_JSON_RESPONSE_BYTES) {
-      throw new ProxmoxSecurityError(
-        'TRANSPORT_ERROR',
-        `JSON response from target '${this.target.id}' exceeded ${MAX_JSON_RESPONSE_BYTES} bytes.`,
-        EXIT_TRANSPORT
-      );
+    try {
+      const payload = parseJsonPayload(bodyText, status);
+      this.config.breaker.recordSuccess();
+      return payload;
+    } catch (error) {
+      this.config.breaker.recordFailure();
+      throw error;
     }
-    const payload = parseJsonPayload(bodyText, status);
-    this.config.breaker.recordSuccess();
-    return payload;
   }
 
   private async executeTextRequest(targetUrl: string, maxBytes: number): Promise<string> {
-    try {
-      const response = await this.config.fetchFn(targetUrl, {
+    const { status, ok, bodyText } = await this.fetchWithTimeout(
+      targetUrl,
+      {
         method: 'GET',
         redirect: 'error',
         headers: {
@@ -302,37 +363,11 @@ export class ProxmoxRestClient {
           Accept: 'text/javascript, text/plain, */*',
           'Accept-Encoding': 'gzip',
         },
-        signal: AbortSignal.timeout(this.config.timeoutMs),
-        dispatcher: this.dispatcher,
-      });
-      const bodyText = await response.text();
-      return this.handleTextResponse(response.status, response.ok, bodyText, maxBytes);
-    } catch (error) {
-      this.config.breaker.recordFailure();
-      throw toRedactedTransportError(error);
-    }
-  }
-
-  private handleTextResponse(
-    status: number,
-    ok: boolean,
-    bodyText: string,
-    maxBytes: number
-  ): string {
+      },
+      maxBytes
+    );
     if (!ok) {
-      const safeSnippet = redactString(bodyText.slice(0, 200));
-      throw new ProxmoxSecurityError(
-        'TRANSPORT_ERROR',
-        `HTTP ${status} from target '${this.target.id}': ${safeSnippet}`,
-        EXIT_TRANSPORT
-      );
-    }
-    if (Buffer.byteLength(bodyText, 'utf8') > maxBytes) {
-      throw new ProxmoxSecurityError(
-        'RESPONSE_TOO_LARGE',
-        `Target response exceeded ${maxBytes} bytes.`,
-        EXIT_GUARDRAIL
-      );
+      this.handleHttpFailure(status, bodyText);
     }
     this.config.breaker.recordSuccess();
     return bodyText;

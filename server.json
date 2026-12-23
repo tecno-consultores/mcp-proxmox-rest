@@ -16,6 +16,16 @@
       "identifier": "@sinfallas/mcp-proxmox-rest",
       "version": "1.2.1",
       "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        },
+        {
+          "type": "named",
+          "name": "--stdio"
+        }
+      ],
       "transport": {
         "type": "stdio"
       },

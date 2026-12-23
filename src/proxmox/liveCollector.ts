@@ -19,6 +19,7 @@ import type {
 import { collectLiveCisForTarget, safeProbeJson } from './liveCisCollector.js';
 import { normalizePagination } from './readonlyGuard.js';
 import { ProxmoxRestClient, type ProxmoxRestClientOptions } from './restClient.js';
+import { extractNodeFromUpid, isWarningExitStatus } from './upidPoller.js';
 
 export interface TargetClientPoolOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -175,8 +176,18 @@ function extractQuorum(statusEntries: readonly Record<string, unknown>[]): boole
   return cluster.quorate === 1;
 }
 
-function countFailedTasks(tasks: readonly Record<string, unknown>[]): number {
-  return tasks.filter((t) => typeof t.status === 'string' && t.status !== 'OK').length;
+function isTaskFailedWithinWindow(task: Record<string, unknown>, cutoffSec: number): boolean {
+  const status = task.status;
+  if (typeof status !== 'string' || status === 'OK' || isWarningExitStatus(status)) {
+    return false;
+  }
+  const ts = toNumber(task.endtime, toNumber(task.starttime, 0));
+  return ts === 0 || ts >= cutoffSec;
+}
+
+function countFailedTasks(tasks: readonly Record<string, unknown>[], nowMs: number): number {
+  const cutoffSec = Math.floor((nowMs - DAY_MS) / 1000);
+  return tasks.filter((t) => isTaskFailedWithinWindow(t, cutoffSec)).length;
 }
 
 function mapWorkloadSnapshotEntry(
@@ -259,7 +270,7 @@ async function collectPveFleetSnapshot(
   return {
     quorate: extractQuorum(unwrapDataArray(clusterRes.payload)),
     nodes,
-    failedTaskCount: countFailedTasks(unwrapDataArray(tasksRes.payload)),
+    failedTaskCount: countFailedTasks(unwrapDataArray(tasksRes.payload), nowMs),
     ...(extras.cephHealth !== undefined ? { cephHealth: extras.cephHealth } : {}),
     storagePools,
     disks: extras.disks,
@@ -328,7 +339,7 @@ async function collectPbsFleetSnapshot(
   return {
     quorate: true,
     nodes: [],
-    failedTaskCount: countFailedTasks(unwrapDataArray(tasksRes.payload)),
+    failedTaskCount: countFailedTasks(unwrapDataArray(tasksRes.payload), nowMs),
     storagePools: [],
     disks: [],
     workloads: [],
@@ -494,11 +505,32 @@ export interface TaskLogsQueryOptions {
   readonly upid?: string;
 }
 
-function resolveTaskNode(target: FleetTarget, explicitNode?: string): string {
-  if (explicitNode !== undefined && explicitNode.trim() !== '') {
-    return explicitNode.trim();
+async function discoverFirstPveNode(client: ProxmoxRestClient): Promise<string> {
+  const nodesRes = await safeProbeJson(client, '/api2/json/nodes');
+  const firstNode = unwrapDataArray(nodesRes.payload).find(
+    (row) => typeof row.node === 'string' && row.node.trim() !== ''
+  );
+  return firstNode !== undefined ? String(firstNode.node) : 'pve';
+}
+
+function resolveExplicitOrUpidNode(query: TaskLogsQueryOptions): string | null {
+  const explicit = query.node?.trim() ?? '';
+  if (explicit !== '') {
+    return explicit;
   }
-  return target.kind === 'pbs' ? 'localhost' : 'pve';
+  return query.upid !== undefined ? extractNodeFromUpid(query.upid) : null;
+}
+
+async function resolveTaskNode(
+  client: ProxmoxRestClient,
+  target: FleetTarget,
+  query: TaskLogsQueryOptions
+): Promise<string> {
+  const direct = resolveExplicitOrUpidNode(query);
+  if (direct !== null) {
+    return direct;
+  }
+  return target.kind === 'pbs' ? 'localhost' : discoverFirstPveNode(client);
 }
 
 export async function collectLiveTaskLogs(
@@ -506,7 +538,7 @@ export async function collectLiveTaskLogs(
   target: FleetTarget,
   query: TaskLogsQueryOptions = {}
 ): Promise<TaskLogsCollection> {
-  const node = resolveTaskNode(target, query.node);
+  const node = await resolveTaskNode(client, target, query);
   const { limit } = normalizePagination(query.limit, 0);
   const base = `/api2/json/nodes/${encodeURIComponent(node)}/tasks`;
   const tasksRes = await client.getJson(`${base}?limit=${limit}`);

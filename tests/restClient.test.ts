@@ -114,12 +114,19 @@ describe('REQ-001, REQ-004, REQ-005 & REQ-010: zero-SSH HTTPS REST client', () =
       }
       if (call === 2) {
         return {
+          status: 503,
+          ok: false,
+          text: async () => `Upstream error Bearer secret-503 ${'z'.repeat(300)}`,
+        };
+      }
+      if (call === 3) {
+        return {
           status: 200,
           ok: true,
           text: async () => `<html>Bearer secret-html-token ${'y'.repeat(300)}</html>`,
         };
       }
-      if (call === 3) {
+      if (call === 4) {
         throw new Error('ECONNREFUSED Bearer raw-net-secret');
       }
       throw 'raw-string-error Bearer hidden-tok' as unknown as Error;
@@ -140,6 +147,12 @@ describe('REQ-001, REQ-004, REQ-005 & REQ-010: zero-SSH HTTPS REST client', () =
       expect(secErr.message).toMatch(/HTTP 401 from target 'pve-lab-01': Denied \[REDACTED\]/);
       expect(secErr.message.length).toBeLessThan(260);
     }
+    // 4xx does NOT trip circuit breaker (REQ-054)
+    expect(client.getCircuitSnapshot().consecutiveFailures).toBe(0);
+
+    await expect(client.getJson('/api2/json/cluster/status')).rejects.toThrowError(
+      /HTTP 503 from target 'pve-lab-01': Upstream error \[REDACTED\]/
+    );
 
     try {
       await client.getJson('/api2/json/cluster/status');

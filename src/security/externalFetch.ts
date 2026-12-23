@@ -19,6 +19,7 @@ export const PBS_APIDOC_URL = 'https://pbs.proxmox.com/docs/api-viewer/apidoc.js
 
 export const MAX_APIDOC_BYTES = 8 * 1024 * 1024;
 export const MAX_DOC_HTML_BYTES = 2 * 1024 * 1024;
+export const MAX_NVD_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_EXTERNAL_TIMEOUT_MS = 10_000;
 
 const DEFAULT_USER_AGENT = `mcp-proxmox-rest/${PACKAGE_VERSION}`;
@@ -332,7 +333,26 @@ function stripSensitiveRedirectHeaders(
   return out;
 }
 
-async function readStreamBounded(
+export function assertAllowedNvdUrl(rawUrl: string): URL {
+  const trimmed = rawUrl.trim();
+  assertCleanInput(trimmed);
+  assertNoTraversal(extractRawPathBeforeNormalization(trimmed));
+  const parsed = parseUrlOrThrow(trimmed);
+  if (parsed.protocol !== 'https:') {
+    throw new ProxmoxSecurityError('HTTPS_REQUIRED', 'NVD feed requires HTTPS.', EXIT_GUARDRAIL);
+  }
+  assertNoCredentialsOrNonDefaultPort(parsed);
+  if (parsed.hostname.toLowerCase() !== 'services.nvd.nist.gov') {
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `NVD feed URL host '${parsed.hostname}' is not allowlisted; only services.nvd.nist.gov is allowed.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return parsed;
+}
+
+export async function readStreamBounded(
   body: ReadableStream<Uint8Array>,
   maxBytes: number,
   controller: AbortController

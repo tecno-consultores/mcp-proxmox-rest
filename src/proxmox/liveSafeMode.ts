@@ -13,7 +13,7 @@ import {
   type SafeModeCallbacks,
   type SignedRemediationPlan,
 } from './safeMode.js';
-import { pollUpidTask, type UpidPollOptions } from './upidPoller.js';
+import { extractNodeFromUpid, pollUpidTask, type UpidPollOptions } from './upidPoller.js';
 
 export interface LiveSafeModeContext {
   readonly target: FleetTarget;
@@ -190,7 +190,8 @@ async function pollIfUpid(
   if (upid === '') {
     return { upid: null, response: redactUnknown(payload) };
   }
-  const task = await pollUpidTask(client, node, upid, pollOptions);
+  const effectiveNode = extractNodeFromUpid(upid) ?? node;
+  const task = await pollUpidTask(client, effectiveNode, upid, pollOptions);
   return { upid, task };
 }
 

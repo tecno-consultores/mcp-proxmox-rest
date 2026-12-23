@@ -624,6 +624,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
     expect(parseServeFlags(['--http', '--host', '127.0.0.1', '--port', '8888', '--check'])).toEqual(
       {
         mode: 'http',
+        stdioExplicit: false,
         host: '127.0.0.1',
         port: 8888,
         checkOnly: true,

@@ -117,6 +117,8 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       node: 'pve1',
       status: 'stopped',
       exitstatus: 'OK',
+      outcome: 'ok',
+      warnings: [],
       polls: 2,
       logs: ['Starting task with [REDACTED]', 'TASK OK'],
     });
@@ -196,9 +198,9 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       expect.fail('Expected timeout error');
     } catch (err) {
       const sec = err as ProxmoxSecurityError;
-      expect(sec.code).toBe('TRANSPORT_ERROR');
+      expect(sec.code).toBe('UPID_TIMEOUT');
       expect(sec.exitCode).toBe(EXIT_TRANSPORT);
-      expect(sec.message).toContain('timed out after 2 poll(s)');
+      expect(sec.message).toContain('timed out');
     }
     expect(timeoutSleeps).toEqual([7]);
   });
@@ -397,10 +399,10 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       limit: 10,
       upid: 'UPID:pve1:1',
     });
-    expect(logsWithUpid.node).toBe('pve');
+    expect(logsWithUpid.node).toBe('pve1');
     expect(logsWithUpid.upidLogs).toEqual(['Done [REDACTED]']);
     expect(requestedUrls).toContain(
-      'https://10.10.0.10:8006/api2/json/nodes/pve/tasks/UPID%3Apve1%3A1/log?limit=10'
+      'https://10.10.0.10:8006/api2/json/nodes/pve1/tasks/UPID%3Apve1%3A1/log?limit=10'
     );
 
     // PBS collector + defaults + 403 FAIL_CLOSED + non-403 HTTP 500 + circuit OPEN state
@@ -492,7 +494,9 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     expect(degSnap.quorate).toBe(false);
     expect(degSnap.nodes).toEqual([]);
     const degCis = await collectLiveCisInput(degradedClusterClient, PVE_TARGET);
-    expect(degCis.forbiddenEndpoints).toEqual([]);
+    // REQ-054: CIRCUIT_OPEN explicitly surfaces endpoints as FAIL_CLOSED rather than silent loss
+    expect(degCis.forbiddenEndpoints).toContain('access_tokens');
+    expect(degCis.forbiddenEndpoints?.length).toBeGreaterThanOrEqual(18);
 
     const singleNodeClient = new ProxmoxRestClient(PVE_TARGET, 'tok', {
       fetchFn: async (url) => {

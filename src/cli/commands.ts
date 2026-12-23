@@ -32,6 +32,7 @@ export const CLI_SUBCOMMANDS: readonly string[] = Object.freeze([
   'init-inventory',
   'install-skill',
   'mcp-config',
+  'print-config',
   'export-compliance',
   'completion',
   'upgrade',
@@ -82,8 +83,15 @@ export function runInitInventory(args: readonly string[], io: SubcommandIo): num
     io.stdout(INVENTORY_TEMPLATE);
     return EXIT_SUCCESS;
   }
+  const force = args.includes('--force');
+  if (fs.existsSync(outPath) && !force) {
+    io.stderr(
+      `ERROR: File '${outPath}' already exists. Pass '--force' to overwrite existing inventory.\n`
+    );
+    return EXIT_CONFIG;
+  }
   fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(outPath, INVENTORY_TEMPLATE, { mode: 0o600 });
+  fs.writeFileSync(outPath, INVENTORY_TEMPLATE, { mode: 0o600, flag: force ? 'w' : 'wx' });
   fs.chmodSync(outPath, 0o600);
   io.stdout(`Created 0600 fleet inventory template at ${outPath}\n`);
   return EXIT_SUCCESS;

@@ -74,7 +74,7 @@ export interface SafeModeCallbacks {
 }
 
 export interface SafeModeExecutionReceipt {
-  readonly applied: boolean;
+  readonly applied: boolean | 'unknown';
   readonly rolledBack: boolean;
   readonly snapshotId: string;
   readonly verified: boolean;
@@ -372,6 +372,38 @@ async function performRollback(
   return rolledBack;
 }
 
+function handleMutationFailure(
+  err: unknown,
+  snapshotId: string,
+  warnings: string[],
+  callbacks: SafeModeCallbacks
+): Promise<SafeModeExecutionReceipt> | SafeModeExecutionReceipt {
+  if (err instanceof ProxmoxSecurityError && err.code === 'UPID_TIMEOUT') {
+    warnings.push(
+      `${err.message} Automatic rollback skipped because the Proxmox task may still be running; inspect manually.`
+    );
+    return {
+      applied: 'unknown',
+      rolledBack: false,
+      snapshotId,
+      verified: false,
+      warnings,
+      result: {},
+    };
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return performRollback(callbacks, snapshotId, `Mutation failed (${msg})`, warnings).then(
+    (rolledBack) => ({
+      applied: false,
+      rolledBack,
+      snapshotId,
+      verified: false,
+      warnings,
+      result: {},
+    })
+  );
+}
+
 async function runMutationWithRollback(
   snapshotId: string,
   warnings: string[],
@@ -391,14 +423,7 @@ async function runMutationWithRollback(
     }
     return { applied: true, rolledBack: false, snapshotId, verified: true, warnings, result };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const rolledBack = await performRollback(
-      callbacks,
-      snapshotId,
-      `Mutation failed (${msg})`,
-      warnings
-    );
-    return { applied: false, rolledBack, snapshotId, verified: false, warnings, result: {} };
+    return handleMutationFailure(err, snapshotId, warnings, callbacks);
   }
 }
 

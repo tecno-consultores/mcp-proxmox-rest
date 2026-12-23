@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   CLI_SUBCOMMANDS,
@@ -41,6 +42,7 @@ export interface CliRuntimeIo {
 
 export interface ServeFlags {
   readonly mode: RuntimeTransportMode;
+  readonly stdioExplicit: boolean;
   readonly host?: string;
   readonly port?: number;
   readonly checkOnly: boolean;
@@ -88,13 +90,28 @@ function getFlagArg(args: readonly string[], flag: string): string | undefined {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-function parseOptionalPort(args: readonly string[]): number | undefined {
-  const rawPort = getFlagArg(args, '--port');
+function isValidPortNumber(rawPort: string | undefined): rawPort is string {
   if (rawPort === undefined) {
-    return undefined;
+    return false;
   }
   const parsed = Number(rawPort);
-  return Number.isInteger(parsed) ? parsed : undefined;
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535;
+}
+
+function parseOptionalPort(args: readonly string[]): number | undefined {
+  const idx = args.indexOf('--port');
+  if (idx < 0) {
+    return undefined;
+  }
+  const rawPort = args[idx + 1];
+  if (!isValidPortNumber(rawPort)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid --port value '${rawPort ?? ''}'; expected integer 0..65535.`,
+      EXIT_CONFIG
+    );
+  }
+  return Number(rawPort);
 }
 
 export function parseServeFlags(args: readonly string[]): ServeFlags {
@@ -102,6 +119,7 @@ export function parseServeFlags(args: readonly string[]): ServeFlags {
   const port = parseOptionalPort(args);
   return {
     mode: args.includes('--http') ? 'http' : 'stdio',
+    stdioExplicit: args.includes('--stdio'),
     checkOnly: args.includes('--check'),
     ...(host !== undefined ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
@@ -157,12 +175,20 @@ export async function runServeAsync(
   return runtime;
 }
 
+function isBareInteractiveServe(argv: readonly string[], isTTY: boolean): boolean {
+  if (!isTTY || argv[0] !== 'serve') {
+    return false;
+  }
+  const rest = argv.slice(1);
+  return !rest.includes('--stdio') && !rest.includes('--http') && !rest.includes('--check');
+}
+
 function shouldShowHelp(argv: readonly string[], isTTY: boolean): boolean {
   const first = argv[0];
   if (first !== undefined && HELP_TOKENS.has(first)) {
     return true;
   }
-  return argv.length === 0 && isTTY;
+  return (argv.length === 0 && isTTY) || isBareInteractiveServe(argv, isTTY);
 }
 
 const SUBCOMMAND_DISPATCH: Readonly<
@@ -186,9 +212,12 @@ function lookupSubcommand(
   return first === undefined ? undefined : SUBCOMMAND_DISPATCH[first];
 }
 
-function dispatchCommand(argv: readonly string[], io: CliRuntimeIo): number {
-  const first = argv[0];
-  if (first !== undefined && VERSION_TOKENS.has(first)) {
+function isVersionToken(first: string | undefined): boolean {
+  return first !== undefined && VERSION_TOKENS.has(first);
+}
+
+function tryBuiltInAction(argv: readonly string[], io: CliRuntimeIo): number | null {
+  if (isVersionToken(argv[0])) {
     io.stdout(`${CLI_VERSION}\n`);
     return EXIT_SUCCESS;
   }
@@ -196,7 +225,15 @@ function dispatchCommand(argv: readonly string[], io: CliRuntimeIo): number {
     io.stdout(`${formatHelpText()}\n`);
     return EXIT_SUCCESS;
   }
-  const sub = lookupSubcommand(first);
+  return argv.length === 0 && !io.isTTY ? runLifecycleInfo('serve', io) : null;
+}
+
+function dispatchCommand(argv: readonly string[], io: CliRuntimeIo): number {
+  const builtIn = tryBuiltInAction(argv, io);
+  if (builtIn !== null) {
+    return builtIn;
+  }
+  const sub = lookupSubcommand(argv[0]);
   if (sub !== undefined) {
     return sub(argv.slice(1), io);
   }
@@ -223,7 +260,11 @@ function isDirectEntrypoint(): boolean {
   if (entry === undefined) {
     return false;
   }
-  return import.meta.url === pathToFileURL(entry).href;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
 }
 
 function attachShutdownSignals(runtime: RunningMcpRuntime): void {
@@ -253,15 +294,20 @@ async function runDirectServe(args: readonly string[], io: CliRuntimeIo): Promis
   }
 }
 
-async function runDirectMain(): Promise<void> {
-  const args = process.argv.slice(2);
-  const io: CliRuntimeIo = {
-    isTTY: Boolean(process.stdin.isTTY),
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-  };
-  if (args[0] === 'serve') {
-    await runDirectServe(args.slice(1), io);
+function resolveDirectServeArgs(args: readonly string[], isTTY: boolean): readonly string[] | null {
+  if (args.length === 0 && !isTTY) {
+    return ['--stdio'];
+  }
+  if (args[0] === 'serve' && !isBareInteractiveServe(args, isTTY)) {
+    return args.slice(1);
+  }
+  return null;
+}
+
+async function dispatchDirectCommand(args: readonly string[], io: CliRuntimeIo): Promise<void> {
+  const serveArgs = resolveDirectServeArgs(args, io.isTTY);
+  if (serveArgs !== null) {
+    await runDirectServe(serveArgs, io);
     return;
   }
   if (args[0] === 'doctor' && args.includes('--live')) {
@@ -271,6 +317,20 @@ async function runDirectMain(): Promise<void> {
     process.exit(await runExportComplianceAsync(args.slice(1), io));
   }
   process.exit(runCli(args, io));
+}
+
+async function runDirectMain(): Promise<void> {
+  const args = process.argv.slice(2);
+  const io: CliRuntimeIo = {
+    isTTY: Boolean(process.stdin.isTTY),
+    stdout: (chunk) => process.stdout.write(chunk),
+    stderr: (chunk) => process.stderr.write(chunk),
+  };
+  try {
+    await dispatchDirectCommand(args, io);
+  } catch (error) {
+    reportCliFatalError(error, io);
+  }
 }
 
 if (isDirectEntrypoint()) {

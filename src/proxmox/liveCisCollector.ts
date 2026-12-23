@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { FleetTarget } from '../config/inventory.js';
+import { ProxmoxSecurityError } from '../security/errors.js';
 import type { CisEvaluationInput } from '../services/cisAudit.js';
 import type { ProxmoxRestClient } from './restClient.js';
 
 export interface SafeGetResult {
   readonly ok: boolean;
   readonly forbidden: boolean;
+  readonly circuitOpen?: boolean;
   readonly payload: unknown;
 }
 
@@ -35,6 +37,14 @@ function toStr(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
+function classifyProbeError(err: unknown): SafeGetResult {
+  if (err instanceof ProxmoxSecurityError && err.code === 'CIRCUIT_OPEN') {
+    return { ok: false, forbidden: true, circuitOpen: true, payload: null };
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return { ok: false, forbidden: msg.includes('HTTP 403'), payload: null };
+}
+
 export async function safeProbeJson(
   client: ProxmoxRestClient,
   apiPath: string
@@ -42,8 +52,7 @@ export async function safeProbeJson(
   try {
     return { ok: true, forbidden: false, payload: await client.getJson(apiPath) };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, forbidden: msg.includes('HTTP 403'), payload: null };
+    return classifyProbeError(err);
   }
 }
 
