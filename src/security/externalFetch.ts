@@ -17,10 +17,14 @@ export const PVE_DOCS_ORIGIN = 'https://pve.proxmox.com';
 export const PVE_APIDOC_URL = 'https://pve.proxmox.com/pve-docs/api-viewer/apidoc.js';
 export const PBS_DOCS_ORIGIN = 'https://pbs.proxmox.com';
 export const PBS_APIDOC_URL = 'https://pbs.proxmox.com/docs/api-viewer/apidoc.js';
+export const NPM_REGISTRY_ORIGIN = 'https://registry.npmjs.org';
+export const NPM_PACKAGE_LATEST_PATH = '/@sinfallas/mcp-proxmox-rest/latest';
+export const NPM_PACKAGE_LATEST_URL = `${NPM_REGISTRY_ORIGIN}${NPM_PACKAGE_LATEST_PATH}`;
 
 export const MAX_APIDOC_BYTES = 8 * 1024 * 1024;
 export const MAX_DOC_HTML_BYTES = 2 * 1024 * 1024;
 export const MAX_NVD_BYTES = 4 * 1024 * 1024;
+export const MAX_NPM_REGISTRY_BYTES = 64 * 1024;
 export const DEFAULT_EXTERNAL_TIMEOUT_MS = 10_000;
 
 const DEFAULT_USER_AGENT = `mcp-proxmox-rest/${PACKAGE_VERSION}`;
@@ -283,6 +287,42 @@ export function assertAllowedProxmoxDocUrl(
 
 export function assertAllowedApiDocUrl(product: 'pve' | 'pbs'): URL {
   return assertAllowedProxmoxDocUrl(product === 'pbs' ? PBS_APIDOC_URL : PVE_APIDOC_URL, product);
+}
+
+function assertHttpsRegistryProtocol(parsed: URL): void {
+  if (parsed.protocol !== 'https:') {
+    throw new ProxmoxSecurityError(
+      'HTTPS_REQUIRED',
+      'Only HTTPS protocol is permitted for external registry checks.',
+      EXIT_GUARDRAIL
+    );
+  }
+  assertNoCredentialsOrNonDefaultPort(parsed);
+}
+
+function isExactAllowedNpmUrl(parsed: URL): boolean {
+  return (
+    parsed.hostname.toLowerCase() === 'registry.npmjs.org' &&
+    parsed.pathname === NPM_PACKAGE_LATEST_PATH &&
+    parsed.search === '' &&
+    parsed.hash === ''
+  );
+}
+
+export function assertAllowedNpmRegistryUrl(rawUrl: string = NPM_PACKAGE_LATEST_URL): URL {
+  const candidate = rawUrl.trim();
+  assertCleanInput(candidate);
+  assertNoTraversal(extractRawPathBeforeNormalization(candidate));
+  const parsed = parseUrlOrThrow(candidate);
+  assertHttpsRegistryProtocol(parsed);
+  if (!isExactAllowedNpmUrl(parsed)) {
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `External URL '${parsed.origin}${parsed.pathname}' is outside the npm registry allowlist.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return parsed;
 }
 
 /* v8 ignore next 5 */

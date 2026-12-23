@@ -34,7 +34,7 @@ All `80` EARS requirements (`REQ-001..REQ-080`, with `REQ-025` CI deploy superse
 mkdir -p ~/.config/mcp-proxmox-rest
 npx -y @sinfallas/mcp-proxmox-rest init-inventory --output ~/.config/mcp-proxmox-rest/proxmox.yaml
 
-# 2. Validate permissions, env vars, and live target reachability
+# 2. Validate permissions, env vars, live target reachability, and npm update availability
 export PROXMOX_INVENTORY_FILE="$HOME/.config/mcp-proxmox-rest/proxmox.yaml"
 export PVE_PROD_01_SECRET="your-pve-api-token-secret"
 npx -y @sinfallas/mcp-proxmox-rest doctor --live
@@ -111,6 +111,8 @@ mcp-proxmox-rest export-compliance [--output-dir <dir>] [--offline-baseline]
 mcp-proxmox-rest completion <bash|zsh|fish>
 mcp-proxmox-rest upgrade | uninstall
 ```
+
+> `doctor --live` checks Proxmox target reachability, official Proxmox docs reachability, and npm update availability (`update_check` via SSRF-guarded `https://registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest`, even without `PROXMOX_INVENTORY_FILE`). Pass `--offline` or set `PROXMOX_OFFLINE=true` for zero external egress (`skipped_offline`).
 
 | Exit Code | Constant | Meaning |
 | :-: | :--- | :--- |

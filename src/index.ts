@@ -105,11 +105,16 @@ export {
   DEFAULT_EXTERNAL_TIMEOUT_MS,
   MAX_APIDOC_BYTES,
   MAX_DOC_HTML_BYTES,
+  MAX_NPM_REGISTRY_BYTES,
+  NPM_PACKAGE_LATEST_PATH,
+  NPM_PACKAGE_LATEST_URL,
+  NPM_REGISTRY_ORIGIN,
   PBS_APIDOC_URL,
   PBS_DOCS_ORIGIN,
   PVE_APIDOC_URL,
   PVE_DOCS_ORIGIN,
   assertAllowedApiDocUrl,
+  assertAllowedNpmRegistryUrl,
   assertAllowedProxmoxDocUrl,
   isBlockedNonPublicIp,
   safeExternalFetch,
@@ -255,9 +260,12 @@ export {
 export { createWave3Handlers, type Wave3HandlersDeps } from './mcp/wave3Handlers.js';
 export {
   CLI_SUBCOMMANDS,
+  isNewerSemver,
+  parseSemverTuple,
   runDoctorAsync,
   runExportComplianceAsync,
   type DoctorAsyncOptions,
+  type DoctorUpdateCheck,
 } from './cli/commands.js';
 export { PACKAGE_VERSION } from './version.js';
 export { createLiveSafeModeCallbacks, type LiveSafeModeContext } from './proxmox/liveSafeMode.js';

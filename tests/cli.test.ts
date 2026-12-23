@@ -76,6 +76,7 @@ describe('REQ-008, REQ-002 & REQ-020: CLI 9 subcommands, TTY anti-hang (QA-CLI-T
     expect(docRes.code).toBe(EXIT_SUCCESS);
     expect(JSON.parse(docRes.out)).toEqual({
       status: 'OK',
+      version: CLI_VERSION,
       node: process.version,
       zero_ssh: true,
       zero_external_db: true,

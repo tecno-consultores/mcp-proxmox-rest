@@ -20,12 +20,18 @@ import {
 } from '../security/errors.js';
 import {
   MAX_APIDOC_BYTES,
+  MAX_NPM_REGISTRY_BYTES,
+  NPM_PACKAGE_LATEST_URL,
   assertAllowedApiDocUrl,
+  assertAllowedNpmRegistryUrl,
   safeExternalFetch,
   type DnsLookupAllFn,
+  type SafeExternalFetchOptions,
 } from '../security/externalFetch.js';
+import { redactString } from '../security/redactor.js';
 import { evaluateCisAudit } from '../services/cisAudit.js';
 import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
+import { PACKAGE_VERSION } from '../version.js';
 
 export const CLI_SUBCOMMANDS: readonly string[] = Object.freeze([
   'serve',
@@ -186,6 +192,7 @@ export function runDoctor(io: SubcommandIo, env: CliEnvMap = process.env): numbe
   const inv = inspectInventoryForDoctor(env);
   const report = {
     status: inv.status === 'ERROR' ? 'DEGRADED' : 'OK',
+    version: PACKAGE_VERSION,
     node: process.version,
     zero_ssh: true,
     zero_external_db: true,
@@ -221,6 +228,156 @@ async function probeTargetVersion(
 
 type DocsReachability = boolean | 'skipped_offline';
 
+export interface DoctorUpdateCheck {
+  readonly status: 'up_to_date' | 'update_available' | 'error' | 'skipped_offline';
+  readonly current_version: string;
+  readonly latest_version?: string;
+  readonly update_available: boolean;
+  readonly upgrade_command?: string;
+  readonly error?: string;
+}
+
+const STRICT_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const NPM_UPGRADE_COMMAND = 'npx -y @sinfallas/mcp-proxmox-rest@latest --version';
+const DOCTOR_ASYNC_OPTION_KEYS: readonly string[] = Object.freeze([
+  'clientOptions',
+  'docsFetchFn',
+  'docsDnsLookupFn',
+  'npmFetchFn',
+  'npmDnsLookupFn',
+  'currentVersion',
+]);
+
+function extractErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function parseSemverTuple(raw: string): readonly [number, number, number] | null {
+  const match = STRICT_SEMVER_RE.exec(raw.trim());
+  if (match === null) {
+    return null;
+  }
+  return [
+    Number.parseInt(match[1]!, 10),
+    Number.parseInt(match[2]!, 10),
+    Number.parseInt(match[3]!, 10),
+  ];
+}
+
+function compareSemverTuples(
+  latest: readonly [number, number, number],
+  current: readonly [number, number, number]
+): number {
+  for (let i = 0; i < 3; i += 1) {
+    const diff = latest[i]! - current[i]!;
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
+
+export function isNewerSemver(latest: string, current: string): boolean {
+  const latestTuple = parseSemverTuple(latest);
+  const currentTuple = parseSemverTuple(current);
+  if (latestTuple === null || currentTuple === null) {
+    return false;
+  }
+  return compareSemverTuples(latestTuple, currentTuple) > 0;
+}
+
+function buildUpdateError(currentVersion: string, rawMessage: string): DoctorUpdateCheck {
+  return {
+    status: 'error',
+    current_version: currentVersion,
+    update_available: false,
+    error: redactString(rawMessage).slice(0, 200),
+  };
+}
+
+function parseJsonRecord(body: string): Readonly<Record<string, unknown>> | null {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as Readonly<Record<string, unknown>>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractValidSemverField(body: string): string | null {
+  const record = parseJsonRecord(body);
+  const version = record?.version;
+  if (typeof version !== 'string' || parseSemverTuple(version) === null) {
+    return null;
+  }
+  return version.trim();
+}
+
+function buildUpdateComparison(currentVersion: string, latestVersion: string): DoctorUpdateCheck {
+  if (isNewerSemver(latestVersion, currentVersion)) {
+    return {
+      status: 'update_available',
+      current_version: currentVersion,
+      latest_version: latestVersion,
+      update_available: true,
+      upgrade_command: NPM_UPGRADE_COMMAND,
+    };
+  }
+  return {
+    status: 'up_to_date',
+    current_version: currentVersion,
+    latest_version: latestVersion,
+    update_available: false,
+  };
+}
+
+function buildNpmFetchOptions(opts: DoctorAsyncOptions): SafeExternalFetchOptions {
+  return {
+    timeoutMs: 5_000,
+    maxBytes: MAX_NPM_REGISTRY_BYTES,
+    headers: { accept: 'application/json' },
+    allowedRedirectValidator: assertAllowedNpmRegistryUrl,
+    ...(opts.npmFetchFn !== undefined ? { fetchFn: opts.npmFetchFn } : {}),
+    ...(opts.npmDnsLookupFn !== undefined ? { dnsLookupFn: opts.npmDnsLookupFn } : {}),
+  };
+}
+
+function evaluateNpmRegistryResponse(
+  currentVersion: string,
+  status: number,
+  body: string
+): DoctorUpdateCheck {
+  if (status !== 200) {
+    return buildUpdateError(currentVersion, `npm registry returned HTTP ${status}`);
+  }
+  const latestVersion = extractValidSemverField(body);
+  if (latestVersion === null) {
+    return buildUpdateError(currentVersion, 'Invalid npm registry version metadata.');
+  }
+  return buildUpdateComparison(currentVersion, latestVersion);
+}
+
+async function probeNpmUpdateCheck(
+  offline: boolean,
+  opts: DoctorAsyncOptions
+): Promise<DoctorUpdateCheck> {
+  const currentVersion = opts.currentVersion ?? PACKAGE_VERSION;
+  if (offline) {
+    return { status: 'skipped_offline', current_version: currentVersion, update_available: false };
+  }
+  try {
+    const res = await safeExternalFetch(
+      assertAllowedNpmRegistryUrl(NPM_PACKAGE_LATEST_URL),
+      buildNpmFetchOptions(opts)
+    );
+    return evaluateNpmRegistryResponse(currentVersion, res.status, res.body);
+  } catch (err) {
+    return buildUpdateError(currentVersion, extractErrorMessage(err));
+  }
+}
+
 async function probeDocsReachability(
   offline: boolean,
   docsFetchFn?: typeof fetch,
@@ -242,33 +399,43 @@ async function probeDocsReachability(
   }
 }
 
+interface LiveDoctorChecks {
+  readonly probes: readonly LiveProbeEntry[];
+  readonly allReachable: boolean;
+  readonly docsReachable: DocsReachability;
+  readonly updateCheck: DoctorUpdateCheck;
+}
+
 function buildDoctorLiveReport(
   inv: InventoryAuditResult,
-  probes: readonly LiveProbeEntry[],
-  allReachable: boolean,
-  docsReachable: DocsReachability
+  checks: LiveDoctorChecks
 ): Record<string, unknown> {
   return {
-    status: allReachable ? 'OK' : 'DEGRADED',
+    status: checks.allReachable ? 'OK' : 'DEGRADED',
+    version: PACKAGE_VERSION,
     node: process.version,
     zero_ssh: true,
     zero_external_db: true,
     subcommands: CLI_SUBCOMMANDS.length,
     inventory_status: inv.status,
     targets: inv.targets,
-    docs_reachable: docsReachable,
-    live_probes: probes,
+    docs_reachable: checks.docsReachable,
+    update_check: checks.updateCheck,
+    live_probes: checks.probes,
   };
 }
 
 function shouldRunLiveDoctor(args: readonly string[], inv: InventoryAuditResult): boolean {
-  return args.includes('--live') && inv.inventory !== undefined && inv.status !== 'ERROR';
+  return args.includes('--live') && inv.status !== 'ERROR';
 }
 
 export interface DoctorAsyncOptions {
   readonly clientOptions?: ProxmoxRestClientOptions;
   readonly docsFetchFn?: typeof fetch;
   readonly docsDnsLookupFn?: DnsLookupAllFn;
+  readonly npmFetchFn?: typeof fetch;
+  readonly npmDnsLookupFn?: DnsLookupAllFn;
+  readonly currentVersion?: string;
 }
 
 function isDoctorOffline(args: readonly string[], env: CliEnvMap): boolean {
@@ -278,7 +445,7 @@ function isDoctorOffline(args: readonly string[], env: CliEnvMap): boolean {
 function isDoctorAsyncOptions(
   input: ProxmoxRestClientOptions | DoctorAsyncOptions
 ): input is DoctorAsyncOptions {
-  return 'clientOptions' in input || 'docsFetchFn' in input;
+  return DOCTOR_ASYNC_OPTION_KEYS.some((key) => key in input);
 }
 
 function resolveDoctorAsyncOptions(
@@ -288,6 +455,27 @@ function resolveDoctorAsyncOptions(
     return {};
   }
   return isDoctorAsyncOptions(input) ? input : { clientOptions: input };
+}
+
+async function executeLiveDoctorProbes(
+  inv: InventoryAuditResult,
+  env: CliEnvMap,
+  offline: boolean,
+  resolved: DoctorAsyncOptions
+): Promise<LiveDoctorChecks> {
+  const targets = inv.inventory === undefined ? [] : inv.inventory.targets;
+  const pool = new TargetClientPool({ env, clientOptions: resolved.clientOptions ?? {} });
+  const [probes, docsReachable, updateCheck] = await Promise.all([
+    Promise.all(targets.map((t) => probeTargetVersion(t, pool))),
+    probeDocsReachability(offline, resolved.docsFetchFn, resolved.docsDnsLookupFn),
+    probeNpmUpdateCheck(offline, resolved),
+  ]);
+  return {
+    probes,
+    allReachable: probes.every((p) => p.reachable),
+    docsReachable,
+    updateCheck,
+  };
 }
 
 export async function runDoctorAsync(
@@ -301,24 +489,14 @@ export async function runDoctorAsync(
   if (!shouldRunLiveDoctor(args, inv)) {
     return runDoctor(io, effectiveEnv);
   }
-  const resolved = resolveDoctorAsyncOptions(clientOptions);
-  const pool = new TargetClientPool({
-    env: effectiveEnv,
-    clientOptions: resolved.clientOptions ?? {},
-  });
-  const [probes, docsReachable] = await Promise.all([
-    Promise.all(inv.inventory!.targets.map((t) => probeTargetVersion(t, pool))),
-    probeDocsReachability(
-      isDoctorOffline(args, effectiveEnv),
-      resolved.docsFetchFn,
-      resolved.docsDnsLookupFn
-    ),
-  ]);
-  const allReachable = probes.every((p) => p.reachable);
-  io.stdout(
-    `${JSON.stringify(buildDoctorLiveReport(inv, probes, allReachable, docsReachable), null, 2)}\n`
+  const checks = await executeLiveDoctorProbes(
+    inv,
+    effectiveEnv,
+    isDoctorOffline(args, effectiveEnv),
+    resolveDoctorAsyncOptions(clientOptions)
   );
-  return allReachable ? EXIT_SUCCESS : EXIT_TRANSPORT;
+  io.stdout(`${JSON.stringify(buildDoctorLiveReport(inv, checks), null, 2)}\n`);
+  return checks.allReachable ? EXIT_SUCCESS : EXIT_TRANSPORT;
 }
 
 export function runExportCompliance(args: readonly string[], io: SubcommandIo): number {

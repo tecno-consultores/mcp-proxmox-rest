@@ -9,6 +9,9 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+### Added
+- **SSRF-Guarded npm Update Check in `doctor --live` (`REQ-081..REQ-082`):** Added `assertAllowedNpmRegistryUrl` (`https://registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest`, HTTPS `:443`, DNS public-IP check, `<= 64 KiB` streaming cap, `<= 5000ms` timeout, `maxRedirects <= 1`) and `update_check` reporting (`up_to_date | update_available | error | skipped_offline`) in `doctor --live` (also works when no inventory is configured, respects `--offline` and `PROXMOX_OFFLINE=true` with zero egress, and degrades cleanly without altering Proxmox reachability exit codes). Also emits `version` in `doctor` reports.
+
 ## [2.0.0] - 2026-12-23
 
 ### BREAKING

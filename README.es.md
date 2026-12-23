@@ -34,7 +34,7 @@ Los `80` requisitos EARS (`REQ-001..REQ-080`, con el deploy CI de `REQ-025` reem
 mkdir -p ~/.config/mcp-proxmox-rest
 npx -y @sinfallas/mcp-proxmox-rest init-inventory --output ~/.config/mcp-proxmox-rest/proxmox.yaml
 
-# 2. Validar permisos, variables de entorno y conectividad real con los objetivos
+# 2. Validar permisos, variables de entorno, conectividad real y disponibilidad de actualización en npm
 export PROXMOX_INVENTORY_FILE="$HOME/.config/mcp-proxmox-rest/proxmox.yaml"
 export PVE_PROD_01_SECRET="tu-secreto-api-token-pve"
 npx -y @sinfallas/mcp-proxmox-rest doctor --live
@@ -111,6 +111,8 @@ mcp-proxmox-rest export-compliance [--output-dir <dir>] [--offline-baseline]
 mcp-proxmox-rest completion <bash|zsh|fish>
 mcp-proxmox-rest upgrade | uninstall
 ```
+
+> `doctor --live` verifica la conectividad de objetivos Proxmox, el portal de documentación oficial y la disponibilidad de nuevas versiones en npm (`update_check` vía `https://registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest` con guardia SSRF, incluso sin `PROXMOX_INVENTORY_FILE`). Usa `--offline` o `PROXMOX_OFFLINE=true` para cero egreso externo (`skipped_offline`).
 
 | Código | Constante | Significado |
 | :-: | :--- | :--- |
