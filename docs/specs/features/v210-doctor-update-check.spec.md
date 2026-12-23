@@ -5,7 +5,7 @@
 
 - **Spec-ID:** SPEC-V210-DOCTOR-UPDATE-CHECK
 - **Status:** APPROVED
-- **Lifecycle:** IMPLEMENTED (`Unreleased` / targeting `v2.1.0`)
+- **Lifecycle:** IMPLEMENTED (`v2.1.0`)
 - **Origin:** FORWARD
 - **Scope:** `src/security/externalFetch.ts`, `src/cli/commands.ts`, `src/index.ts`, `tests/doctorUpdateCheck.unit.ts`
 - **Updated:** 2026-12-23

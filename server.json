@@ -3,7 +3,7 @@
   "name": "io.github.tecno-consultores/mcp-proxmox-rest",
   "title": "Proxmox VE & PBS REST MCP",
   "description": "Zero-trust Proxmox VE/PBS/PDM REST MCP: 28 tools, API docs, 30 CIS, Safe Mode, OIDC JWKS & SARIF.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-proxmox-rest",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {

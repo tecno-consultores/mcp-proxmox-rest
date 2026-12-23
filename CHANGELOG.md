@@ -9,6 +9,8 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
 ### Added
 - **SSRF-Guarded npm Update Check in `doctor --live` (`REQ-081..REQ-082`):** Added `assertAllowedNpmRegistryUrl` (`https://registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest`, HTTPS `:443`, DNS public-IP check, `<= 64 KiB` streaming cap, `<= 5000ms` timeout, `maxRedirects <= 1`) and `update_check` reporting (`up_to_date | update_available | error | skipped_offline`) in `doctor --live` (also works when no inventory is configured, respects `--offline` and `PROXMOX_OFFLINE=true` with zero egress, and degrades cleanly without altering Proxmox reachability exit codes). Also emits `version` in `doctor` reports.
 
@@ -115,7 +117,8 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
   - Unified `26/26` MCP tool wiring with zero `NOT_CONFIGURED` stubs (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), live `serve --stdio` (`StdioServerTransport`) & `serve --http` (`createStreamableHttpServer` fail-closed without auth) in `src/cli.ts`, single leaf `src/version.ts`, hardened non-root `docker-compose.yml` + `.env.example`, and tag-triggered `.github/workflows/release.yml` (GHCR + npm provenance).
   - Full `v1.0.0` GA QA-11X Enterprise certification in offline Docker: `26/26` EARS requirements `PASS`, `54/54` tests across `15` suites (`99.95%` lines / `98.42%` branches / `100%` functions), **`81.26%` Stryker MSI** (`2862` killed / `43` timeout across `34` mutated files), `0` ESLint warnings (`CC <= 5`), `0` Trivy HIGH/CRITICAL findings, and CALM `7/6/3` verified.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.1...v2.0.0
 [1.2.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.1.0...v1.2.0

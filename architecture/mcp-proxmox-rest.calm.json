@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.24",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-rest-architecture",
   "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
-  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.0.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with zero SSH, zero external databases, fail-closed Safe Mode v2, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.1.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with zero SSH, zero external databases, fail-closed Safe Mode v2, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
   "nodes": [
     {
       "unique-id": "mcp-ai-client",

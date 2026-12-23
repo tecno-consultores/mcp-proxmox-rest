@@ -27,4 +27,4 @@ This directory holds the Spec-Driven Development (SDD/EARS) feature specificatio
 | `SPEC-V120-PROXMOX-DOCS-AND-QA11X` | [v120-proxmox-docs-grounding.spec.md](features/v120-proxmox-docs-grounding.spec.md) | `v1.2.0` | `IMPLEMENTED` | `REQ-033..REQ-041` |
 | `SPEC-V121-OLA0-HARDENING` | [v121-ola0-hardening-and-full-pyramid.spec.md](features/v121-ola0-hardening-and-full-pyramid.spec.md) | `v1.2.1` | `IMPLEMENTED` | `REQ-042..REQ-048` |
 | `SPEC-V200-PARITY-SAFEMODE-V2` | [v200-real-world-parity-and-safe-mode-v2.spec.md](features/v200-real-world-parity-and-safe-mode-v2.spec.md) | `v2.0.0` | `IMPLEMENTED` | `REQ-049..REQ-080` |
-| `SPEC-V210-DOCTOR-UPDATE-CHECK` | [v210-doctor-update-check.spec.md](features/v210-doctor-update-check.spec.md) | `Unreleased (v2.1.0)` | `IMPLEMENTED` | `REQ-081..REQ-082` |
+| `SPEC-V210-DOCTOR-UPDATE-CHECK` | [v210-doctor-update-check.spec.md](features/v210-doctor-update-check.spec.md) | `v2.1.0` | `IMPLEMENTED` | `REQ-081..REQ-082` |

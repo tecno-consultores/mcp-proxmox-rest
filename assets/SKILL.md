@@ -1,13 +1,13 @@
 ---
 name: mcp-proxmox-rest
-version: 2.0.0
+version: 2.1.0
 description: >-
   Zero-trust Proxmox VE, Proxmox Backup Server (PBS) & experimental RO PDM SRE diagnostics, 30-directive CIS
   hardening audit, offline + opt-in NVD CVE intelligence, Ed25519 drift detection, VMware migration readiness,
   Safe Mode v2 remediation, and opt-in Semaphore REST integration over HTTPS REST (0 SSH, 0 external DB).
 ---
 
-# Proxmox Fleet SRE & SecOps Skill (`@sinfallas/mcp-proxmox-rest` v2.0.0)
+# Proxmox Fleet SRE & SecOps Skill (`@sinfallas/mcp-proxmox-rest` v2.1.0)
 
 ## 1. Golden Operational Workflow (Read-First -> Ground -> Plan -> Safe Mode v2 -> Verify)
 

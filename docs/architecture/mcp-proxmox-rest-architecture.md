@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.0.0`)
+# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.1.0`)
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
-**Status:** `IMPLEMENTED_V2_0_0` (Certified under QA-11X Enterprise — see [ADRs 0001–0008](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
+**Status:** `IMPLEMENTED_V2_1_0` (Certified under QA-11X Enterprise — see [ADRs 0001–0008](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
 **Package & Distribution:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, MIT Open Source)  
 **Target Runtime:** TypeScript 5.9+ · Node.js `>= 20.19.0` · `pnpm` · Zero external DB · Zero SSH  
 **Architectural Sibling:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -51,7 +51,7 @@ See the machine-validated model in [`architecture/mcp-proxmox-rest.calm.json`](.
 flowchart LR
     Client["AI Agent / MCP Client (stdio or Streamable HTTP)"]
     Scraper["Prometheus Scraper (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.0.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.1.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / PEM JWT / DNS-Pinned OIDC JWKS"]
         Profiles["5 Toolset Profiles + 28 Strict Zod Schemas + PlanStore"]
         Guard["5-Barrier RO Guard + Safe Mode v2 + IaC Drift Check"]
@@ -105,7 +105,7 @@ src/
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion)
 ├── server.ts      # MCP SDK Server factory & invokeToolSafely redacted error boundary
 ├── cli.ts         # Symlink-safe CLI entrypoint & QA-CLI-TTY-01 dispatch
-├── version.ts     # Single leaf PACKAGE_VERSION source ('2.0.0')
+├── version.ts     # Single leaf PACKAGE_VERSION source ('2.1.0')
 └── index.ts       # Public ESM package exports
 ```
 

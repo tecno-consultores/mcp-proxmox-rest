@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v2.0.0`)
+# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v2.1.0`)
 
 > 🌐 **Idioma:** [🇬🇧 Read in English](mcp-proxmox-rest-architecture.md) · **Español**
 
-**Estado:** `IMPLEMENTED_V2_0_0` (Certificado QA-11X Enterprise — ver [ADRs 0001–0008](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
+**Estado:** `IMPLEMENTED_V2_1_0` (Certificado QA-11X Enterprise — ver [ADRs 0001–0008](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
 **Paquete y Distribución:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, licencia MIT)  
 **Runtime Objetivo:** TypeScript 5.9+ · Node.js `>= 20.19.0` · `pnpm` · Cero BD externa · Cero SSH  
 **Hermano Arquitectónico:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -51,7 +51,7 @@ Consulta el modelo validado por máquina en [`architecture/mcp-proxmox-rest.calm
 flowchart LR
     Client["Agente IA / Cliente MCP (stdio o Streamable HTTP)"]
     Scraper["Scraper Prometheus (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.0.0 (Node >=20.19 Stateless, 0 BD, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.1.0 (Node >=20.19 Stateless, 0 BD, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / JWT PEM / OIDC JWKS con DNS Fijado"]
         Profiles["5 Perfiles + 28 Esquemas Zod Estrictos + PlanStore"]
         Guard["Guardia RO 5 Barreras + Safe Mode v2 + Chequeo IaC"]
@@ -105,7 +105,7 @@ src/
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion)
 ├── server.ts      # Fábrica MCP SDK y envoltura de errores redactada invokeToolSafely
 ├── cli.ts         # Entrypoint CLI seguro ante symlinks y QA-CLI-TTY-01
-├── version.ts     # Fuente única hoja PACKAGE_VERSION ('2.0.0')
+├── version.ts     # Fuente única hoja PACKAGE_VERSION ('2.1.0')
 └── index.ts       # Exports públicos ESM del paquete
 ```
 

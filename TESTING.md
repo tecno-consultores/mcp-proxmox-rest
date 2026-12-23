@@ -9,27 +9,27 @@
 - **Target Stack:** `node-backend` (TypeScript 5.9+, Node.js `>= 20.19.0`, `pnpm`, Vitest, Stryker, ESLint security/sonarjs, ShellCheck, BATS, Trivy)
 - **Rule Zero:** All tests, linters, mutation runs, container E2E stacks, and static scanners execute inside serialized non-root ephemeral Docker containers (`--rm --restart=no --cap-drop=ALL`).
 
-## Verification Matrix (Release `v2.0.0` — QA-11X Enterprise)
+## Verification Matrix (Release `v2.1.0` — QA-11X Enterprise)
 
 | Layer / Invariant | Tooling / Gate | Minimum Threshold | Current Status |
 | :--- | :--- | :--- | :--- |
 | L01 Static, Format & SAST | Prettier (`TS`+`.mjs`+`YAML`+`JSON`), `tsc --noEmit`, ESLint (`security`, `sonarjs`, `--max-warnings 0`), Trivy offline/IaC/CVE, STIG/OWASP | `0` warnings, `0` CRITICAL/HIGH/MEDIUM | ✅ PASS (`0` ESLint, `0` Trivy HIGH/CRITICAL, `0` STIG/OWASP) |
 | L02 Complexity & Boundaries | `tsc --noEmit` (`strict: true`), ESLint `CC <= 5` & cognitive `<= 5`, Graphify AST + `.agents/boundaries.json` | `CC <= 5`, `0` cycles, `0` boundary errors | ✅ PASS (verified by `./scripts/actualizar-grafos-graphify.sh`) |
-| L03 Unit, Parity & Branch Coverage | Vitest + `@vitest/coverage-v8` (`perFile: true`, strict 404 replay of 43 real-schema captures, `apidoc.js` contract, `docsDrift`) | `>= 95%` lines, stmts, branches & funcs per file | ✅ PASS (`33/33` suites, `141/141` tests, `99.67%` lines, `97.71%` branches, `99.87%` funcs) |
+| L03 Unit, Parity & Branch Coverage | Vitest + `@vitest/coverage-v8` (`perFile: true`, strict 404 replay of 43 real-schema captures, `apidoc.js` contract, `docsDrift`) | `>= 95%` lines, stmts, branches & funcs per file | ✅ PASS (`34/34` suites, `147/147` tests, `99.7%` lines, `>= 95%` per file) |
 | L05 MCP SDK Contract (`QA-CONTRACT-SDK-01`) | Real `InMemoryTransport` + `StreamableHTTPClientTransport` + Safe Mode v2 (`PlanStore`, `elicitInput`, `stderr` code) + OIDC JWKS | `28/28` wired tools + `5` profiles + strict Zod + HTTP `401/403/413/415/429/200` | ✅ PASS (`tests/serverContract.test.ts`, `tests/httpTransport.test.ts`, `tests/waveBSecurityAndSafeMode.test.ts`, `tests/integration/realHttpsTlsAndOidc.int.test.ts`) |
 | L06 Real Docker Compose E2E & BDD | `./scripts/qa.sh e2e` (`docker compose config`, `Dockerfile` `USER 10001:10001`, live TLS 1.3 replay container, `docker inspect` hardening, `e2e-probe.mjs`, `test/run-bdd-feature.mjs test/api_test.feature`, missing-inventory negative check) | `100%` pass + container `healthy` / `ReadonlyRootfs` / `CapDrop=ALL` | ✅ PASS (16 live BDD assertions + MCP SDK E2E + negative check) |
 | L07 Operational Scripts & CLI | `./scripts/qa.sh bats` (ShellCheck + `tests/bats/scripts.bats`), `./scripts/qa.sh pack` (isolated `--prod` `.tgz` + symlinked `.bin` stdio) | `0` ShellCheck warnings, `100%` BATS & pack pass | ✅ PASS (`8/8` BATS covering `7/7` `scripts/*.sh`; isolated `--prod` symlink stdio smoke) |
-| L08 Mutation Testing | Stryker (`@stryker-mutator/vitest-runner`) across `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**` | `MSI >= 80%` | ✅ PASS (`80.51%` MSI >= `80%`) |
+| L08 Mutation Testing | Stryker (`@stryker-mutator/vitest-runner`) across `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**` | `MSI >= 80%` | ✅ PASS (`80.66%` MSI >= `80%`) |
 | L09 Active HTTP DAST & Prompt Injection | `./scripts/qa.sh dast` (`test/dast-audit.mjs`), `tests/e2e/promptInjection.e2e.test.ts`, `ai-evals/promptfooconfig.yaml` + `test/promptfoo-mcp-provider.mjs` | `0` DAST findings, `100%` prompt-injection & tool-poisoning blocks | ✅ PASS (`403` forged Host, `415`, `413`, `28/28` tool-poisoning + real MCP prompt-injection E2E) |
 | L12 Real TCP Proxy Chaos & RED Telemetry | `./scripts/qa.sh chaos` (`docker-compose.chaos.yml`, `tests/chaos/faultProxy.int.test.ts`, Prometheus `GET /metrics`) | Latency/stall/RST/mid-body drop resilience + 4xx non-trip + UPID timeout no-rollback + RED metrics | ✅ PASS (`2/2` chaos suites, real TCP proxy fault injection) |
-| AST Graph, Spec & CALM | `./scripts/actualizar-grafos-graphify.sh`, `validate_calm_architecture`, `certify_11x_gate` | `100%` active `MUST` REQs `PASS`, CALM `12/11/3` valid | ✅ PASS (`REQ-001..REQ-080`, CALM `12/11/3` `v2.0.0`) |
+| AST Graph, Spec & CALM | `./scripts/actualizar-grafos-graphify.sh`, `validate_calm_architecture`, `certify_11x_gate` | `100%` active `MUST` REQs `PASS`, CALM `12/11/3` valid | ✅ PASS (`REQ-001..REQ-082`, CALM `12/11/3` `v2.1.0`) |
 
-## Measured `v2.0.0` Certification Snapshot
+## Measured `v2.1.0` Certification Snapshot
 
-> Populated from the fresh Docker execution prior to committing `v2.0.0` (see `CHANGELOG.md`).
+> Populated from the fresh Docker execution prior to committing `v2.1.0` (see `CHANGELOG.md`).
 
-- **Unit & Coverage (`./scripts/qa.sh unit`):** `33/33` suites, `141/141` tests PASS — `99.67%` lines / `99.67%` statements / `97.71%` branches / `99.87%` functions (every file `>= 95%`).
-- **Mutation Testing (`./scripts/qa.sh mutation`):** **`80.51%` MSI** (`>= 80%` threshold PASS across expanded `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**` scope).
+- **Unit & Coverage (`./scripts/qa.sh unit`):** `34/34` suites, `147/147` tests PASS — `99.7%` lines (every file `>= 95%` lines/stmts/branches/funcs).
+- **Mutation Testing (`./scripts/qa.sh mutation`):** **`80.66%` MSI** (`>= 80%` threshold PASS across expanded `src/security/**`, `src/proxmox/**`, `src/mcp/**`, `src/runtime/**`, `src/semaphore/**` scope).
 - **BATS (`./scripts/qa.sh bats`):** `8/8` tests PASS, `0` ShellCheck warnings (`7/7` `scripts/*.sh`).
 - **Docker Compose E2E (`./scripts/qa.sh e2e`):** PASS (Compose config, `Dockerfile` `USER 10001:10001`, TLS 1.3 replay, `docker inspect`, MCP SDK probe, `16` live BDD assertions, negative missing-inventory check).
 - **Chaos (`./scripts/qa.sh chaos`):** PASS (`2/2` suites, real TCP fault-injection proxy + Prometheus RED).
