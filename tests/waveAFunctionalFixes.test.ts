@@ -168,9 +168,12 @@ targets:
     expect(JSON.stringify(pkgArgs)).toContain('serve');
     expect(JSON.stringify(pkgArgs)).toContain('--stdio');
 
+    const distCliPath = fs.existsSync(path.resolve('dist/cli.js'))
+      ? path.resolve('dist/cli.js')
+      : path.resolve('../../dist/cli.js');
     const dir = makeTempDir();
     const binLink = path.join(dir, 'mcp-proxmox-rest');
-    fs.symlinkSync(path.resolve('dist/cli.js'), binLink);
+    fs.symlinkSync(distCliPath, binLink);
     const out = execFileSync(process.execPath, [binLink, '--version'], { encoding: 'utf8' }).trim();
     expect(out).toBe(PACKAGE_VERSION);
 
