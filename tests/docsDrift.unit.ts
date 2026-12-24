@@ -60,12 +60,12 @@ describe('REQ-077, REQ-078, REQ-079 & REQ-080: Automated documentation, cleanup,
     expect(readText('CHANGELOG.es.md')).toContain('BREAKING');
   });
 
-  it('enforces exact 28-tool, RO/mutation split, profile counts & redaction rule parity across docs', () => {
+  it('enforces exact 29-tool, RO/mutation split, profile counts & redaction rule parity across docs', () => {
     const roCount = ALL_TOOL_DESCRIPTORS.filter((t) => !t.isMutation).length;
     const mutCount = MUTATION_TOOL_NAMES.size;
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(MAX_MCP_TOOLS);
     expect(roCount).toBe(23);
-    expect(mutCount).toBe(5);
+    expect(mutCount).toBe(6);
 
     const readme = readText('README.md');
     for (const tool of ALL_TOOL_DESCRIPTORS) {
@@ -74,8 +74,8 @@ describe('REQ-077, REQ-078, REQ-079 & REQ-080: Automated documentation, cleanup,
 
     const agents = readText('AGENTS.md');
     expect(agents).toContain('23');
-    expect(agents).toContain('28');
-    expect(agents).toContain('5');
+    expect(agents).toContain('29');
+    expect(agents).toContain('6');
 
     const profileCounts = new Map<string, number>();
     for (const profile of ['full', 'sre-ro', 'secops-audit', 'pbs-backup', 'vmware-migration']) {
@@ -84,7 +84,7 @@ describe('REQ-077, REQ-078, REQ-079 & REQ-080: Automated documentation, cleanup,
         ALL_TOOL_DESCRIPTORS.filter((t) => t.profiles.includes(profile as never)).length
       );
     }
-    expect(profileCounts.get('full')).toBe(28);
+    expect(profileCounts.get('full')).toBe(29);
     expect(profileCounts.get('sre-ro')).toBe(15);
     expect(profileCounts.get('secops-audit')).toBe(12);
     expect(profileCounts.get('pbs-backup')).toBe(10);
@@ -159,7 +159,7 @@ describe('REQ-077, REQ-078, REQ-079 & REQ-080: Automated documentation, cleanup,
     }
 
     const adrs = fs.readdirSync(path.join(ROOT, 'docs/adr')).sort((a, b) => a.localeCompare(b));
-    for (const num of ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']) {
+    for (const num of ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009']) {
       expect(
         adrs.some((f) => f.startsWith(`${num}-`)),
         `Missing ADR ${num}`

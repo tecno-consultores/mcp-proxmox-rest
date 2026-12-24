@@ -1100,7 +1100,7 @@ tokens:
       PROXMOX_HTTP_PUBLIC_ORIGIN: 'https://mcp.corp.local',
     });
     expect(nvdCfg.nvdEnabled).toBe(true);
-    expect(Object.keys(createFullRuntimeHandlers(nvdCfg))).toHaveLength(28);
+    expect(Object.keys(createFullRuntimeHandlers(nvdCfg))).toHaveLength(29);
 
     // Wave 3 handler edges: missing plan_id, unknown plan_id, missing principal, UPID_TIMEOUT summary, semaphore target_id unknown & dry_run=true, live SARIF
     const w3Secret = 'wave3-edge-secret-0123456789abcdef012';

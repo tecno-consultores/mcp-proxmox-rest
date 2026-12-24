@@ -28,3 +28,4 @@ This directory holds the Spec-Driven Development (SDD/EARS) feature specificatio
 | `SPEC-V121-OLA0-HARDENING` | [v121-ola0-hardening-and-full-pyramid.spec.md](features/v121-ola0-hardening-and-full-pyramid.spec.md) | `v1.2.1` | `IMPLEMENTED` | `REQ-042..REQ-048` |
 | `SPEC-V200-PARITY-SAFEMODE-V2` | [v200-real-world-parity-and-safe-mode-v2.spec.md](features/v200-real-world-parity-and-safe-mode-v2.spec.md) | `v2.0.0` | `IMPLEMENTED` | `REQ-049..REQ-080` |
 | `SPEC-V210-DOCTOR-UPDATE-CHECK` | [v210-doctor-update-check.spec.md](features/v210-doctor-update-check.spec.md) | `v2.1.0` | `IMPLEMENTED` | `REQ-081..REQ-082` |
+| `SPEC-V220-CURATED-GUEST-PROVISIONING` | [v220-curated-guest-provisioning.spec.md](features/v220-curated-guest-provisioning.spec.md) | `v2.2.0` | `IMPLEMENTED` | `REQ-083..REQ-088` |

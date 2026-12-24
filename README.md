@@ -11,15 +11,15 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v2.1.0` — QA-11X Enterprise Certified)
+## Status (`v2.2.0` — QA-11X Enterprise Certified)
 
-All `82` EARS requirements (`REQ-001..REQ-082`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`28/28` live MCP tools** are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2** (server-side `PlanStore`, out-of-band `stderr` approval code, real MCP `elicitInput`, signed `guest`), unified triple-lock RBAC across stdio (`PROXMOX_STDIO_SCOPES`) & Streamable HTTP (`ROLE_MAX_SCOPES` + DNS-pinned OIDC JWKS), official PVE/PBS `apidoc.js` + Admin Guide documentation grounding, SSRF-guarded offline-aware `doctor --live` npm update checks, OWASP OSHP headers, Prometheus RED `/metrics`, async `0600` NDJSON audit sink, and verified via real Docker Compose E2E, TCP fault-injection chaos, and expanded Stryker mutation testing.
+All `88` EARS requirements (`REQ-001..REQ-088`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`29/29` live MCP tools** (`23` RO/plan/export/docs + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2** (server-side `PlanStore`, out-of-band `stderr` approval code, real MCP `elicitInput`, signed `guest`), unified triple-lock RBAC across stdio (`PROXMOX_STDIO_SCOPES`) & Streamable HTTP (`ROLE_MAX_SCOPES` + DNS-pinned OIDC JWKS), official PVE/PBS `apidoc.js` + Admin Guide documentation grounding, SSRF-guarded offline-aware `doctor --live` npm update checks, OWASP OSHP headers, Prometheus RED `/metrics`, async `0600` NDJSON audit sink, and verified via real Docker Compose E2E, TCP fault-injection chaos, and expanded Stryker mutation testing.
 
 - **Live Technical Documentation (`docs-11x`):** [docs-11x.tecnoconsultores.net/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/proxmox-mcp/) ([ES](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/))
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
-- **EARS Specifications Index (`REQ-001..REQ-082`):** [docs/specs/README.md](docs/specs/README.md) · Latest: [v210-doctor-update-check.spec.md](docs/specs/features/v210-doctor-update-check.spec.md)
+- **EARS Specifications Index (`REQ-001..REQ-088`):** [docs/specs/README.md](docs/specs/README.md) · Latest: [v220-curated-guest-provisioning.spec.md](docs/specs/features/v220-curated-guest-provisioning.spec.md)
 - **FINOS CALM Trust-Boundary Model (`12` nodes / `11` relationships / `3` controls):** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
-- **Architecture Decision Records (`0001..0008`):** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md) · [ADR-0003](docs/adr/0003-oidc-jwks-authentication.md) · [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md) · [ADR-0005](docs/adr/0005-docs-grounding-egress-allowlist.md) · [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) · [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md) · [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)
+- **Architecture Decision Records (`0001..0009`):** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md) · [ADR-0003](docs/adr/0003-oidc-jwks-authentication.md) · [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md) · [ADR-0005](docs/adr/0005-docs-grounding-egress-allowlist.md) · [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) · [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md) · [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md) · [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)
 - **Production Deployment & MCP Registry (100% Local Docker):** [server.json](server.json) · [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Local Docker Publisher](scripts/publicar-mcp.sh)
 - **Governance & Contributing:** [TESTING.md](TESTING.md) ([ES](TESTING.es.md)) · [SECURITY.md](SECURITY.md) ([ES](SECURITY.es.md)) · [ROADMAP.md](ROADMAP.md) ([ES](ROADMAP.es.md)) · [CHANGELOG.md](CHANGELOG.md) ([ES](CHANGELOG.es.md)) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
@@ -66,7 +66,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | :--- | :--- | :--- |
 | `PROXMOX_INVENTORY_FILE` | *(empty)* | Path to `chmod 0600` non-symlink YAML/JSON fleet inventory referencing secrets by `token_secret_env`. |
 | `PROXMOX_INVENTORY_HOST_PATH` | `./config/proxmox.yaml` | Host bind-mount source path used by `docker-compose.yml` (must be `chmod 0600`). |
-| `PROXMOX_TOOLSET_PROFILE` | `sre-ro` | Scoped MCP toolset profile: `sre-ro` (15), `secops-audit` (12), `pbs-backup` (10), `vmware-migration` (13), `full` (28). |
+| `PROXMOX_TOOLSET_PROFILE` | `sre-ro` | Scoped MCP toolset profile: `sre-ro` (15), `secops-audit` (12), `pbs-backup` (10), `vmware-migration` (13), `full` (29). |
 | `PROXMOX_ALLOW_WRITES` | `false` | Global mutation lock (Lock 1/3). Mutations also require target `allow_writes: true` and principal scope. |
 | `PROXMOX_APPROVAL_MODE` | `code-only` | Safe Mode v2 gate: `code-only` (128-bit Base32 code emitted to `stderr`), `elicitation-required` (MCP `elicitInput`), or `auto` (**stdio-only**; rejected on HTTP). |
 | `PROXMOX_STDIO_SCOPES` | `proxmox:read,proxmox:audit` | Comma-separated RBAC scopes for the synthetic local stdio principal (add `proxmox:mutate` / `proxmox:semaphore` explicitly if needed). |
@@ -123,7 +123,7 @@ mcp-proxmox-rest upgrade | uninstall
 
 ---
 
-## 28-Tool Catalog (`23` RO/Plan/Export + `5` Opt-In Mutations)
+## 29-Tool Catalog (`23` RO/Plan/Export + `6` Opt-In Mutations)
 
 ### Read-Only, Diagnostics, Compliance, Docs & Planning (`23` Tools)
 
@@ -153,7 +153,7 @@ mcp-proxmox-rest upgrade | uninstall
 | `proxmox_search_docs` | `proxmox:read` | All 5 | Search official PVE/PBS `apidoc.js` schemas (24h cache, local-node air-gap fallback) & Admin Guides. |
 | `proxmox_get_doc_topic` | `proxmox:read` | All 5 | Fetch structured REST endpoint contracts or readable official HTML Admin Guide excerpts. |
 
-### Opt-In Fail-Closed Action & Mutation Tools (`5` Tools)
+### Opt-In Fail-Closed Action & Mutation Tools (`6` Tools)
 
 | Tool | Required Scope | Profiles | Safe Mode v2 Guardrail |
 | :--- | :--- | :--- | :--- |
@@ -162,6 +162,7 @@ mcp-proxmox-rest upgrade | uninstall
 | `proxmox_trigger_backup_or_verify` | `proxmox:mutate` | `full`, `pbs-backup` | Trigger on-demand `vzdump` to PBS or PBS verify job (`dry_run: true` default) with bounded UPID polling. |
 | `proxmox_live_migrate_workload` | `proxmox:mutate` | `full` | Pre-flight N+1 blast-radius & authoritative protected-tag gate (`dry_run: true` default). |
 | `proxmox_semaphore_run_template` | `proxmox:semaphore` | `full` | Triple-lock + allowlisted template ID + single-use 15m TTL `--check` `dry_run_task_id` verification. |
+| `proxmox_provision_guest` | `proxmox:mutate` | `full` | Curated Ubuntu LXC & Cloud-Init QEMU provisioning (`dry_run: true` default) over `PVEAPIToken`, Safe Mode v2 `PlanStore` approval, Docker-LXC stopped handoff (`manual_next_step`, zero `features` over API token), PBS coverage check, zero rollback on `UPID_TIMEOUT`. |
 
 > **Note on PDM (`kind: 'pdm'`):** Proxmox Datacenter Manager read-only discovery (`:8443`, `PDMAPIToken`) is currently **experimental** and strictly fail-closed on any write/mutation attempt.
 

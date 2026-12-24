@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.1.0`)
+# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.2.0`)
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
-**Status:** `IMPLEMENTED_V2_1_0` (Certified under QA-11X Enterprise — see [ADRs 0001–0008](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
+**Status:** `IMPLEMENTED_V2_2_0` (Certified under QA-11X Enterprise — see [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
 **Package & Distribution:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, MIT Open Source)  
 **Target Runtime:** TypeScript 5.9+ · Node.js `>= 20.19.0` · `pnpm` · Zero external DB · Zero SSH  
 **Architectural Sibling:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -16,7 +16,7 @@
 
 `@sinfallas/mcp-proxmox-rest` is a standalone, zero-trust Model Context Protocol (MCP) server and CLI lifecycle manager for **Proxmox VE 8.x/9.x**, **Proxmox Backup Server (PBS) 3.x/4.x**, and **Proxmox Datacenter Manager (PDM, experimental read-only)** fleets over their native HTTPS REST APIs (`/api2/json`).
 
-Instead of raw 200+ tool CRUD wrappers, it provides **28 intention-oriented SRE tools** (`23` read-only/plan/export/docs tools + `5` opt-in fail-closed Safe Mode v2 action tools) across **5 scoped toolset profiles**.
+Instead of raw 200+ tool CRUD wrappers, it provides **29 intention-oriented SRE tools** (`23` read-only/plan/export/docs tools + `6` opt-in fail-closed Safe Mode v2 action tools including curated LXC/QEMU guest provisioning) across **5 scoped toolset profiles**.
 
 ### Tecno Consultores Ecosystem Matrix (Zero Overlap)
 
@@ -26,7 +26,7 @@ Instead of raw 200+ tool CRUD wrappers, it provides **28 intention-oriented SRE 
 | **IaC & Delivery Gates** | `@sinfallas/mcp-ops-11x` (`ops-11x`, frozen `8/8` RO) | `opentofu-all-in-one` + `ansible-semaphore-compose` |
 | **Network Fleet (MikroTik)** | `@sinfallas/mcp-mikrotik-rest` (`29` tools, 0 SSH) | `RoSGrid` |
 | **Linux OS Fleet** | *(SARIF 2.1.0 federation)* | `HostGrid` (Go static pull agent, offline CVEs, patching) |
-| **Virtualization Fleet (Proxmox)** | **`@sinfallas/mcp-proxmox-rest` (`28` tools, 0 SSH)** | **`ansible-semaphore-compose` (REST API) + `HostGrid`** |
+| **Virtualization Fleet (Proxmox)** | **`@sinfallas/mcp-proxmox-rest` (`29` tools, 0 SSH)** | **Official PVE/PBS REST API + `HostGrid`** |
 
 ---
 
@@ -35,11 +35,11 @@ Instead of raw 200+ tool CRUD wrappers, it provides **28 intention-oriented SRE 
 | Law | Non-Negotiable Invariant |
 | :--- | :--- |
 | **`PVE-ZERO-SSH-01`** | Communicates strictly over HTTPS REST APIs (PVE `:8006`, PBS `:8007`, experimental RO PDM `:8443`, opt-in Semaphore REST API). Zero SSH clients, zero embedded `ansible-core`, zero external databases. |
-| **`PVE-READONLY-DEFAULT-01`** | Boots read-only (`PROXMOX_ALLOW_WRITES=false`). All `5` mutation tools require ALL THREE locks across stdio (`PROXMOX_STDIO_SCOPES`) and HTTP (`ROLE_MAX_SCOPES` intersection): global opt-in + per-target `allow_writes: true` + `proxmox:mutate` / `proxmox:semaphore` scope. |
+| **`PVE-READONLY-DEFAULT-01`** | Boots read-only (`PROXMOX_ALLOW_WRITES=false`). All `6` mutation tools require ALL THREE locks across stdio (`PROXMOX_STDIO_SCOPES`) and HTTP (`ROLE_MAX_SCOPES` intersection): global opt-in + per-target `allow_writes: true` + `proxmox:mutate` / `proxmox:semaphore` scope. |
 | **`PVE-SAFEMODE-MUTATE-01`** | Safe Mode v2 stores HMAC-signed plans (covering `method`, `endpoint`, `bodySha256`, `guest`, `nonce`) server-side in a bounded single-use `PlanStore` (`<= 256`, `TTL <= 300s`). Approval uses out-of-band `stderr` 128-bit Base32 code (`code-only`) or real MCP `elicitInput` (`elicitation-required`); `auto` is forbidden on HTTP. Protected tags (`prod`/`protected`/`quorum`/`pinned`) block by default; `UPID_TIMEOUT` returns `applied: 'unknown'` without destructive auto-rollback. |
 | **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | Fleet inventory (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`) stores only env var names (`token_secret_env`). SSH keys remain strictly in Semaphore Vault. `41` sensitive key substrings + exact `token` + `11` string regexes scrub all outputs, errors, task logs, and exports. |
 | **`PVE-IAC-DRIFT-AWARE-01`** | Workloads carrying OpenTofu/Terraform tags (`managed-by:opentofu`, `terraform`, `iac`) emit drift warnings and `bpg/proxmox` HCL snippets before direct API mutations. |
-| **`PVE-TOKEN-ECONOMY-01`** | Compact tool surface (`28` tools), `5` scoped profiles, strict per-tool Zod input/output schemas, bounded pagination (`limit <= 100`), streaming byte caps (`readStreamBounded`), and official PVE/PBS `apidoc.js` grounding. |
+| **`PVE-TOKEN-ECONOMY-01`** | Compact tool surface (`29` tools), `5` scoped profiles, strict per-tool Zod input/output schemas, bounded pagination (`limit <= 100`), streaming byte caps (`readStreamBounded`), and official PVE/PBS `apidoc.js` grounding. |
 
 ---
 
@@ -51,9 +51,9 @@ See the machine-validated model in [`architecture/mcp-proxmox-rest.calm.json`](.
 flowchart LR
     Client["AI Agent / MCP Client (stdio or Streamable HTTP)"]
     Scraper["Prometheus Scraper (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.1.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.2.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / PEM JWT / DNS-Pinned OIDC JWKS"]
-        Profiles["5 Toolset Profiles + 28 Strict Zod Schemas + PlanStore"]
+        Profiles["5 Toolset Profiles + 29 Strict Zod Schemas + PlanStore"]
         Guard["5-Barrier RO Guard + Safe Mode v2 + IaC Drift Check"]
         Net["IPv4/IPv6 SSRF Guard + TLS 1.2+ TOFU Pinning + 5xx Circuit Breaker"]
         Redact["Recursive Redactor (41+1+11) + Confined 0600 SARIF / Async NDJSON Audit"]
@@ -98,14 +98,15 @@ src/
 │                  # blastRadius, vmwareMigration, remediationExport, complianceExport,
 │                  # docsCatalog, docsSchemaParser, docsGrounding
 ├── proxmox/       # collectorEndpoints (46), circuitBreaker, readonlyGuard, restClient,
-│                  # upidPoller, planStore, safeMode, liveSafeMode, liveCisCollector, liveCollector
-├── mcp/           # toolSchemas (28), toolCatalog, outputEnvelope, liveRoHandlers,
-│                  # liveMutationHandlers, wave3Handlers, httpTransport
+│                  # upidPoller, planStore, safeMode, liveSafeMode, liveCisCollector, liveCollector,
+│                  # provisionValidator, guestProvisioner
+├── mcp/           # toolSchemas (29), toolCatalog, outputEnvelope, liveRoHandlers,
+│                  # liveMutationHandlers, provisionHandler, wave3Handlers, httpTransport
 ├── runtime/       # securityState, bootstrap (env validation, stdio synthetic principal, HTTP lifecycle)
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion)
 ├── server.ts      # MCP SDK Server factory & invokeToolSafely redacted error boundary
 ├── cli.ts         # Symlink-safe CLI entrypoint & QA-CLI-TTY-01 dispatch
-├── version.ts     # Single leaf PACKAGE_VERSION source ('2.1.0')
+├── version.ts     # Single leaf PACKAGE_VERSION source ('2.2.0')
 └── index.ts       # Public ESM package exports
 ```
 
@@ -119,7 +120,7 @@ src/
 | `secops-audit` | `12` | `0` | Security auditor (30-directive CIS, CVEs, Ed25519 drift, SARIF 2.1.0, remediation plans/HCL) |
 | `pbs-backup` | `10` | `2` (`manage_snapshot`, `trigger_backup_or_verify`) | Backup/DR operator (mutations gated by triple lock) |
 | `vmware-migration` | `13` | `0` | Migration engineer (cluster/storage/HA/workload/network + VMware readiness + HCL export) |
-| `full` | `28` | `5` (all gated by triple lock) | Full platform engineer (explicit write & scope opt-in required) |
+| `full` | `29` | `6` (all gated by triple lock) | Full platform engineer (explicit write & scope opt-in required) |
 
 ### RBAC Role Ceilings (`ROLE_MAX_SCOPES`)
 

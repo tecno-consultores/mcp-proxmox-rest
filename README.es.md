@@ -11,15 +11,15 @@ Hermano arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/t
 
 ---
 
-## Estado (`v2.1.0` — Certificado QA-11X Enterprise)
+## Estado (`v2.2.0` — Certificado QA-11X Enterprise)
 
-Los `82` requisitos EARS (`REQ-001..REQ-082`, con el deploy CI de `REQ-025` reemplazado por [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) y las **`28/28` herramientas MCP activas** están implementadas, conectadas a recolectores HTTPS REST PVE/PBS/PDM verificados contra esquemas reales, **Safe Mode v2** (`PlanStore` en servidor, código de aprobación fuera de banda en `stderr`, `elicitInput` MCP real, `guest` firmado), triple candado RBAC unificado en stdio (`PROXMOX_STDIO_SCOPES`) y Streamable HTTP (`ROLE_MAX_SCOPES` + OIDC JWKS con DNS fijado), documentación oficial PVE/PBS (`apidoc.js` + Guías), verificación de actualizaciones npm con guardia SSRF en `doctor --live`, cabeceras OWASP OSHP, telemetría Prometheus RED `/metrics`, sumidero de auditoría NDJSON `0600` asíncrono y verificación E2E real con Docker Compose, caos TCP real y pruebas de mutación Stryker ampliadas.
+Los `88` requisitos EARS (`REQ-001..REQ-088`, con el deploy CI de `REQ-025` reemplazado por [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) y las **`29/29` herramientas MCP activas** (`23` RO/planificación/exportación/documentación + `6` mutaciones Safe Mode v2 opt-in incluyendo aprovisionamiento curado LXC/QEMU) están implementadas, conectadas a recolectores HTTPS REST PVE/PBS/PDM verificados contra esquemas reales, **Safe Mode v2** (`PlanStore` en servidor, código de aprobación fuera de banda en `stderr`, `elicitInput` MCP real, `guest` firmado), triple candado RBAC unificado en stdio (`PROXMOX_STDIO_SCOPES`) y Streamable HTTP (`ROLE_MAX_SCOPES` + OIDC JWKS con DNS fijado), documentación oficial PVE/PBS (`apidoc.js` + Guías), verificación de actualizaciones npm con guardia SSRF en `doctor --live`, cabeceras OWASP OSHP, telemetría Prometheus RED `/metrics`, sumidero de auditoría NDJSON `0600` asíncrono y verificación E2E real con Docker Compose, caos TCP real y pruebas de mutación Stryker ampliadas.
 
 - **Documentación Técnica en Vivo (`docs-11x`):** [docs-11x.tecnoconsultores.net/es/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/) ([EN](https://docs-11x.tecnoconsultores.net/proxmox-mcp/))
 - **Plano de Arquitectura:** [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md) ([EN](docs/architecture/mcp-proxmox-rest-architecture.md))
-- **Índice de Especificaciones EARS (`REQ-001..REQ-082`):** [docs/specs/README.md](docs/specs/README.md) · Última: [v210-doctor-update-check.spec.md](docs/specs/features/v210-doctor-update-check.spec.md)
+- **Índice de Especificaciones EARS (`REQ-001..REQ-088`):** [docs/specs/README.md](docs/specs/README.md) · Última: [v220-curated-guest-provisioning.spec.md](docs/specs/features/v220-curated-guest-provisioning.spec.md)
 - **Modelo de Fronteras de Confianza FINOS CALM (`12` nodos / `11` relaciones / `3` controles):** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
-- **Registros de Decisión de Arquitectura (`0001..0008`):** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md) · [ADR-0003](docs/adr/0003-oidc-jwks-authentication.md) · [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md) · [ADR-0005](docs/adr/0005-docs-grounding-egress-allowlist.md) · [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) · [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md) · [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)
+- **Registros de Decisión de Arquitectura (`0001..0009`):** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md) · [ADR-0003](docs/adr/0003-oidc-jwks-authentication.md) · [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md) · [ADR-0005](docs/adr/0005-docs-grounding-egress-allowlist.md) · [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) · [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md) · [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md) · [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)
 - **Despliegue en Producción y Registro MCP (100% Docker Local):** [server.json](server.json) · [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Publicador Docker Local](scripts/publicar-mcp.sh)
 - **Gobernanza y Contribución:** [TESTING.es.md](TESTING.es.md) · [SECURITY.es.md](SECURITY.es.md) · [ROADMAP.es.md](ROADMAP.es.md) · [CHANGELOG.es.md](CHANGELOG.es.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
@@ -66,7 +66,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | :--- | :--- | :--- |
 | `PROXMOX_INVENTORY_FILE` | *(vacío)* | Ruta al inventario YAML/JSON `chmod 0600` (no symlink) referenciando secretos por `token_secret_env`. |
 | `PROXMOX_INVENTORY_HOST_PATH` | `./config/proxmox.yaml` | Ruta del host montada en `docker-compose.yml` (debe ser `chmod 0600`). |
-| `PROXMOX_TOOLSET_PROFILE` | `sre-ro` | Perfil acotado de herramientas: `sre-ro` (15), `secops-audit` (12), `pbs-backup` (10), `vmware-migration` (13), `full` (28). |
+| `PROXMOX_TOOLSET_PROFILE` | `sre-ro` | Perfil acotado de herramientas: `sre-ro` (15), `secops-audit` (12), `pbs-backup` (10), `vmware-migration` (13), `full` (29). |
 | `PROXMOX_ALLOW_WRITES` | `false` | Candado global de mutaciones (Candado 1/3). También exige `allow_writes: true` en el objetivo y scope del principal. |
 | `PROXMOX_APPROVAL_MODE` | `code-only` | Compuerta Safe Mode v2: `code-only` (código Base32 de 128 bits solo a `stderr`), `elicitation-required` (`elicitInput` MCP) o `auto` (**solo stdio**; rechazado en HTTP). |
 | `PROXMOX_STDIO_SCOPES` | `proxmox:read,proxmox:audit` | Scopes RBAC del principal sintético local stdio (añade `proxmox:mutate` / `proxmox:semaphore` explícitamente si mutas). |
@@ -123,12 +123,12 @@ mcp-proxmox-rest upgrade | uninstall
 
 ---
 
-## Catálogo de 28 Herramientas (`23` RO/Plan/Export + `5` Mutaciones Opt-In)
+## Catálogo de 29 Herramientas (`23` RO/Plan/Export + `6` Mutaciones Opt-In)
 
-Consulta la tabla detallada de perfiles, scopes y contratos en [README.md](README.md#28-tool-catalog-23-roplanexport--5-opt-in-mutations) y [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md):
+Consulta la tabla detallada de perfiles, scopes y contratos en [README.md](README.md#29-tool-catalog-23-roplanexport--6-opt-in-mutations) y [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md):
 
 - **23 herramientas RO / Planificación / Exportación / Documentación:** descubrimiento multi-clúster (`proxmox_list_targets`), salud y diagnóstico 360 (`proxmox_get_cluster_health`, `proxmox_inspect_storage_and_ceph`, `proxmox_inspect_workloads`, `proxmox_inspect_network_and_firewall`, `proxmox_inspect_ha_and_replication`, `proxmox_run_360_diagnostics`, `proxmox_query_readonly`, `proxmox_get_task_logs`), respaldo PBS (`proxmox_inspect_pbs_datastores`, `proxmox_audit_backup_coverage`, `proxmox_inspect_snapshots_and_orphans`), seguridad y cumplimiento (`proxmox_run_cis_audit`, `proxmox_check_fleet_cves`, `proxmox_diff_config`, `proxmox_export_compliance_sarif`), gobernanza y migración (`proxmox_evaluate_change_blast_radius`, `proxmox_audit_vmware_migration`, `proxmox_plan_remediation`, `proxmox_export_remediation_bundle`, `proxmox_semaphore_list_templates`) y documentación oficial (`proxmox_search_docs`, `proxmox_get_doc_topic`).
-- **5 herramientas de acción fail-closed (triple candado):** `proxmox_apply_planned_change`, `proxmox_manage_snapshot`, `proxmox_trigger_backup_or_verify`, `proxmox_live_migrate_workload` (`proxmox:mutate`) y `proxmox_semaphore_run_template` (`proxmox:semaphore`).
+- **6 herramientas de acción fail-closed (triple candado):** `proxmox_apply_planned_change`, `proxmox_manage_snapshot`, `proxmox_trigger_backup_or_verify`, `proxmox_live_migrate_workload`, `proxmox_provision_guest` (`proxmox:mutate`) y `proxmox_semaphore_run_template` (`proxmox:semaphore`).
 
 > **Nota sobre PDM (`kind: 'pdm'`):** El descubrimiento en solo lectura de Proxmox Datacenter Manager (`:8443`, `PDMAPIToken`) es **experimental** y rechaza en modo fail-closed cualquier intento de escritura.
 

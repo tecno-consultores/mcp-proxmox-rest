@@ -9,6 +9,7 @@ import { loadFleetInventoryFile, type FleetInventory } from '../config/inventory
 import { createStreamableHttpServer } from '../mcp/httpTransport.js';
 import { createLiveMutationHandlers } from '../mcp/liveMutationHandlers.js';
 import { createLiveRoHandlers } from '../mcp/liveRoHandlers.js';
+import { createProvisionGuestHandler } from '../mcp/provisionHandler.js';
 import { createWave3Handlers } from '../mcp/wave3Handlers.js';
 import { TargetClientPool } from '../proxmox/liveCollector.js';
 import { createLiveSafeModeCallbacks } from '../proxmox/liveSafeMode.js';
@@ -436,15 +437,26 @@ export function createFullRuntimeHandlers(
   const securityState = resolveOrCreateSecurityState(config, deps.securityState);
   const clientPool = buildClientPool(config, deps);
   const liveRo = createLiveRoHandlers(buildLiveRoDeps(config, clientPool, deps));
+  const pollOptions = resolveDefaultPollOptions(config, deps.pollOptions);
   const liveMutations = createLiveMutationHandlers({
     clientPool,
-    pollOptions: resolveDefaultPollOptions(config, deps.pollOptions),
+    pollOptions,
+  });
+  const provisionGuest = createProvisionGuestHandler({
+    clientPool,
+    planSigningSecret: config.planSigningSecret,
+    approvalMode: config.approvalMode,
+    planStore: securityState.planStore,
+    nonceStore: securityState.nonceStore,
+    pollOptions,
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   });
   return {
     proxmox_list_targets: buildListTargetsHandler(clientPool),
     ...liveRo,
     ...buildWave3RuntimeHandlers(config, clientPool, deps, securityState),
     ...liveMutations,
+    proxmox_provision_guest: provisionGuest,
   };
 }
 

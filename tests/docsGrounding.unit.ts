@@ -622,7 +622,7 @@ describe('REQ-037 & REQ-041: CLI doctor docs_reachable, SKILL.md & 1.2.0 manifes
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(srv.version).toBe(pkg.version);
-    expect(srv.description).toContain('28 tools');
+    expect(srv.description).toContain('29 tools');
     expect(srv.packages[0]?.version).toBe(pkg.version);
     expect(calm.metadata[0]?.['qa-11x'].version).toBe(pkg.version);
     expect(calm.nodes.some((n) => n['unique-id'] === 'proxmox-docs-portal')).toBe(true);

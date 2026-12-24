@@ -9,6 +9,14 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
+### Agregado
+- **Aprovisionamiento Curado de Invitados con Safe Mode v2 (`REQ-083..REQ-088`, [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)):** Se agregó `proxmox_provision_guest` (`MAX_MCP_TOOLS: 28 -> 29`, perfil `full`, scope `proxmox:mutate`, esquema Zod `.strict()`, `dry_run: true` por defecto, triple candado + aprobación HMAC-SHA256 en `PlanStore` mediante `code-only` o `elicitInput`, rechazo fail-closed `PERMISSION_DENIED` en `pbs`/`pdm`).
+  - Pre-vuelo de capacidad RAM/CPU, almacenamiento activo, bridge/VLAN, `cluster/nextid` / colisiones e inspección de plantillas oficiales con listado `aplinfo` y descarga opt-in firmada en el plan.
+  - Creación LXC Ubuntu oficial sobre `PVEAPIToken` (`unprivileged: 1` por defecto, validación OpenSSH rechazando claves privadas, `RSA < 2048` y metacaracteres de shell, y prohibiendo `password`/`cipassword` en texto plano por `SEC-06`). Con `require_docker_features: true`, nunca envía `features`, fuerza `start: 0` y devuelve `manual_next_step` (`Nesting + keyctl`).
+  - Clonación/configuración QEMU Cloud-Init (`ciuser`, `sshkeys` estrictamente URL-encoded, `ipconfig0`, `resize` solo crecimiento, `start: true`), post-verificación `status/current` + `config` redactado, reporte de cobertura PBS (`/api2/json/cluster/backup` -> `pbs_backup_coverage`) y manejo no destructivo de `UPID_TIMEOUT` (`applied: 'unknown'`).
+
 ## [2.1.0] - 2026-12-23
 
 ### Agregado

@@ -5,8 +5,8 @@
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](ROADMAP.es.md)
 >
-> **Pattern A Policy (Living Roadmap):** track only active and planned milestones here. All `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`, `v2.0.0`, and **`v2.1.0`** milestones (**Waves 1–5 + `doctor --live` update check**, `REQ-001..REQ-082`) have completed QA-11X Enterprise certification and graduated into [`CHANGELOG.md`](CHANGELOG.md).
+> **Pattern A Policy (Living Roadmap):** track only active and planned milestones here. All `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`, `v2.0.0`, `v2.1.0`, and **`v2.2.0`** milestones (**Waves 1–5 + `doctor --live` update check + curated Safe Mode v2 LXC/QEMU guest provisioning**, `REQ-001..REQ-088`) have completed QA-11X Enterprise certification and graduated into [`CHANGELOG.md`](CHANGELOG.md).
 
-## Active & Planned Milestones (`v2.2.0+`)
+## Active & Planned Milestones (`v2.3.0+`)
 
-No active milestones are currently queued beyond `v2.1.0`. Candidate future enhancements (such as graduating Proxmox Datacenter Manager `kind: 'pdm'` from experimental read-only to full `apidoc.js` parity once upstream schemas stabilize) require a new approved EARS feature specification under [`docs/specs/features/`](docs/specs/features/) before entering the roadmap.
+No active milestones are currently queued beyond `v2.2.0`. Candidate future enhancements (such as graduating Proxmox Datacenter Manager `kind: 'pdm'` from experimental read-only to full `apidoc.js` parity once upstream schemas stabilize) require a new approved EARS feature specification under [`docs/specs/features/`](docs/specs/features/) before entering the roadmap.

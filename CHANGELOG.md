@@ -9,6 +9,14 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
+### Added
+- **Curated Safe Mode v2 Guest Provisioning (`REQ-083..REQ-088`, [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)):** Added `proxmox_provision_guest` (`MAX_MCP_TOOLS: 28 -> 29`, profile `full`, scope `proxmox:mutate`, strict Zod `.strict()` schema, default `dry_run: true`, triple-lock + server-side `PlanStore` HMAC-SHA256 approval via `code-only` or MCP `elicitInput`, fail-closed `PERMISSION_DENIED` on `pbs`/`pdm`).
+  - Pre-flight capacity, active storage, bridge/VLAN, `cluster/nextid` / collision check, and official template inspection with `aplinfo` appliance reporting & opt-in signed template download.
+  - Official Ubuntu LXC creation over `PVEAPIToken` (`unprivileged: 1` default, OpenSSH key validation rejecting private keys, `RSA < 2048`, and shell metacharacters, rejecting cleartext `password`/`cipassword` per `SEC-06`). When `require_docker_features: true`, strictly omits `features`, forces `start: 0`, and emits structured `manual_next_step` (`Nesting + keyctl`).
+  - Official Cloud-Init QEMU VM clone/config (`ciuser`, strictly URL-encoded `sshkeys`, `ipconfig0`, grow-only `resize`, `start: true`), post-provision `status/current` + redacted `config` verification, `/api2/json/cluster/backup` PBS coverage report (`pbs_backup_coverage`), and non-destructive `UPID_TIMEOUT` handling (`applied: 'unknown'`).
+
 ## [2.1.0] - 2026-12-23
 
 ### Added

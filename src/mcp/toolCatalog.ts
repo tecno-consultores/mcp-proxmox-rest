@@ -11,7 +11,7 @@ import {
 } from '../security/rbac.js';
 import { TOOL_INPUT_SCHEMAS } from './toolSchemas.js';
 
-export const MAX_MCP_TOOLS = 28;
+export const MAX_MCP_TOOLS = 29;
 
 export interface ToolDescriptor {
   readonly name: string;
@@ -323,6 +323,16 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
       'Run allowlisted Semaphore template via HTTPS REST requiring --check dry-run first.',
     annotations: MUTATE_OPEN_WORLD,
     requiredScope: 'proxmox:semaphore',
+    isMutation: true,
+    profiles: ['full'],
+  },
+  {
+    name: 'proxmox_provision_guest',
+    title: 'Provision Curated LXC or QEMU Guest (Safe Mode v2)',
+    description:
+      'Provision Ubuntu LXC or Cloud-Init QEMU VM over PVEAPIToken with dry_run default, PlanStore approval, Docker-LXC stopped handoff, and PBS coverage check.',
+    annotations: MUTATE_NON_DESTRUCTIVE,
+    requiredScope: 'proxmox:mutate',
     isMutation: true,
     profiles: ['full'],
   },

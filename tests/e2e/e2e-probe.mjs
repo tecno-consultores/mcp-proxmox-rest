@@ -82,7 +82,7 @@ async function main() {
   const admin = await connectMcp(ADMIN_TOKEN);
   try {
     const listed = await admin.client.listTools();
-    assert(listed.tools.length === 28, `Expected 28 tools for admin, got ${listed.tools.length}`);
+    assert(listed.tools.length === 29, `Expected 29 tools for admin, got ${listed.tools.length}`);
 
     const health = await admin.client.callTool({
       name: 'proxmox_get_cluster_health',

@@ -103,11 +103,18 @@ function buildRedactedErrorEnvelope(toolName: string, err: unknown): ToolOutputE
   };
 }
 
+function isExplicitOrDefaultDryRun(toolName: string, args: Record<string, unknown>): boolean {
+  if (args.dry_run === true) {
+    return true;
+  }
+  return toolName === 'proxmox_provision_guest' && args.dry_run !== false;
+}
+
 function isDryRunPreviewAllowed(tool: ToolDescriptor, args: Record<string, unknown>): boolean {
   if (tool.name === 'proxmox_apply_planned_change') {
     return false;
   }
-  if (args.dry_run === true) {
+  if (isExplicitOrDefaultDryRun(tool.name, args)) {
     return true;
   }
   if (tool.name === 'proxmox_semaphore_run_template') {

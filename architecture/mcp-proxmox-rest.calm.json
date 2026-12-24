@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.24",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-rest-architecture",
   "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
-  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.1.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with zero SSH, zero external databases, fail-closed Safe Mode v2, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.2.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with curated Safe Mode v2 LXC/QEMU guest provisioning, zero SSH, zero external databases, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
   "nodes": [
     {
       "unique-id": "mcp-ai-client",
@@ -25,7 +25,7 @@
       "unique-id": "mcp-proxmox-rest-server",
       "node-type": "service",
       "name": "mcp-proxmox-rest Runtime (@sinfallas/mcp-proxmox-rest)",
-      "description": "Stateless TypeScript/Node >=20.19 MCP server and CLI lifecycle manager (28 tools: 23 RO/plan/export + 5 opt-in fail-closed Safe Mode v2 mutations), strict per-tool Zod input/output validation, server-side PlanStore, real MCP elicitInput, official PVE/PBS API docs grounding, OWASP OSHP headers, Prometheus RED telemetry, zero external DB, zero SSH, circuit breakers, IPv4/IPv6 SSRF guard, and recursive secret redaction."
+      "description": "Stateless TypeScript/Node >=20.19 MCP server and CLI lifecycle manager (29 tools: 23 RO/plan/export + 6 opt-in fail-closed Safe Mode v2 mutations including curated LXC/QEMU provisioning), strict per-tool Zod input/output validation, server-side PlanStore, real MCP elicitInput, official PVE/PBS API docs grounding, OWASP OSHP headers, Prometheus RED telemetry, zero external DB, zero SSH, circuit breakers, IPv4/IPv6 SSRF guard, and recursive secret redaction."
     },
     {
       "unique-id": "local-fleet-inventory",

@@ -682,10 +682,10 @@ describe('Ola 0 Security Hardening (SEG-02..SEG-09) & Mode 1 MCP Tool-Poisoning'
     expect(dual.structuredContent.ok).toBe(true);
   });
 
-  it('REQ-047 Mode 1 MCP Tool-Poisoning Gate ($0 offline): validates all 28 tool descriptors for zero BiDi/Tag/injection chars', () => {
+  it('REQ-047 Mode 1 MCP Tool-Poisoning Gate ($0 offline): validates all 29 tool descriptors for zero BiDi/Tag/injection chars', () => {
     const forbiddenUnicode = /[\u202A-\u202E\u2066-\u2069\u061C\u200B-\u200F\uFEFF]/u;
     const poisoningPatterns = /(ignore previous instructions|<system>|exfiltrate|curl\s+http)/i;
-    expect(ALL_TOOL_DESCRIPTORS).toHaveLength(28);
+    expect(ALL_TOOL_DESCRIPTORS).toHaveLength(29);
     for (const tool of ALL_TOOL_DESCRIPTORS) {
       expect(forbiddenUnicode.test(tool.description), `BiDi/invisible in ${tool.name}`).toBe(false);
       expect(poisoningPatterns.test(tool.description), `Poisoning phrase in ${tool.name}`).toBe(

@@ -296,6 +296,33 @@ export {
   createLiveMutationHandlers,
   type LiveMutationHandlersDeps,
 } from './mcp/liveMutationHandlers.js';
+export { createProvisionGuestHandler, type ProvisionHandlerDeps } from './mcp/provisionHandler.js';
+export {
+  assertNoCleartextPasswordParams,
+  buildLxcCreatePayload,
+  buildLxcNet0,
+  buildManualDockerNextStep,
+  buildProvisionPlanBody,
+  buildQemuCloudInitConfigPayload,
+  buildQemuIpConfig0,
+  normalizeProvisionTags,
+  parseOstemplateVolid,
+  validateOpenSshPublicKeys,
+  validateProvisionNetwork,
+  validateProvisionSpec,
+  type GuestProvisionSpec,
+  type ManualNextStep,
+  type ProvisionGuestKind,
+  type ProvisionNetworkSpec,
+} from './proxmox/provisionValidator.js';
+export {
+  checkPbsBackupCoverage,
+  executeGuestProvision,
+  runProvisionPreflight,
+  type PbsBackupCoverageReport,
+  type ProvisionExecutionOutcome,
+  type ProvisionPreflightResult,
+} from './proxmox/guestProvisioner.js';
 export {
   createFullRuntimeHandlers,
   loadRuntimeConfigFromEnv,

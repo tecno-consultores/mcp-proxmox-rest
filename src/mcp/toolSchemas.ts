@@ -358,4 +358,53 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
         .strict(),
     })
     .strict(),
+  proxmox_provision_guest: z
+    .object({
+      target_id: TargetId,
+      dry_run: z.boolean().optional(),
+      params: z
+        .object({
+          kind: GuestKind,
+          node: NodeName,
+          vmid: Vmid.optional(),
+          hostname: z.string().min(1).max(253),
+          cores: z.number().int().min(1).max(128).optional(),
+          memory_mb: z.number().int().min(128).max(1_048_576).optional(),
+          disk_gb: z.number().int().min(1).max(65_536).optional(),
+          storage: z.string().min(1).max(64),
+          network: z
+            .object({
+              bridge: z.string().min(1).max(32),
+              ip: z.string().min(1).max(64).optional(),
+              gw: z.string().min(1).max(64).optional(),
+              ip6: z.string().min(1).max(64).optional(),
+              gw6: z.string().min(1).max(64).optional(),
+              vlan_tag: z.number().int().min(1).max(4094).optional(),
+              firewall: z.boolean().optional(),
+              name: z.string().min(1).max(15).optional(),
+            })
+            .strict(),
+          ssh_public_keys: z.union([
+            z.string().min(1).max(16_384),
+            z.array(z.string().min(1).max(4096)).min(1).max(16),
+          ]),
+          client_slug: z.string().min(1).max(48).optional(),
+          env: z.string().min(1).max(32).optional(),
+          tags: z.array(z.string().min(1).max(64)).max(32).optional(),
+          start: z.boolean().optional(),
+          ostemplate: z.string().min(1).max(256).optional(),
+          unprivileged: z.boolean().optional(),
+          approve_privileged_lxc: z.boolean().optional(),
+          require_docker_features: z.boolean().optional(),
+          download_template_if_missing: z.boolean().optional(),
+          template_vmid: Vmid.optional(),
+          configure_existing_vm: z.boolean().optional(),
+          ciuser: z.string().min(1).max(32).optional(),
+          resize_disk: z.string().min(1).max(16).optional(),
+          plan_id: z.string().min(1).max(128).optional(),
+          approval_code: z.string().min(1).max(64).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
 });
