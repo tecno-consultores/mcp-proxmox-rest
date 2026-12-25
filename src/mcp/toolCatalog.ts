@@ -134,7 +134,8 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
   {
     name: 'proxmox_query_readonly',
     title: 'Query Proxmox API (Read-Only)',
-    description: '5-barrier denylisted read-only GET against PVE/PBS /api2/json with pagination.',
+    description:
+      "5-barrier denylisted read-only GET (path MUST start with '/api2/json/') with allowlisted query params and pagination.",
     annotations: RO_LOCAL,
     requiredScope: 'proxmox:read',
     isMutation: false,
@@ -330,7 +331,7 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     name: 'proxmox_provision_guest',
     title: 'Provision Curated LXC or QEMU Guest (Safe Mode v2)',
     description:
-      'Provision Ubuntu LXC or Cloud-Init QEMU VM over PVEAPIToken with dry_run default, PlanStore approval, Docker-LXC stopped handoff, and PBS coverage check.',
+      'Provision LXC (ostemplate or template_vmid clone) or Cloud-Init QEMU VM over PVEAPIToken with dry_run default, PlanStore approval, Docker-LXC handoff, and PBS coverage check.',
     annotations: MUTATE_NON_DESTRUCTIVE,
     requiredScope: 'proxmox:mutate',
     isMutation: true,

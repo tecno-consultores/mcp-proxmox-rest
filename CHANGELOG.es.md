@@ -9,8 +9,22 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-25
+
+### Agregado
+- **Clonado Curado de Plantillas LXC y Parámetros Opcionales (`REQ-092..REQ-093`, Enmienda [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)):**
+  - `proxmox_provision_guest` acepta ahora `ostemplate` o `template_vmid` (mutuamente excluyentes) en `kind: "lxc"` vía `POST /api2/json/nodes/{node}/lxc/{template_vmid}/clone` (`full: 1`, `allowtoken: true`). El pre-vuelo exige `template === 1` y bloquea plantillas privilegiadas (`unprivileged === 0`) salvo `approve_privileged_lxc: true`.
+  - Cuando `require_docker_features: true` y la plantilla LXC ya declara `nesting=1` y `keyctl=1`, se omite `manual_next_step` y `start: true` arranca directamente sin enviar nunca `features`. `ssh_public_keys` es opcional exclusivamente al clonar LXC y se rechaza fail-closed (`INVALID_CONFIG`) si se envía. El redimensionamiento `PUT /resize` en `rootfs` (solo crecimiento) se ejecuta únicamente cuando `disk_gb` se pasa de forma explícita (heredando el tamaño de la plantilla si se omite).
+  - Se añadieron `swap_mb` y `nameserver` (exclusivos de LXC, fail-closed en QEMU) y `onboot` y `description` (LXC y QEMU), todos firmados en `bodySha256`, y se documentó el default `network.firewall = true` (`firewall=1`) en el esquema Zod.
+- **Resúmenes de Descubrimiento Read-Only y Allowlist de Consultas (`REQ-094`):**
+  - Se enriquecieron `proxmox_get_cluster_health` con `nodes[]` (`cpuCores`, `ramAvailGb`), `proxmox_inspect_storage_and_ceph` con `storages[]` (`totalGb`, `usedGb`, `availGb`, `content`) y `proxmox_inspect_network_and_firewall` / `proxmox_run_360_diagnostics` con `bridges[]` recolectados en paralelo.
+  - Se añadieron `'content'`, `'timeframe'`, `'cf'` y `'target'` a `READONLY_ALLOWED_QUERY_KEYS` y se aclaró el prefijo obligatorio `/api2/json/` en el esquema/catálogo de `proxmox_query_readonly` preservando el guardrail fail-closed.
+
 ### Corregido
-- **Timeout de Stryker Mutation Testing en CI ([ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)):** Se acotó `stryker.config.json` a los 14 módulos críticos de seguridad, SSRF, redactado, Safe Mode v2 (`PlanStore`, `safeMode`, `readonlyGuard`), circuit breaker y envoltura de salida (`1,185` mutantes evaluados, `84.98%` MSI, `10m 19s` en frío), se habilitó `pool: 'threads'` (`singleThread: true`, `isolate: false`) en `vitest.stryker.config.ts`, se separaron las aserciones de timeout de sockets Slowloris/keep-alive en su propia prueba en `tests/httpTransport.test.ts`, se añadió soporte para `STRYKER_CONCURRENCY` en `scripts/qa.sh` y se agregó `actions/cache@v5.1.0` fijado por SHA-40 más alineación dinámica `nproc` de CPU/concurrencia en `.github/workflows/qa-11x-pr.yml`.
+- **Cálculo de RAM Disponible en Nodo (`REQ-089`):** `checkNodeHeadroom` en `proxmox_provision_guest` usa ahora precedencia `memory.available` -> `Math.max(0, total - used)` -> `memory.free`, eliminando falsos rechazos de RAM por page cache recuperable de Linux.
+- **Resiliencia de Safe Mode v2 en Storage `dir`/`raw` sin Snapshots (`REQ-090`):** Cuando `PUT .../nodes/{node}/{qemu|lxc}/{vmid}/(config|firewall/options)` recibe `snapshot feature is not available` tras validar tags protegidos, `liveSafeMode` degrada reactivamente a respaldo `cfg_*` capturando solo las claves mutadas, emite `snapshot_fallback: "config_only_storage_unsupported"` en `warnings` y revierte limpiamente vía `executeConfigRollback` sin reenviar campos solo-root como `features`/`unprivileged` (manteniendo `FAIL_CLOSED` en `POST`, disco, HTTP `401`/`403` y `UPID_TIMEOUT`).
+- **Hidratación de `plan_id` en Safe Mode v2 (`REQ-091`):** Se almacena `plannedBody` inmutable en servidor dentro de `PlanStore` para que `proxmox_apply_planned_change` hidrate `endpoint`, `method` y `body` omitidos desde el plan firmado, manteniendo `verify_*` y la protección anti-tampering.
+- **Timeout de Stryker Mutation Testing en CI ([ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)):** Se acotó `stryker.config.json` a los 14 módulos críticos de seguridad, SSRF, redactado, Safe Mode v2 (`PlanStore`, `safeMode`, `readonlyGuard`), circuit breaker y envoltura de salida, se habilitó `pool: 'threads'` (`singleThread: true`, `isolate: false`) en `vitest.stryker.config.ts`, se aislaron las aserciones de timeout de sockets Slowloris/keep-alive, se añadió `STRYKER_CONCURRENCY` en `scripts/qa.sh` y se agregó `actions/cache@v5.1.0` (SHA-40) + alineación dinámica `nproc` en `.github/workflows/qa-11x-pr.yml`.
 
 ## [2.2.0] - 2026-12-24
 

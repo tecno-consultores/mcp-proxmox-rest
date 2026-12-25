@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v2.2.0`)
+# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v2.3.0`)
 
 > 🌐 **Idioma:** [🇬🇧 Read in English](mcp-proxmox-rest-architecture.md) · **Español**
 
@@ -51,7 +51,7 @@ Consulta el modelo validado por máquina en [`architecture/mcp-proxmox-rest.calm
 flowchart LR
     Client["Agente IA / Cliente MCP (stdio o Streamable HTTP)"]
     Scraper["Scraper Prometheus (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.2.0 (Node >=20.19 Stateless, 0 BD, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.3.0 (Node >=20.19 Stateless, 0 BD, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / JWT PEM / OIDC JWKS con DNS Fijado"]
         Profiles["5 Perfiles + 29 Esquemas Zod Estrictos + PlanStore"]
         Guard["Guardia RO 5 Barreras + Safe Mode v2 + Chequeo IaC"]
@@ -106,7 +106,7 @@ src/
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion)
 ├── server.ts      # Fábrica MCP SDK y envoltura de errores redactada invokeToolSafely
 ├── cli.ts         # Entrypoint CLI seguro ante symlinks y QA-CLI-TTY-01
-├── version.ts     # Fuente única hoja PACKAGE_VERSION ('2.2.0')
+├── version.ts     # Fuente única hoja PACKAGE_VERSION ('2.3.0')
 └── index.ts       # Exports públicos ESM del paquete
 ```
 

@@ -4,6 +4,7 @@
 import type { FleetTarget } from '../config/inventory.js';
 import {
   executeGuestProvision,
+  needsManualDockerHandoff,
   runProvisionPreflight,
   type ProvisionExecutionOutcome,
   type ProvisionPreflightResult,
@@ -11,6 +12,8 @@ import {
 import type { TargetClientPool } from '../proxmox/liveCollector.js';
 import { PlanStore } from '../proxmox/planStore.js';
 import {
+  buildLxcCloneConfigPayload,
+  buildLxcClonePayload,
   buildLxcCreatePayload,
   buildManualDockerNextStep,
   buildProvisionPlanBody,
@@ -82,16 +85,30 @@ function requirePrincipal(ctx: ProxmoxServerContext) {
 function buildProvisionEndpoint(spec: GuestProvisionSpec, vmid: number): string {
   const encodedNode = encodeURIComponent(spec.node);
   if (spec.kind === 'lxc') {
-    return `/api2/json/nodes/${encodedNode}/lxc`;
+    return spec.templateVmid !== undefined
+      ? `/api2/json/nodes/${encodedNode}/lxc/${spec.templateVmid}/clone`
+      : `/api2/json/nodes/${encodedNode}/lxc`;
   }
   return spec.configureExistingVm
     ? `/api2/json/nodes/${encodedNode}/qemu/${vmid}/config`
     : `/api2/json/nodes/${encodedNode}/qemu/${spec.templateVmid!}/clone`;
 }
 
+function buildLxcPreviewPayload(spec: GuestProvisionSpec, vmid: number): Record<string, unknown> {
+  if (spec.templateVmid === undefined) {
+    return buildLxcCreatePayload(spec, vmid);
+  }
+  return {
+    clone: buildLxcClonePayload(spec, vmid),
+    config: buildLxcCloneConfigPayload(spec),
+    ...(spec.diskGbExplicit ? { resize_disk: 'rootfs', target_disk_gb: spec.diskGb } : {}),
+    start: spec.start,
+  };
+}
+
 function buildPreviewPayload(spec: GuestProvisionSpec, vmid: number): Record<string, unknown> {
   if (spec.kind === 'lxc') {
-    return buildLxcCreatePayload(spec, vmid);
+    return buildLxcPreviewPayload(spec, vmid);
   }
   return {
     clone: spec.configureExistingVm
@@ -173,10 +190,9 @@ function handleDryRunPreview(
   planStore: PlanStore
 ): ToolOutputEnvelope {
   const { plan, endpoint, mode } = createAndStoreProvisionPlan(call, preflight, deps, planStore);
-  const manualNextStep =
-    call.spec.kind === 'lxc' && call.spec.requireDockerFeatures
-      ? buildManualDockerNextStep(call.spec.node, preflight.vmid)
-      : undefined;
+  const manualNextStep = needsManualDockerHandoff(call.spec, preflight)
+    ? buildManualDockerNextStep(call.spec.node, preflight.vmid)
+    : undefined;
   return {
     ok: true,
     tool: 'proxmox_provision_guest',

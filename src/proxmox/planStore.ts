@@ -11,7 +11,14 @@ const MAX_STORED_PLANS = 256;
 interface StoredPlanRecord {
   readonly plan: SignedRemediationPlan;
   readonly approvalCodeHashHex: string;
+  readonly plannedBody?: Readonly<Record<string, unknown>>;
   consumed: boolean;
+}
+
+function clonePlannedBody(
+  body: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+  return Object.freeze(structuredClone(body));
 }
 
 export interface StoredPlanReceipt {
@@ -96,21 +103,39 @@ export class PlanStore {
   public put(
     plan: SignedRemediationPlan,
     signingSecret: string,
-    nowMs = Date.now()
+    nowMs = Date.now(),
+    plannedBody?: Readonly<Record<string, unknown>>
   ): StoredPlanReceipt {
     this.evictIfFull(nowMs);
     const approvalCode = generateIndependentApprovalCode();
     const approvalCodeHashHex = hashApprovalCode(approvalCode, signingSecret);
-    this.plans.set(plan.planId, { plan, approvalCodeHashHex, consumed: false });
+    this.plans.set(plan.planId, {
+      plan,
+      approvalCodeHashHex,
+      ...(plannedBody !== undefined ? { plannedBody: clonePlannedBody(plannedBody) } : {}),
+      consumed: false,
+    });
     return { planId: plan.planId, approvalCode };
   }
 
-  public peek(planId: string, nowMs = Date.now()): SignedRemediationPlan | null {
+  private getActiveEntry(planId: string, nowMs: number): StoredPlanRecord | undefined {
     const entry = this.plans.get(planId);
     if (entry === undefined || entry.consumed || entry.plan.expiresAtMs < nowMs) {
-      return null;
+      return undefined;
     }
-    return entry.plan;
+    return entry;
+  }
+
+  public peek(planId: string, nowMs = Date.now()): SignedRemediationPlan | null {
+    return this.getActiveEntry(planId, nowMs)?.plan ?? null;
+  }
+
+  public peekBody(
+    planId: string,
+    nowMs = Date.now()
+  ): Readonly<Record<string, unknown>> | undefined {
+    const body = this.getActiveEntry(planId, nowMs)?.plannedBody;
+    return body !== undefined ? clonePlannedBody(body) : undefined;
   }
 
   public consume(input: ConsumePlanInput): SignedRemediationPlan {

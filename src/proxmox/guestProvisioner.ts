@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { EXIT_CONFIG, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { redactUnknown } from '../security/redactor.js';
 import { asRecord } from '../util/coerce.js';
 import {
+  buildLxcCloneConfigPayload,
+  buildLxcClonePayload,
   buildLxcCreatePayload,
   buildManualDockerNextStep,
   buildQemuCloudInitConfigPayload,
@@ -24,6 +26,7 @@ export interface ProvisionPreflightResult {
   readonly storageAvailGb: number | null;
   readonly bridgeFound: boolean;
   readonly templatePresent: boolean;
+  readonly templateHasDockerFeatures?: boolean;
   readonly templateStorage?: string;
   readonly templateToDownload?: string;
   readonly availableOfficialTemplates: readonly string[];
@@ -104,6 +107,20 @@ function assertNodeCapacity(
   }
 }
 
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function resolveAvailableMemoryBytes(mem: Record<string, unknown>, totalBytes: number): number {
+  if (isFiniteNonNegative(mem.available)) {
+    return mem.available;
+  }
+  if (isFiniteNonNegative(mem.used)) {
+    return Math.max(0, totalBytes - mem.used);
+  }
+  return asNumber(mem.free, 0);
+}
+
 async function checkNodeHeadroom(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec
@@ -112,9 +129,8 @@ async function checkNodeHeadroom(
   const data = asRecord(asRecord(payload).data);
   const mem = asRecord(data.memory);
   const totalBytes = asNumber(mem.total);
-  const usedBytes = asNumber(mem.used);
-  const freeBytes = asNumber(mem.free, Math.max(0, totalBytes - usedBytes));
-  const ramFreeMb = totalBytes > 0 ? Math.floor(freeBytes / BYTES_PER_MB) : -1;
+  const availBytes = resolveAvailableMemoryBytes(mem, totalBytes);
+  const ramFreeMb = totalBytes > 0 ? Math.floor(availBytes / BYTES_PER_MB) : -1;
   const cpuCores = asNumber(asRecord(data.cpuinfo).cpus);
   assertNodeCapacity(spec.node, ramFreeMb, cpuCores, spec);
   return { ramFreeMb: Math.max(0, ramFreeMb), cpuCores };
@@ -135,6 +151,12 @@ function assertStorageEntryActive(
   return entry;
 }
 
+function resolveRequiredStorageGb(spec: GuestProvisionSpec): number {
+  const skipFixedDiskMin =
+    spec.kind === 'lxc' && spec.templateVmid !== undefined && !spec.diskGbExplicit;
+  return skipFixedDiskMin ? 1 : spec.diskGb;
+}
+
 async function checkStorageAvailability(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec
@@ -151,10 +173,11 @@ async function checkStorageAvailability(
     return null;
   }
   const availGb = Math.floor(entry.avail / BYTES_PER_GB);
-  if (availGb < spec.diskGb) {
+  const requiredGb = resolveRequiredStorageGb(spec);
+  if (availGb < requiredGb) {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
-      `Storage '${spec.storage}' has ${availGb} GB available < ${spec.diskGb} GB requested.`,
+      `Storage '${spec.storage}' has ${availGb} GB available < ${requiredGb} GB requested.`,
       EXIT_CONFIG
     );
   }
@@ -267,7 +290,81 @@ function resolveMissingLxcTemplate(
   );
 }
 
+export function hasLxcDockerFeatures(rawFeatures: unknown): boolean {
+  if (typeof rawFeatures !== 'string' || rawFeatures.trim() === '') {
+    return false;
+  }
+  const tokens = new Set(
+    rawFeatures
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+  );
+  return tokens.has('nesting=1') && tokens.has('keyctl=1');
+}
+
+export function needsManualDockerHandoff(
+  spec: GuestProvisionSpec,
+  preflight: Pick<ProvisionPreflightResult, 'templateHasDockerFeatures'>
+): boolean {
+  if (spec.kind !== 'lxc' || !spec.requireDockerFeatures) {
+    return false;
+  }
+  return !(spec.templateVmid !== undefined && preflight.templateHasDockerFeatures === true);
+}
+
+function assertLxcTemplatePrivilegeAllowed(
+  data: Record<string, unknown>,
+  spec: GuestProvisionSpec
+): void {
+  if (data.unprivileged === 0 && !spec.approvePrivilegedLxc) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Cloning a privileged LXC template (unprivileged=0) is blocked unless approve_privileged_lxc=true is explicitly set.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function assertValidLxcTemplateConfig(
+  data: Record<string, unknown>,
+  spec: GuestProvisionSpec
+): void {
+  if (Object.keys(data).length === 0) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `LXC template VMID ${spec.templateVmid} not found on node '${spec.node}'.`,
+      EXIT_CONFIG
+    );
+  }
+  if (data.template !== 1 && data.template !== '1') {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `LXC VMID ${spec.templateVmid} on node '${spec.node}' is not a template (template=1 required).`,
+      EXIT_CONFIG
+    );
+  }
+  assertLxcTemplatePrivilegeAllowed(data, spec);
+}
+
+async function checkLxcTemplateVmidAvailability(
+  client: ProxmoxRestClient,
+  spec: GuestProvisionSpec
+) {
+  const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/lxc/${spec.templateVmid!}/config`;
+  const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
+  assertValidLxcTemplateConfig(data, spec);
+  return {
+    templatePresent: true,
+    templateHasDockerFeatures: hasLxcDockerFeatures(data.features),
+    availableOfficialTemplates: [] as readonly string[],
+  };
+}
+
 async function checkLxcTemplateAvailability(client: ProxmoxRestClient, spec: GuestProvisionSpec) {
+  if (spec.templateVmid !== undefined) {
+    return checkLxcTemplateVmidAvailability(client, spec);
+  }
   const { storage, filename } = parseOstemplateVolid(spec.ostemplate!);
   const content = asArray(
     await client.getJson(
@@ -435,11 +532,39 @@ async function applyQemuGrowOnlyResize(ctx: ProvisionExecCtx): Promise<void> {
   }
 }
 
+async function applyLxcGrowOnlyResize(ctx: ProvisionExecCtx, encodedNode: string): Promise<void> {
+  if (!ctx.spec.diskGbExplicit) {
+    return;
+  }
+  const vmid = ctx.preflight.vmid;
+  const cfg = asRecord(
+    asRecord(await ctx.client.getJson(`/api2/json/nodes/${encodedNode}/lxc/${vmid}/config`)).data
+  );
+  const currentGb = parseCurrentDiskGb(cfg.rootfs);
+  if (currentGb === null) {
+    return;
+  }
+  if (ctx.spec.diskGb < currentGb) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `LXC disk resize is strictly grow-only: requested ${ctx.spec.diskGb}G < current ${currentGb}G on rootfs.`,
+      EXIT_CONFIG
+    );
+  }
+  if (ctx.spec.diskGb > currentGb) {
+    const res = await ctx.client.putJson(`/api2/json/nodes/${encodedNode}/lxc/${vmid}/resize`, {
+      disk: 'rootfs',
+      size: `${ctx.spec.diskGb}G`,
+    });
+    await pollTrackedUpid(ctx, res);
+  }
+}
+
 async function ensureLxcStartedIfRequested(
   ctx: ProvisionExecCtx,
   encodedNode: string
 ): Promise<void> {
-  if (ctx.spec.requireDockerFeatures || !ctx.spec.start) {
+  if (needsManualDockerHandoff(ctx.spec, ctx.preflight) || !ctx.spec.start) {
     return;
   }
   const vmid = ctx.preflight.vmid;
@@ -455,8 +580,28 @@ async function ensureLxcStartedIfRequested(
   }
 }
 
+async function runLxcCloneSteps(ctx: ProvisionExecCtx, encodedNode: string): Promise<void> {
+  const vmid = ctx.preflight.vmid;
+  const cloned = await ctx.client.postJson(
+    `/api2/json/nodes/${encodedNode}/lxc/${ctx.spec.templateVmid!}/clone`,
+    buildLxcClonePayload(ctx.spec, vmid)
+  );
+  await pollTrackedUpid(ctx, cloned);
+  const configured = await ctx.client.putJson(
+    `/api2/json/nodes/${encodedNode}/lxc/${vmid}/config`,
+    buildLxcCloneConfigPayload(ctx.spec)
+  );
+  await pollTrackedUpid(ctx, configured);
+  await applyLxcGrowOnlyResize(ctx, encodedNode);
+  await ensureLxcStartedIfRequested(ctx, encodedNode);
+}
+
 async function runLxcProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
   const encodedNode = encodeURIComponent(ctx.spec.node);
+  if (ctx.spec.templateVmid !== undefined) {
+    await runLxcCloneSteps(ctx, encodedNode);
+    return;
+  }
   if (ctx.preflight.templateToDownload && ctx.preflight.templateStorage) {
     const dl = await ctx.client.postJson(`/api2/json/nodes/${encodedNode}/aplinfo`, {
       storage: ctx.preflight.templateStorage,
@@ -546,10 +691,9 @@ function buildSuccessOutcome(
   if (verified.pbsBackupCoverage.warning) {
     warnings.push(verified.pbsBackupCoverage.warning);
   }
-  const manualNextStep =
-    ctx.spec.kind === 'lxc' && ctx.spec.requireDockerFeatures
-      ? buildManualDockerNextStep(ctx.spec.node, ctx.preflight.vmid)
-      : undefined;
+  const manualNextStep = needsManualDockerHandoff(ctx.spec, ctx.preflight)
+    ? buildManualDockerNextStep(ctx.spec.node, ctx.preflight.vmid)
+    : undefined;
   return {
     applied: true,
     vmid: ctx.preflight.vmid,

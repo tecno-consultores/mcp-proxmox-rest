@@ -79,6 +79,7 @@ export interface SafeModeExecutionRequest {
 
 export interface SafeModeCallbacks {
   readonly takePreSnapshot: () => Promise<string>;
+  readonly getPreSnapshotWarnings?: () => readonly string[];
   readonly applyMutation: () => Promise<Record<string, unknown>>;
   readonly verifyPostFix: () => Promise<boolean>;
   readonly rollback: (snapshotId: string) => Promise<boolean | void>;
@@ -522,6 +523,13 @@ async function runMutationWithRollback(
   }
 }
 
+function collectPreSnapshotWarnings(callbacks: SafeModeCallbacks, warnings: string[]): void {
+  const extra = callbacks.getPreSnapshotWarnings?.();
+  if (extra !== undefined && extra.length > 0) {
+    warnings.push(...extra);
+  }
+}
+
 export async function executeSafeModePlan(
   plan: SignedRemediationPlan,
   signingSecret: string,
@@ -544,5 +552,6 @@ export async function executeSafeModePlan(
     );
   }
   const snapshotId = await callbacks.takePreSnapshot();
+  collectPreSnapshotWarnings(callbacks, warnings);
   return runMutationWithRollback(snapshotId, warnings, callbacks);
 }

@@ -163,8 +163,8 @@ function buildDiagnosticRoHandlers(deps: LiveRoHandlersDeps): Record<string, Too
       const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
       return okEnvelope(
         'proxmox_inspect_network_and_firewall',
-        'Inspected datacenter/node firewall posture and admin port exposure.',
-        analyzeNetworkAndFirewall(snap.datacenterFirewallEnabled, snap.firewallRules)
+        'Inspected datacenter/node bridges, firewall posture, and admin port exposure.',
+        analyzeNetworkAndFirewall(snap.datacenterFirewallEnabled, snap.firewallRules, snap.bridges)
       );
     },
     proxmox_inspect_ha_and_replication: async (args, ctx) => {
@@ -204,6 +204,10 @@ const READONLY_ALLOWED_QUERY_KEYS: ReadonlySet<string> = new Set([
   'userfilter',
   'typefilter',
   'statusfilter',
+  'content',
+  'timeframe',
+  'cf',
+  'target',
 ]);
 
 function buildAllowlistedSearchParams(record: Record<string, unknown>): string {

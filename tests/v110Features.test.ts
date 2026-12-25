@@ -380,6 +380,17 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       env: { PVE_01_SECRET: 'pve-sec', PDM_01_SECRET: 'pdm-sec' },
       clientOptions: { fetchFn },
     });
+    const noEndpointPlan = createSignedRemediationPlan(
+      {
+        targetId: 'pve-01',
+        action: 'custom_no_endpoint',
+        resourceId: 'vm-101',
+        findingIds: ['PVE-SEC-13'],
+        tags: [],
+      },
+      secret,
+      nowMs
+    );
     expect(() =>
       createLiveSafeModeCallbacks({ target: PDM_TARGET, clientPool: pool, plan, params: {} })
     ).toThrow(/read-only 'pdm'/i);
@@ -387,10 +398,27 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       createLiveSafeModeCallbacks({
         target: PVE_TARGET,
         clientPool: pool,
-        plan: guestPlan,
+        plan: noEndpointPlan,
         params: {},
       })
     ).toThrow(/requires an explicit/i);
+    expect(() =>
+      createLiveSafeModeCallbacks({
+        target: PVE_TARGET,
+        clientPool: pool,
+        plan: guestPlan,
+        params: {},
+      })
+    ).toThrow(/do not match signed plan/i);
+    expect(() =>
+      createLiveSafeModeCallbacks({
+        target: PVE_TARGET,
+        clientPool: pool,
+        plan: guestPlan,
+        params: {},
+        plannedBody: { agent: 1 },
+      })
+    ).not.toThrow();
     expect(() =>
       createLiveSafeModeCallbacks({
         target: PVE_TARGET,

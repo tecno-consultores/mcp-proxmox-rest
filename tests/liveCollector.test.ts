@@ -326,8 +326,24 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
       },
     ]);
     expect(snap.storagePools).toEqual([
-      { name: 'local-zfs', type: 'zfspool', usedRatio: 0.2, health: 'ONLINE' },
-      { name: 'nfs-1', type: 'storage', usedRatio: 0.5, health: 'DEGRADED' },
+      {
+        name: 'local-zfs',
+        type: 'zfspool',
+        usedRatio: 0.2,
+        health: 'ONLINE',
+        totalGb: 0,
+        usedGb: 0,
+        availGb: 0,
+      },
+      {
+        name: 'nfs-1',
+        type: 'storage',
+        usedRatio: 0.5,
+        health: 'DEGRADED',
+        totalGb: 0,
+        usedGb: 0,
+        availGb: 0,
+      },
       { name: 'storage', type: 'storage', usedRatio: 0, health: 'UNKNOWN' },
     ]);
     expect(snap.workloads).toEqual([

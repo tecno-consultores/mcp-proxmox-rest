@@ -13,7 +13,7 @@ Project `mcp-proxmox-rest` enforces **Enterprise QA-11X** (stacks: `node-backend
 - **Gates:** (1) **Rule Zero** — tests/linters/migrations in non-root ephemeral Docker (`run_ephemeral_qa`/`make`, serialized 1 container at a time; zero parallel subagent `docker run`; `--rm --restart=no --network none` offline); (2) **AST-First & Objective Critique** — `inspect_ast_blast_radius` before edits, skip praise, verify premises; (3) **`QA-TEST-SYNC-01`** — co-evolve unit (`>=95%`), mutation (`MSI >= 80%`), BATS & SDK contract suites; (4) **`QA-GIT-GATE-01`** — `certify_11x_gate`, `clean_workspace_11x` (caches; keep reports/images), local `git commit` only (NEVER auto-`git push`).
 <!-- QA_11X_MCP_CONNECTOR_END -->
 
-## Domain Constitutional Boundaries (`@sinfallas/mcp-proxmox-rest` v2.2.0)
+## Domain Constitutional Boundaries (`@sinfallas/mcp-proxmox-rest` v2.3.0)
 
 - **Zero SSH & Zero External DB:** Operate strictly over native HTTPS REST APIs (Proxmox VE `:8006`, Proxmox Backup Server `:8007`, experimental RO PDM `:8443`, and opt-in Semaphore REST API). Never embed `ansible-core`, SSH keys, or external databases.
 - **Read-Only Default & Fail-Closed Safe Mode v2:** All `23` RO/plan/export tools work out of the box (total `29` tools across `5` profiles); all `6` mutation tools (including curated `proxmox_provision_guest` per ADR-0009) remain locked unless `PROXMOX_ALLOW_WRITES=true`, per-target `allow_writes: true`, and mandatory principal `proxmox:mutate` / `proxmox:semaphore` scope (`PROXMOX_STDIO_SCOPES` on stdio, RBAC/JWT intersected with `ROLE_MAX_SCOPES` on HTTP) are all explicitly granted. Remediation apply and live guest provisioning consume a server-side single-use `plan_id` with out-of-band `stderr` approval code or real MCP `elicitInput`.

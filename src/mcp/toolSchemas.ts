@@ -130,7 +130,13 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
       offset: Offset,
       params: z
         .object({
-          path: z.string().min(1).max(512),
+          path: z
+            .string()
+            .min(1)
+            .max(512)
+            .describe(
+              "Canonical Proxmox REST API GET path; MUST start with '/api2/json/' (e.g. '/api2/json/nodes/{node}/storage/{storage}/content')."
+            ),
           method: z.literal('GET').optional(),
           query: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
         })
@@ -380,18 +386,32 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
               ip6: z.string().min(1).max(64).optional(),
               gw6: z.string().min(1).max(64).optional(),
               vlan_tag: z.number().int().min(1).max(4094).optional(),
-              firewall: z.boolean().optional(),
+              firewall: z
+                .boolean()
+                .optional()
+                .describe(
+                  'Enable Proxmox guest firewall on net0 (defaults to true -> firewall=1 when omitted).'
+                ),
               name: z.string().min(1).max(15).optional(),
             })
             .strict(),
-          ssh_public_keys: z.union([
-            z.string().min(1).max(16_384),
-            z.array(z.string().min(1).max(4096)).min(1).max(16),
-          ]),
+          ssh_public_keys: z
+            .union([
+              z.string().min(1).max(16_384),
+              z.array(z.string().min(1).max(4096)).min(1).max(16),
+            ])
+            .optional()
+            .describe(
+              'Required for LXC ostemplate and QEMU Cloud-Init; omit for LXC template_vmid clones (inherited from template).'
+            ),
           client_slug: z.string().min(1).max(48).optional(),
           env: z.string().min(1).max(32).optional(),
           tags: z.array(z.string().min(1).max(64)).max(32).optional(),
           start: z.boolean().optional(),
+          swap_mb: z.number().int().min(0).max(1_048_576).optional(),
+          onboot: z.boolean().optional(),
+          nameserver: z.string().min(1).max(256).optional(),
+          description: z.string().min(1).max(512).optional(),
           ostemplate: z.string().min(1).max(256).optional(),
           unprivileged: z.boolean().optional(),
           approve_privileged_lxc: z.boolean().optional(),

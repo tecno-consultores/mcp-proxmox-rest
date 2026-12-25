@@ -30,7 +30,8 @@ import type { ToolOutputEnvelope } from './outputEnvelope.js';
 export type SafeModeCallbacksFactory = (
   target: FleetTarget,
   plan: SignedRemediationPlan,
-  params: Readonly<Record<string, unknown>>
+  params: Readonly<Record<string, unknown>>,
+  plannedBody?: Readonly<Record<string, unknown>>
 ) => SafeModeCallbacks;
 
 export type ApprovalCodeNotifierFn = (info: {
@@ -89,16 +90,21 @@ function findTarget(ctx: ProxmoxServerContext, targetId?: string): FleetTarget |
   return ctx.inventory.targets.find((t) => t.id === targetId);
 }
 
+interface CallbackResolveInput {
+  readonly target: FleetTarget;
+  readonly plan: SignedRemediationPlan;
+  readonly params: Record<string, unknown>;
+  readonly plannedBody?: Readonly<Record<string, unknown>>;
+}
+
 function resolveCallbacksForApply(
-  target: FleetTarget,
-  plan: SignedRemediationPlan,
-  params: Record<string, unknown>,
+  input: CallbackResolveInput,
   deps: Wave3HandlersDeps
 ): SafeModeCallbacks | undefined {
   if (deps.safeModeCallbacks !== undefined) {
     return deps.safeModeCallbacks;
   }
-  return deps.safeModeCallbacksFactory?.(target, plan, params);
+  return deps.safeModeCallbacksFactory?.(input.target, input.plan, input.params, input.plannedBody);
 }
 
 function requirePrincipal(ctx: ProxmoxServerContext) {
@@ -191,8 +197,9 @@ function handlePlanRemediation(
   planStore: PlanStore
 ): ToolOutputEnvelope {
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
-  const plan = createSignedRemediationPlan(resolvePlanInput(args), deps.planSigningSecret, nowMs);
-  const stored = planStore.put(plan, deps.planSigningSecret, nowMs);
+  const planInput = resolvePlanInput(args);
+  const plan = createSignedRemediationPlan(planInput, deps.planSigningSecret, nowMs);
+  const stored = planStore.put(plan, deps.planSigningSecret, nowMs, planInput.body);
   const mode = deps.approvalMode ?? 'code-only';
   if (mode === 'code-only') {
     const notify = deps.approvalCodeNotifier ?? DEFAULT_APPROVAL_NOTIFIER;
@@ -327,7 +334,16 @@ async function handleApplyPlannedChange(
     principal: requirePrincipal(ctx),
     requiredScope: 'proxmox:mutate',
   });
-  const callbacks = resolveCallbacksForApply(target, preview, params, deps);
+  const plannedBody = planStore.peekBody(planId, nowMs);
+  const callbacks = resolveCallbacksForApply(
+    {
+      target,
+      plan: preview,
+      params,
+      ...(plannedBody !== undefined ? { plannedBody } : {}),
+    },
+    deps
+  );
   if (callbacks === undefined) {
     return failEnvelope(
       'proxmox_apply_planned_change',

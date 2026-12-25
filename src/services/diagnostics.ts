@@ -10,6 +10,7 @@ export interface NodeTelemetry {
   readonly node: string;
   readonly online: boolean;
   readonly cpuRatio: number;
+  readonly cpuCores?: number;
   readonly memRatio: number;
   readonly ramTotalGb: number;
   readonly ramUsedGb: number;
@@ -21,6 +22,21 @@ export interface StoragePoolStatus {
   readonly type: string;
   readonly usedRatio: number;
   readonly health: string;
+  readonly totalGb?: number;
+  readonly usedGb?: number;
+  readonly availGb?: number;
+  readonly content?: readonly string[];
+}
+
+export interface NetworkBridgeSummary {
+  readonly node: string;
+  readonly iface: string;
+  readonly type: string;
+  readonly active: boolean;
+  readonly cidr?: string;
+  readonly address?: string;
+  readonly bridgePorts?: string;
+  readonly vlanAware?: boolean;
 }
 
 export interface DiskStatus {
@@ -84,6 +100,7 @@ export interface FleetDiagnosticInput {
   readonly workloads: readonly WorkloadSummary[];
   readonly datacenterFirewallEnabled: boolean;
   readonly firewallRules: readonly FirewallRuleSummary[];
+  readonly bridges?: readonly NetworkBridgeSummary[];
   readonly pbsDatastores: readonly PbsDatastoreSummary[];
   readonly backups: readonly BackupRecord[];
   readonly snapshots: readonly SnapshotRecord[];
@@ -104,6 +121,20 @@ const FIREWALL_MACRO_PORTS: Readonly<Record<string, readonly number[]>> = Object
 
 function classifyCertExpiryDays(certNotAfterEpochMs: number, nowMs: number): number {
   return Math.floor((certNotAfterEpochMs - nowMs) / DAY_MS);
+}
+
+function summarizeNodeTelemetry(n: NodeTelemetry): Record<string, unknown> {
+  const ramAvailGb = Math.max(0, Math.round((n.ramTotalGb - n.ramUsedGb) * 10) / 10);
+  return {
+    node: n.node,
+    online: n.online,
+    cpuRatio: n.cpuRatio,
+    ...(n.cpuCores !== undefined ? { cpuCores: n.cpuCores } : {}),
+    memRatio: n.memRatio,
+    ramTotalGb: n.ramTotalGb,
+    ramUsedGb: n.ramUsedGb,
+    ramAvailGb,
+  };
 }
 
 export function analyzeClusterHealth(
@@ -132,11 +163,31 @@ export function analyzeClusterHealth(
   return {
     quorate,
     nodeCount: nodes.length,
+    nodes: nodes.map(summarizeNodeTelemetry),
     offlineNodes,
     pressuredNodes,
     expiringCerts,
     failedTaskCount,
     alerts,
+  };
+}
+
+function summarizeStorageCapacity(p: StoragePoolStatus): Record<string, unknown> {
+  return {
+    ...(p.totalGb !== undefined ? { totalGb: p.totalGb } : {}),
+    ...(p.usedGb !== undefined ? { usedGb: p.usedGb } : {}),
+    ...(p.availGb !== undefined ? { availGb: p.availGb } : {}),
+  };
+}
+
+function summarizeStoragePool(p: StoragePoolStatus): Record<string, unknown> {
+  return {
+    name: p.name,
+    type: p.type,
+    usedRatio: Math.round(p.usedRatio * 1000) / 1000,
+    health: p.health,
+    ...summarizeStorageCapacity(p),
+    ...(p.content !== undefined && p.content.length > 0 ? { content: [...p.content] } : {}),
   };
 }
 
@@ -152,6 +203,7 @@ export function analyzeStorageAndCeph(
   return {
     cephHealth: cephHealth ?? 'NOT_CONFIGURED',
     cephDegraded,
+    storages: pools.map(summarizeStoragePool),
     highUsagePools,
     smartFailures,
     orphanDisks,
@@ -230,11 +282,13 @@ function isBroadAdminRule(rule: FirewallRuleSummary): boolean {
 
 export function analyzeNetworkAndFirewall(
   datacenterFirewallEnabled: boolean,
-  rules: readonly FirewallRuleSummary[]
+  rules: readonly FirewallRuleSummary[],
+  bridges: readonly NetworkBridgeSummary[] = []
 ): Record<string, unknown> {
   const exposedAdminRules = rules.filter(isBroadAdminRule);
   return {
     datacenterFirewallEnabled,
+    bridges: [...bridges],
     exposedAdminRuleCount: exposedAdminRules.length,
     exposedAdminRules,
   };
@@ -304,7 +358,11 @@ export function run360Diagnostics(
     ),
     storage: analyzeStorageAndCeph(input.storagePools, input.disks, input.cephHealth),
     workloads: analyzeWorkloads(input.workloads, limit, offset),
-    network: analyzeNetworkAndFirewall(input.datacenterFirewallEnabled, input.firewallRules),
+    network: analyzeNetworkAndFirewall(
+      input.datacenterFirewallEnabled,
+      input.firewallRules,
+      input.bridges
+    ),
     backups: analyzePbsAndBackupCoverage(
       input.pbsDatastores,
       input.workloads,

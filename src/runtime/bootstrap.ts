@@ -377,12 +377,13 @@ function buildWave3RuntimeHandlers(
     nonceStore: securityState.nonceStore,
     clientPool,
     exportDir: config.exportDir ?? DEFAULT_EXPORT_DIR,
-    safeModeCallbacksFactory: (target, plan, params) =>
+    safeModeCallbacksFactory: (target, plan, params, plannedBody) =>
       createLiveSafeModeCallbacks({
         target,
         clientPool,
         plan,
         params,
+        ...(plannedBody !== undefined ? { plannedBody } : {}),
         pollOptions,
       }),
     ...(config.semaphoreClient ? { semaphoreClient: config.semaphoreClient } : {}),

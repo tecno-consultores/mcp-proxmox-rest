@@ -28,6 +28,7 @@ export interface GuestProvisionSpec {
   readonly cores: number;
   readonly memoryMb: number;
   readonly diskGb: number;
+  readonly diskGbExplicit: boolean;
   readonly storage: string;
   readonly network: ProvisionNetworkSpec;
   readonly sshPublicKeys: readonly string[];
@@ -42,6 +43,10 @@ export interface GuestProvisionSpec {
   readonly configureExistingVm: boolean;
   readonly ciuser: string;
   readonly resizeDisk: string;
+  readonly swapMb?: number;
+  readonly onboot?: boolean;
+  readonly nameserver?: string;
+  readonly description?: string;
 }
 
 export interface ManualNextStep {
@@ -393,11 +398,27 @@ export function parseOstemplateVolid(volid: string): {
   return { storage: match[1]!, filename: match[2]! };
 }
 
-function parseLxcSpecificFields(rec: Record<string, unknown>) {
+function assertLxcTemplateSource(rec: Record<string, unknown>): {
+  readonly ostemplate?: string;
+  readonly templateVmid?: number;
+} {
+  const hasOstemplate = rec.ostemplate !== undefined;
+  const hasTemplateVmid = rec.template_vmid !== undefined;
+  if (hasOstemplate && hasTemplateVmid) {
+    throw configError("LXC provisioning accepts either 'ostemplate' or 'template_vmid', not both.");
+  }
+  if (hasTemplateVmid) {
+    return { templateVmid: parseBoundedInt(rec.template_vmid, 'template_vmid', 100, 999_999_999) };
+  }
   if (typeof rec.ostemplate !== 'string') {
-    throw configError("LXC provisioning requires 'ostemplate'.");
+    throw configError("LXC provisioning requires 'ostemplate' or 'template_vmid'.");
   }
   parseOstemplateVolid(rec.ostemplate);
+  return { ostemplate: rec.ostemplate.trim() };
+}
+
+function parseLxcSpecificFields(rec: Record<string, unknown>) {
+  const source = assertLxcTemplateSource(rec);
   const unprivileged = rec.unprivileged !== false;
   const approvePrivilegedLxc = rec.approve_privileged_lxc === true;
   if (!unprivileged && !approvePrivilegedLxc) {
@@ -406,11 +427,12 @@ function parseLxcSpecificFields(rec: Record<string, unknown>) {
     );
   }
   return {
-    ostemplate: rec.ostemplate.trim(),
+    ...source,
     unprivileged,
     approvePrivilegedLxc,
     requireDockerFeatures: rec.require_docker_features === true,
-    downloadTemplateIfMissing: rec.download_template_if_missing === true,
+    downloadTemplateIfMissing:
+      source.templateVmid === undefined && rec.download_template_if_missing === true,
   };
 }
 
@@ -454,6 +476,106 @@ function parseProvisionKind(raw: unknown): ProvisionGuestKind {
   throw configError("Parameter 'kind' must be 'lxc' or 'qemu'.");
 }
 
+function validateOptionalSwapMb(raw: unknown, kind: ProvisionGuestKind): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (kind === 'qemu') {
+    throw configError("Parameter 'swap_mb' is only supported for kind 'lxc'.");
+  }
+  return parseBoundedInt(raw, 'swap_mb', 0, 1_048_576);
+}
+
+function assertSafeNameserverChars(trimmed: string): void {
+  if (trimmed === '' || hasControlCharacters(trimmed) || SHELL_META_RE.test(trimmed)) {
+    throw configError("Invalid parameter 'nameserver'.");
+  }
+}
+
+function validateNameserverTokens(raw: string): string {
+  const trimmed = raw.trim();
+  assertSafeNameserverChars(trimmed);
+  const tokens = trimmed.split(/[\s,]+/).filter((t) => t.length > 0);
+  const validList = tokens.length > 0 && tokens.length <= 8;
+  if (!validList || !tokens.every((ip) => net.isIP(ip) !== 0)) {
+    throw configError("Parameter 'nameserver' must contain valid IPv4/IPv6 addresses.");
+  }
+  return tokens.join(' ');
+}
+
+function validateOptionalNameserver(raw: unknown, kind: ProvisionGuestKind): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (kind === 'qemu') {
+    throw configError("Parameter 'nameserver' is only supported for kind 'lxc'.");
+  }
+  if (typeof raw !== 'string') {
+    throw configError("Parameter 'nameserver' must be a string.");
+  }
+  return validateNameserverTokens(raw);
+}
+
+function validateOptionalOnboot(raw: unknown): boolean | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw !== 'boolean') {
+    throw configError("Parameter 'onboot' must be a boolean.");
+  }
+  return raw;
+}
+
+function assertPrintableDescription(trimmed: string): void {
+  if (trimmed === '' || trimmed.length > 512 || hasControlCharacters(trimmed)) {
+    throw configError("Invalid parameter 'description' (1-512 printable chars).");
+  }
+  if (/PRIVATE\s+KEY|-----BEGIN/i.test(trimmed)) {
+    throw guardrailError('Private key material is strictly forbidden in description.');
+  }
+}
+
+function validateOptionalDescription(raw: unknown): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    throw configError("Parameter 'description' must be a string.");
+  }
+  const trimmed = raw.trim();
+  assertPrintableDescription(trimmed);
+  return trimmed;
+}
+
+function parseOptionalGuestExtras(rec: Record<string, unknown>, kind: ProvisionGuestKind) {
+  const swapMb = validateOptionalSwapMb(rec.swap_mb, kind);
+  const nameserver = validateOptionalNameserver(rec.nameserver, kind);
+  const onboot = validateOptionalOnboot(rec.onboot);
+  const description = validateOptionalDescription(rec.description);
+  return {
+    ...(swapMb !== undefined ? { swapMb } : {}),
+    ...(nameserver !== undefined ? { nameserver } : {}),
+    ...(onboot !== undefined ? { onboot } : {}),
+    ...(description !== undefined ? { description } : {}),
+  };
+}
+
+function resolveProvisionSshKeys(
+  rec: Record<string, unknown>,
+  kind: ProvisionGuestKind
+): readonly string[] {
+  const isLxcClone = kind === 'lxc' && rec.template_vmid !== undefined;
+  if (isLxcClone) {
+    if (rec.ssh_public_keys !== undefined) {
+      throw configError(
+        "Parameter 'ssh_public_keys' is not supported when cloning an LXC template ('template_vmid'); Proxmox REST API inherits SSH keys baked into the template."
+      );
+    }
+    return [];
+  }
+  return validateOpenSshPublicKeys(rec.ssh_public_keys);
+}
+
 function parseBaseProvisionFields(rec: Record<string, unknown>) {
   const kind = parseProvisionKind(rec.kind);
   const node = assertPatternString(rec.node, SAFE_IDENT_RE, 'node');
@@ -461,10 +583,11 @@ function parseBaseProvisionFields(rec: Record<string, unknown>) {
   const storage = assertPatternString(rec.storage, SAFE_IDENT_RE, 'storage');
   const cores = parseBoundedInt(rec.cores ?? 2, 'cores', 1, 128);
   const memoryMb = parseBoundedInt(rec.memory_mb ?? 2048, 'memory_mb', 128, 1_048_576);
+  const diskGbExplicit = rec.disk_gb !== undefined;
   const diskGb = parseBoundedInt(rec.disk_gb ?? 20, 'disk_gb', 1, 65_536);
   const vmid = parseOptionalVmid(rec.vmid);
   const network = validateProvisionNetwork(rec.network);
-  const sshPublicKeys = validateOpenSshPublicKeys(rec.ssh_public_keys);
+  const sshPublicKeys = resolveProvisionSshKeys(rec, kind);
   const tags = normalizeProvisionTags(
     rec.tags,
     nonEmptyString(rec.client_slug),
@@ -478,11 +601,13 @@ function parseBaseProvisionFields(rec: Record<string, unknown>) {
     cores,
     memoryMb,
     diskGb,
+    diskGbExplicit,
     storage,
     network,
     sshPublicKeys,
     tags,
     start: rec.start !== false,
+    ...parseOptionalGuestExtras(rec, kind),
   };
 }
 
@@ -527,6 +652,31 @@ export function buildManualDockerNextStep(node: string, vmid: number): ManualNex
   };
 }
 
+function appendCommonOptionalFields(
+  payload: Record<string, unknown>,
+  spec: GuestProvisionSpec
+): void {
+  if (spec.tags.length > 0) {
+    payload.tags = spec.tags.join(';');
+  }
+  if (spec.onboot !== undefined) {
+    payload.onboot = spec.onboot ? 1 : 0;
+  }
+  if (spec.description !== undefined) {
+    payload.description = spec.description;
+  }
+}
+
+function appendLxcOptionalFields(payload: Record<string, unknown>, spec: GuestProvisionSpec): void {
+  appendCommonOptionalFields(payload, spec);
+  if (spec.swapMb !== undefined) {
+    payload.swap = spec.swapMb;
+  }
+  if (spec.nameserver !== undefined) {
+    payload.nameserver = spec.nameserver;
+  }
+}
+
 export function buildLxcCreatePayload(
   spec: GuestProvisionSpec,
   vmid: number
@@ -546,9 +696,31 @@ export function buildLxcCreatePayload(
     'ssh-public-keys': spec.sshPublicKeys.join('\n'),
     start: startFlag,
   };
-  if (spec.tags.length > 0) {
-    payload.tags = spec.tags.join(';');
-  }
+  appendLxcOptionalFields(payload, spec);
+  return payload;
+}
+
+export function buildLxcClonePayload(
+  spec: GuestProvisionSpec,
+  vmid: number
+): Record<string, unknown> {
+  return {
+    newid: vmid,
+    hostname: spec.hostname,
+    full: 1,
+    storage: spec.storage,
+    ...(spec.description !== undefined ? { description: spec.description } : {}),
+  };
+}
+
+export function buildLxcCloneConfigPayload(spec: GuestProvisionSpec): Record<string, unknown> {
+  // REQ-092: NEVER send 'features', 'unprivileged', or 'ssh-public-keys' on PUT /lxc/{vmid}/config.
+  const payload: Record<string, unknown> = {
+    cores: spec.cores,
+    memory: spec.memoryMb,
+    net0: buildLxcNet0(spec.network),
+  };
+  appendLxcOptionalFields(payload, spec);
   return payload;
 }
 
@@ -561,10 +733,17 @@ export function buildQemuCloudInitConfigPayload(spec: GuestProvisionSpec): Recor
     cores: spec.cores,
     memory: spec.memoryMb,
   };
-  if (spec.tags.length > 0) {
-    payload.tags = spec.tags.join(';');
-  }
+  appendCommonOptionalFields(payload, spec);
   return payload;
+}
+
+function buildOptionalPlanBodyFields(spec: GuestProvisionSpec): Record<string, unknown> {
+  return {
+    swap_mb: spec.swapMb ?? null,
+    onboot: spec.onboot ?? null,
+    nameserver: spec.nameserver ?? null,
+    description: spec.description ?? null,
+  };
 }
 
 export function buildProvisionPlanBody(
@@ -583,11 +762,12 @@ export function buildProvisionPlanBody(
     cores: spec.cores,
     memory_mb: spec.memoryMb,
     disk_gb: spec.diskGb,
+    disk_gb_explicit: spec.diskGbExplicit,
     storage: spec.storage,
     network: spec.network,
     ssh_keys_sha256: sshKeysSha256,
     tags: [...spec.tags],
-    start: spec.requireDockerFeatures ? false : spec.start,
+    start: spec.start,
     ostemplate: spec.ostemplate ?? null,
     unprivileged: spec.unprivileged,
     require_docker_features: spec.requireDockerFeatures,
@@ -596,5 +776,6 @@ export function buildProvisionPlanBody(
     configure_existing_vm: spec.configureExistingVm,
     ciuser: spec.ciuser,
     resize_disk: spec.resizeDisk,
+    ...buildOptionalPlanBodyFields(spec),
   };
 }

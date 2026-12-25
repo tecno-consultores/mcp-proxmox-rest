@@ -10,6 +10,7 @@ import type {
   DiskStatus,
   FirewallRuleSummary,
   FleetDiagnosticInput,
+  NetworkBridgeSummary,
   NodeTelemetry,
   PbsDatastoreSummary,
   SnapshotRecord,
@@ -66,6 +67,9 @@ const HOUR_MS = 3_600_000;
 const MAX_SNAPSHOT_PROBES = 10;
 const MAX_GUEST_CONFIG_PROBES = 20;
 const MAX_PBS_STORE_PROBES = 5;
+const MAX_NETWORK_NODE_PROBES = 8;
+const GIB_BYTES = 1024 * 1024 * 1024;
+const BRIDGE_TYPES: ReadonlySet<string> = new Set(['bridge', 'OVSBridge']);
 const HEALTHY_SMART_STATES: ReadonlySet<string> = new Set(['PASSED', 'OK', 'UNKNOWN']);
 
 const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.freeze({
@@ -93,32 +97,63 @@ function extractSoonestCertEpochMs(certsPayload: unknown): number {
   return notAfterSecs.length > 0 ? Math.min(...notAfterSecs) * 1000 : 0;
 }
 
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
 function mapNodeTelemetry(
   raw: Record<string, unknown>,
   certNotAfterEpochMs: number
 ): NodeTelemetry {
   const maxMemBytes = Math.max(1, toNumber(raw.maxmem, 1));
   const memBytes = toNumber(raw.mem, 0);
-  const gib = 1024 * 1024 * 1024;
+  const maxCpu = toNumber(raw.maxcpu, 0);
   return {
     node: toString(raw.node, 'unknown'),
     online: raw.status === 'online',
     cpuRatio: toNumber(raw.cpu, 0),
+    ...(maxCpu > 0 ? { cpuCores: maxCpu } : {}),
     memRatio: memBytes / maxMemBytes,
-    ramTotalGb: Math.round((maxMemBytes / gib) * 10) / 10,
-    ramUsedGb: Math.round((memBytes / gib) * 10) / 10,
+    ramTotalGb: roundOneDecimal(maxMemBytes / GIB_BYTES),
+    ramUsedGb: roundOneDecimal(memBytes / GIB_BYTES),
     certNotAfterEpochMs,
   };
+}
+
+function parseStorageContent(rawContent: unknown): readonly string[] | undefined {
+  if (typeof rawContent !== 'string' || rawContent.trim() === '') {
+    return undefined;
+  }
+  const items = rawContent
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
+function mapStorageCapacity(raw: Record<string, unknown>) {
+  const rawMax = toNumber(raw.maxdisk, 0);
+  if (rawMax <= 0) {
+    return {};
+  }
+  const rawUsed = Math.max(0, toNumber(raw.disk, 0));
+  const totalGb = roundOneDecimal(rawMax / GIB_BYTES);
+  const usedGb = roundOneDecimal(rawUsed / GIB_BYTES);
+  const availGb = roundOneDecimal(Math.max(0, rawMax - rawUsed) / GIB_BYTES);
+  return { totalGb, usedGb, availGb };
 }
 
 function mapStoragePool(raw: Record<string, unknown>): StoragePoolStatus {
   const maxDisk = Math.max(1, toNumber(raw.maxdisk, 1));
   const usedDisk = toNumber(raw.disk, 0);
+  const content = parseStorageContent(raw.content);
   return {
     name: toString(raw.storage, toString(raw.id, 'storage')),
     type: toString(raw.plugintype, toString(raw.type, 'storage')),
     usedRatio: usedDisk / maxDisk,
     health: raw.status === 'available' ? 'ONLINE' : toString(raw.status, 'UNKNOWN').toUpperCase(),
+    ...mapStorageCapacity(raw),
+    ...(content !== undefined ? { content } : {}),
   };
 }
 
@@ -334,24 +369,79 @@ async function collectPveNodeCerts(
   );
 }
 
+function mapBridgeVlanAware(raw: Record<string, unknown>) {
+  if (raw.bridge_vlan_aware === undefined) {
+    return {};
+  }
+  return { vlanAware: raw.bridge_vlan_aware === 1 || raw.bridge_vlan_aware === true };
+}
+
+function mapBridgeOptionalFields(raw: Record<string, unknown>) {
+  const cidr = toString(raw.cidr).trim();
+  const address = toString(raw.address).trim();
+  const bridgePorts = toString(raw.bridge_ports).trim();
+  return {
+    ...(cidr !== '' ? { cidr } : {}),
+    ...(address !== '' ? { address } : {}),
+    ...(bridgePorts !== '' ? { bridgePorts } : {}),
+    ...mapBridgeVlanAware(raw),
+  };
+}
+
+function mapNetworkBridge(node: string, raw: Record<string, unknown>): NetworkBridgeSummary | null {
+  const type = toString(raw.type).trim();
+  const iface = toString(raw.iface).trim();
+  if (!BRIDGE_TYPES.has(type) || iface === '') {
+    return null;
+  }
+  return {
+    node,
+    iface,
+    type,
+    active: raw.active === 1 || raw.active === true,
+    ...mapBridgeOptionalFields(raw),
+  };
+}
+
+async function collectPveNodeBridges(
+  client: ProxmoxRestClient,
+  nodes: readonly NodeTelemetry[]
+): Promise<readonly NetworkBridgeSummary[]> {
+  const onlineNodes = nodes
+    .filter((n) => n.online && n.node !== 'unknown')
+    .slice(0, MAX_NETWORK_NODE_PROBES);
+  const batches = await Promise.all(
+    onlineNodes.map(async (n) => {
+      const res = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeNetwork(n.node));
+      return unwrapDataArray(res.payload)
+        .map((entry) => mapNetworkBridge(n.node, entry))
+        .filter((b): b is NetworkBridgeSummary => b !== null);
+    })
+  );
+  return batches.flat();
+}
+
 async function collectPveNodeExtras(
   client: ProxmoxRestClient,
   nodes: readonly NodeTelemetry[]
 ): Promise<{
   readonly disks: readonly DiskStatus[];
+  readonly bridges: readonly NetworkBridgeSummary[];
   readonly cephHealth?: 'HEALTH_OK' | 'HEALTH_WARN' | 'HEALTH_ERR';
 }> {
   const onlineNode = nodes.find((n) => n.online && n.node !== 'unknown');
   if (onlineNode === undefined) {
-    return { disks: [] };
+    return { disks: [], bridges: [] };
   }
-  const [disksRes, cephRes] = await Promise.all([
+  const [disksRes, cephRes, bridges] = await Promise.all([
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(onlineNode.node)),
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(onlineNode.node)),
+    collectPveNodeBridges(client, nodes),
   ]);
   const cephHealth = cephRes.ok ? extractCephHealth(cephRes.payload) : undefined;
   return {
     disks: unwrapDataArray(disksRes.payload).map(mapDiskStatus),
+    bridges,
     ...(cephHealth !== undefined ? { cephHealth } : {}),
   };
 }
@@ -391,6 +481,7 @@ async function collectPveFleetSnapshot(
     workloads,
     datacenterFirewallEnabled: unwrapDataObject(fwOptRes.payload).enable === 1,
     firewallRules: unwrapDataArray(fwRulesRes.payload).map(mapFirewallRule),
+    bridges: extras.bridges,
     pbsDatastores: [],
     backups: [],
     snapshots,

@@ -21,6 +21,7 @@ export interface LiveSafeModeContext {
   readonly clientPool: TargetClientPool;
   readonly plan: SignedRemediationPlan;
   readonly params: Readonly<Record<string, unknown>>;
+  readonly plannedBody?: Readonly<Record<string, unknown>>;
   readonly pollOptions?: UpidPollOptions;
 }
 
@@ -150,39 +151,106 @@ function assertMatchesSignedPlan(
   }
 }
 
-function buildExplicitMutationAction(
-  explicitEndpoint: string,
-  params: Readonly<Record<string, unknown>>
-): ResolvedMutationAction {
-  const safeEp = assertValidApiEndpoint(explicitEndpoint);
+const CONFIG_ONLY_FALLBACK_ENDPOINT_RE =
+  /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/(?:config|firewall\/options)$/;
+
+const SNAPSHOT_UNSUPPORTED_RE =
+  /snapshot feature is not available|does not support snapshots|snapshots? (?:are|is) not supported/i;
+
+const CONFIG_ONLY_SNAPSHOT_WARNING = 'snapshot_fallback: "config_only_storage_unsupported"';
+
+function resolveEffectiveMethod(rawMethod: unknown, fallback: 'POST' | 'PUT'): 'POST' | 'PUT' {
+  if (rawMethod === undefined) {
+    return fallback;
+  }
+  return rawMethod === 'POST' ? 'POST' : 'PUT';
+}
+
+function resolveEffectiveBody(
+  params: Readonly<Record<string, unknown>>,
+  plannedBody: Readonly<Record<string, unknown>> | undefined,
+  curated: ResolvedMutationAction | undefined
+): Readonly<Record<string, unknown>> {
+  if (params.body !== undefined) {
+    return asRecord(params.body);
+  }
+  return plannedBody ?? curated?.body ?? {};
+}
+
+function resolveVerifyEndpoint(
+  safeEp: string,
+  params: Readonly<Record<string, unknown>>,
+  curated: ResolvedMutationAction | undefined
+): string {
   const rawVerify = asString(params.verify_endpoint);
-  const verifyEp = rawVerify !== '' ? assertValidApiEndpoint(rawVerify) : safeEp;
+  if (rawVerify !== '') {
+    return assertValidApiEndpoint(rawVerify);
+  }
+  return curated?.verifyEndpoint ?? safeEp;
+}
+
+function resolveVerifyField(
+  params: Readonly<Record<string, unknown>>,
+  curated: ResolvedMutationAction | undefined
+): string | undefined {
+  return typeof params.verify_field === 'string' ? params.verify_field : curated?.verifyField;
+}
+
+function resolveVerifyExpected(
+  params: Readonly<Record<string, unknown>>,
+  curated: ResolvedMutationAction | undefined
+): unknown {
+  return params.verify_expected !== undefined ? params.verify_expected : curated?.verifyExpected;
+}
+
+function resolveVerifyConfig(
+  safeEp: string,
+  params: Readonly<Record<string, unknown>>,
+  curated: ResolvedMutationAction | undefined
+): Pick<ResolvedMutationAction, 'verifyEndpoint' | 'verifyField' | 'verifyExpected'> {
+  const verifyField = resolveVerifyField(params, curated);
+  const verifyExpected = resolveVerifyExpected(params, curated);
   return {
-    method: params.method === 'POST' ? 'POST' : 'PUT',
+    verifyEndpoint: resolveVerifyEndpoint(safeEp, params, curated),
+    ...(verifyField !== undefined ? { verifyField } : {}),
+    ...(verifyExpected !== undefined ? { verifyExpected } : {}),
+  };
+}
+
+function buildResolvedMutationAction(
+  rawEndpoint: string,
+  plan: SignedRemediationPlan,
+  params: Readonly<Record<string, unknown>>,
+  curated: ResolvedMutationAction | undefined
+): ResolvedMutationAction {
+  const safeEp = assertValidApiEndpoint(rawEndpoint);
+  return {
+    method: resolveEffectiveMethod(params.method, curated?.method ?? plan.method),
     endpoint: safeEp,
-    body: asRecord(params.body),
-    verifyEndpoint: verifyEp,
-    ...(typeof params.verify_field === 'string' ? { verifyField: params.verify_field } : {}),
-    ...(params.verify_expected !== undefined ? { verifyExpected: params.verify_expected } : {}),
+    body: {},
+    ...resolveVerifyConfig(safeEp, params, curated),
   };
 }
 
 function resolveMutationAction(
   plan: SignedRemediationPlan,
-  params: Readonly<Record<string, unknown>>
+  params: Readonly<Record<string, unknown>>,
+  plannedBody?: Readonly<Record<string, unknown>>
 ): ResolvedMutationAction {
-  const explicitEndpoint = asString(params.endpoint);
-  const resolved =
-    explicitEndpoint !== ''
-      ? buildExplicitMutationAction(explicitEndpoint, params)
-      : resolveCuratedMutation(plan.action, plan.guest);
-  if (resolved === undefined) {
+  const curated = resolveCuratedMutation(plan.action, plan.guest);
+  const rawEndpoint = asString(params.endpoint) || curated?.endpoint || plan.endpoint;
+  if (rawEndpoint === '') {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
       `Safe Mode action '${plan.action}' requires an explicit '/api2/json/...' endpoint in params.`,
       EXIT_CONFIG
     );
   }
+  const base = buildResolvedMutationAction(rawEndpoint, plan, params, curated);
+  const resolved: ResolvedMutationAction = {
+    ...base,
+    body: resolveEffectiveBody(params, plannedBody, curated),
+  };
   assertMatchesSignedPlan(plan, resolved);
   return resolved;
 }
@@ -219,12 +287,86 @@ async function assertAuthoritativeGuestProtection(
   assertNotProtectedTags(liveTags, override);
 }
 
+interface PreSnapshotCapture {
+  readonly snapshotId: string;
+  readonly previousConfig: Record<string, unknown>;
+  readonly warnings: readonly string[];
+}
+
+function isConfigOnlyFallbackEligible(action: ResolvedMutationAction): boolean {
+  return action.method === 'PUT' && CONFIG_ONLY_FALLBACK_ENDPOINT_RE.test(action.endpoint);
+}
+
+const AUTH_OR_FORBIDDEN_HTTP_RE = /\bHTTP\s+(?:401|403)\b/i;
+
+function isFailClosedSnapshotError(err: ProxmoxSecurityError): boolean {
+  return (
+    err.code === 'PERMISSION_DENIED' ||
+    err.code === 'UPID_TIMEOUT' ||
+    AUTH_OR_FORBIDDEN_HTTP_RE.test(err.message)
+  );
+}
+
+function isSnapshotUnsupportedError(err: unknown): boolean {
+  if (err instanceof ProxmoxSecurityError) {
+    return !isFailClosedSnapshotError(err) && SNAPSHOT_UNSUPPORTED_RE.test(err.message);
+  }
+  return err instanceof Error && SNAPSHOT_UNSUPPORTED_RE.test(err.message);
+}
+
+function pickMutatedPreviousConfig(
+  currentConfig: Readonly<Record<string, unknown>>,
+  mutationBody: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+  const subset: Record<string, unknown> = {};
+  for (const key of Object.keys(mutationBody)) {
+    if (Object.prototype.hasOwnProperty.call(currentConfig, key)) {
+      subset[key] = currentConfig[key];
+    }
+  }
+  return subset;
+}
+
+async function captureConfigOnlyFallback(
+  client: ProxmoxRestClient,
+  action: ResolvedMutationAction,
+  snapName: string
+): Promise<PreSnapshotCapture> {
+  const existing = await client.getJson(action.endpoint);
+  const currentConfig = asRecord(asRecord(existing).data);
+  return {
+    snapshotId: `cfg_${snapName}`,
+    previousConfig: pickMutatedPreviousConfig(currentConfig, action.body),
+    warnings: [CONFIG_ONLY_SNAPSHOT_WARNING],
+  };
+}
+
+async function tryGuestSnapshotWithFallback(
+  client: ProxmoxRestClient,
+  guest: SignedGuestTarget,
+  action: ResolvedMutationAction,
+  ctx: LiveSafeModeContext
+): Promise<PreSnapshotCapture> {
+  const snapName = buildSnapName(ctx.plan.planId);
+  const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot`;
+  try {
+    const res = await client.postJson(ep, { snapname: snapName });
+    await pollIfUpid(client, guest.node, res, ctx.pollOptions);
+    return { snapshotId: snapName, previousConfig: {}, warnings: [] };
+  } catch (err) {
+    if (isConfigOnlyFallbackEligible(action) && isSnapshotUnsupportedError(err)) {
+      return captureConfigOnlyFallback(client, action, snapName);
+    }
+    throw err;
+  }
+}
+
 async function takeGuestOrConfigSnapshot(
   client: ProxmoxRestClient,
   guest: SignedGuestTarget | null,
   action: ResolvedMutationAction,
   ctx: LiveSafeModeContext
-): Promise<{ readonly snapshotId: string; readonly previousConfig: Record<string, unknown> }> {
+): Promise<PreSnapshotCapture> {
   const snapName = buildSnapName(ctx.plan.planId);
   if (guest !== null) {
     await assertAuthoritativeGuestProtection(
@@ -232,13 +374,14 @@ async function takeGuestOrConfigSnapshot(
       guest,
       ctx.params.override_protected_tags === true
     );
-    const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot`;
-    const res = await client.postJson(ep, { snapname: snapName });
-    await pollIfUpid(client, guest.node, res, ctx.pollOptions);
-    return { snapshotId: snapName, previousConfig: {} };
+    return tryGuestSnapshotWithFallback(client, guest, action, ctx);
   }
   const existing = await client.getJson(action.endpoint).catch(() => ({ data: {} }));
-  return { snapshotId: `cfg_${snapName}`, previousConfig: asRecord(asRecord(existing).data) };
+  return {
+    snapshotId: `cfg_${snapName}`,
+    previousConfig: asRecord(asRecord(existing).data),
+    warnings: [],
+  };
 }
 
 async function executeResolvedMutation(
@@ -327,7 +470,7 @@ async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
 }
 
 async function executeRollbackAction(spec: RollbackExecSpec): Promise<boolean> {
-  if (spec.guest !== null) {
+  if (spec.guest !== null && !spec.snapshotId.startsWith('cfg_')) {
     const ep = `/api2/json/nodes/${encodeURIComponent(spec.guest.node)}/${spec.guest.kind}/${spec.guest.vmid}/snapshot/${encodeURIComponent(spec.snapshotId)}/rollback`;
     const res = await spec.client.postJson(ep);
     await pollIfUpid(spec.client, spec.guest.node, res, spec.pollOptions);
@@ -347,19 +490,22 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
       EXIT_GUARDRAIL
     );
   }
-  const action = resolveMutationAction(ctx.plan, ctx.params);
+  const action = resolveMutationAction(ctx.plan, ctx.params, ctx.plannedBody);
   // REQ-059: guest identity comes strictly from the HMAC-signed plan, never untrusted params
   const guest = ctx.plan.guest;
   const client = ctx.clientPool.getClient(ctx.target);
   const pollNode = guest?.node ?? ctx.target.id;
   let capturedConfig: Record<string, unknown> = {};
+  let preSnapshotWarnings: readonly string[] = [];
 
   return {
     takePreSnapshot: async () => {
       const snap = await takeGuestOrConfigSnapshot(client, guest, action, ctx);
       capturedConfig = snap.previousConfig;
+      preSnapshotWarnings = snap.warnings;
       return snap.snapshotId;
     },
+    getPreSnapshotWarnings: () => preSnapshotWarnings,
     applyMutation: () => executeResolvedMutation(client, action, pollNode, ctx.pollOptions),
     verifyPostFix: () => verifyActionPostFix(client, action),
     rollback: (snapshotId) =>

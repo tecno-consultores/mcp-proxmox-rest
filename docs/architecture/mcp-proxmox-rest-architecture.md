@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.2.0`)
+# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.3.0`)
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
@@ -51,7 +51,7 @@ See the machine-validated model in [`architecture/mcp-proxmox-rest.calm.json`](.
 flowchart LR
     Client["AI Agent / MCP Client (stdio or Streamable HTTP)"]
     Scraper["Prometheus Scraper (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.2.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v2.3.0 (Stateless Node >=20.19, 0 DB, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / PEM JWT / DNS-Pinned OIDC JWKS"]
         Profiles["5 Toolset Profiles + 29 Strict Zod Schemas + PlanStore"]
         Guard["5-Barrier RO Guard + Safe Mode v2 + IaC Drift Check"]
@@ -106,7 +106,7 @@ src/
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion)
 ├── server.ts      # MCP SDK Server factory & invokeToolSafely redacted error boundary
 ├── cli.ts         # Symlink-safe CLI entrypoint & QA-CLI-TTY-01 dispatch
-├── version.ts     # Single leaf PACKAGE_VERSION source ('2.2.0')
+├── version.ts     # Single leaf PACKAGE_VERSION source ('2.3.0')
 └── index.ts       # Public ESM package exports
 ```
 
