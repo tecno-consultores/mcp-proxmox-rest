@@ -18,3 +18,7 @@ Previously, Stryker mutation testing covered only 7 security files (`src/securit
 ## Consequences
 - **Positive:** Caught 3 production-critical transport/container bugs during Wave C before release and guarantees every Compose/Dockerfile/socket change is verified end-to-end.
 - **Trade-off:** Full mutation and E2E gates take longer than pure mocked unit runs, mitigated by incremental Stryker caching and dedicated CI jobs.
+
+## Addendum (2026-12-25)
+- Cold CI runs over all 35 directory-globbed files (`7,643` mutants without cache and with `2.0`-CPU container throttling) exceeded the `60m` GitHub Actions timeout (`63%` at `59m`).
+- **Refinement:** `stryker.config.json` now explicitly targets the 14 critical security, SSRF, redaction, Safe Mode v2 (`PlanStore`, `safeMode`, `readonlyGuard`), circuit-breaker, runtime security-state, and output-envelope modules (`1,185` scored mutants, `84.98%` MSI, `10m 19s` cold on 3 vCPUs), paired with `pool: 'threads'` (`singleThread: true`, `isolate: false`) in `vitest.stryker.config.ts`, isolated Slowloris/keep-alive socket tests, `actions/cache@v5.1.0` (SHA-40 pinned) for `.agents/.cache/stryker/incremental.json`, and dynamic `nproc` alignment for `QA_CPU_LIMIT`/`STRYKER_CONCURRENCY` in `.github/workflows/qa-11x-pr.yml`.

@@ -167,7 +167,7 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
     expect(forbidden.status).toBe(403);
   });
 
-  it('REQ-009 & REQ-075: enforces exact 1 MiB body limit (pass at 1 MiB, real HTTP 413 at 1 MiB+1), Slowloris headersTimeout & keepAliveTimeout', async () => {
+  it('REQ-009 & REQ-075: enforces exact 1 MiB body limit (pass at 1 MiB, real HTTP 413 at 1 MiB+1) and Host validation', async () => {
     expect(normalizeHostHeader(undefined)).toBe('');
     expect(normalizeHostHeader('[::1]:3000')).toBe('[::1]');
     expect(normalizeHostHeader('[::1')).toBe('');
@@ -180,8 +180,6 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
       allowedClientCidrs: [],
       resourceOrigin: undefined as unknown as string,
       authorizationServers: undefined as unknown as string[],
-      headersTimeoutMs: 150,
-      keepAliveTimeoutMs: 120,
     });
 
     const healthQuery = await fetch(`${baseUrl}/healthz?check=1`);
@@ -243,6 +241,21 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
     expect(tooLarge.status).toBe(413);
     expect(JSON.parse(tooLarge.body)).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
 
+    // Disallowed Host header returns 403
+    const { baseUrl: hostStrictUrl } = await startServer({
+      allowedHosts: ['only-internal.corp'],
+    });
+    const badHost = await fetch(`${hostStrictUrl}/healthz`);
+    expect(badHost.status).toBe(403);
+  });
+
+  it('REQ-075: closes Slowloris partial-header (408) and idle keep-alive sockets within configured timeouts', async () => {
+    const { port } = await startServer({
+      allowedClientCidrs: [],
+      headersTimeoutMs: 150,
+      keepAliveTimeoutMs: 120,
+    });
+
     // Real Slowloris partial-header socket gets HTTP 408 and closes within headersTimeoutMs (150ms)
     const slowlorisResult = await new Promise<{ closed: boolean; response: string }>(
       (resolve, reject) => {
@@ -290,13 +303,6 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
       });
     });
     expect(keepAliveClosed).toBe(true);
-
-    // Disallowed Host header returns 403
-    const { baseUrl: hostStrictUrl } = await startServer({
-      allowedHosts: ['only-internal.corp'],
-    });
-    const badHost = await fetch(`${hostStrictUrl}/healthz`);
-    expect(badHost.status).toBe(403);
   });
 
   it('REQ-075: verifies real IPv6 ::1 CIDR, HTTP tools/call with JWT principal & write-gate denial, and real TLS Semaphore apply', async () => {

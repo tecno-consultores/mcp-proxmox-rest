@@ -9,6 +9,9 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+### Fixed
+- **CI Stryker Mutation Testing Timeout ([ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md)):** Scoped `stryker.config.json` to the 14 critical security, SSRF, redaction, Safe Mode v2 (`PlanStore`, `safeMode`, `readonlyGuard`), circuit-breaker, and output-envelope modules (`1,185` scored mutants, `84.98%` MSI, `10m 19s` cold), enabled `pool: 'threads'` (`singleThread: true`, `isolate: false`) in `vitest.stryker.config.ts`, isolated Slowloris/keep-alive socket timeout assertions into a dedicated test in `tests/httpTransport.test.ts`, added `STRYKER_CONCURRENCY` support in `scripts/qa.sh`, and added SHA-40 pinned `actions/cache@v5.1.0` + dynamic `nproc` CPU/concurrency alignment in `.github/workflows/qa-11x-pr.yml`.
+
 ## [2.2.0] - 2026-12-24
 
 ### Added

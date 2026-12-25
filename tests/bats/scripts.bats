@@ -37,6 +37,14 @@ teardown() {
   run bash -c 'docker() { echo "DOCKER_STUB: $*"; }; export -f docker; bash "$1" chaos' _ "${REPO_ROOT}/scripts/qa.sh"
   [ "$status" -eq 0 ]
   [[ "$output" == *"docker-compose.chaos.yml"* ]]
+
+  run bash -c 'docker() { echo "DOCKER_STUB: $*"; }; export -f docker; STRYKER_CONCURRENCY=4 bash "$1" mutation' _ "${REPO_ROOT}/scripts/qa.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--concurrency 4"* ]]
+
+  run bash -c 'docker() { echo "DOCKER_STUB: $*"; }; export -f docker; STRYKER_CONCURRENCY=abc bash "$1" mutation' _ "${REPO_ROOT}/scripts/qa.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"positive integer"* ]]
 }
 
 @test "auditar-infra.sh --help exits 0, rejects unknown flags, and --offline invokes Trivy misconfig,secret" {
