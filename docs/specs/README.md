@@ -30,3 +30,4 @@ This directory holds the Spec-Driven Development (SDD/EARS) feature specificatio
 | `SPEC-V210-DOCTOR-UPDATE-CHECK` | [v210-doctor-update-check.spec.md](features/v210-doctor-update-check.spec.md) | `v2.1.0` | `IMPLEMENTED` | `REQ-081..REQ-082` |
 | `SPEC-V220-CURATED-GUEST-PROVISIONING` | [v220-curated-guest-provisioning.spec.md](features/v220-curated-guest-provisioning.spec.md) | `v2.2.0` | `IMPLEMENTED` | `REQ-083..REQ-088` |
 | `SPEC-V230-REAL-WORLD-HARDENING-AND-LXC-CLONE` | [v230-real-world-hardening-and-lxc-clone.spec.md](features/v230-real-world-hardening-and-lxc-clone.spec.md) | `v2.3.0` | `IMPLEMENTED` | `REQ-089..REQ-094` |
+| `SPEC-V231-SAFEMODE-FIREWALL-RULES-FALLBACK` | [v231-safe-mode-firewall-rules-fallback.spec.md](features/v231-safe-mode-firewall-rules-fallback.spec.md) | `v2.3.1` | `IMPLEMENTED` | `REQ-095..REQ-097` |

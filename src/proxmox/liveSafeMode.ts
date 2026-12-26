@@ -6,6 +6,14 @@ import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/e
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import { hasControlCharacters, redactUnknown } from '../security/redactor.js';
 import { asRecord } from '../util/coerce.js';
+import {
+  captureFirewallRulesSnapshot,
+  executeFirewallRulePostRollback,
+  isFallbackEligibleAction,
+  isFirewallRuleItemPut,
+  isFirewallRulesPost,
+  VOLATILE_RULE_KEYS,
+} from './firewallRuleRollback.js';
 import type { TargetClientPool } from './liveCollector.js';
 import type { ProxmoxRestClient } from './restClient.js';
 import {
@@ -151,9 +159,6 @@ function assertMatchesSignedPlan(
   }
 }
 
-const CONFIG_ONLY_FALLBACK_ENDPOINT_RE =
-  /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/(?:config|firewall\/options)$/;
-
 const SNAPSHOT_UNSUPPORTED_RE =
   /snapshot feature is not available|does not support snapshots|snapshots? (?:are|is) not supported/i;
 
@@ -290,11 +295,8 @@ async function assertAuthoritativeGuestProtection(
 interface PreSnapshotCapture {
   readonly snapshotId: string;
   readonly previousConfig: Record<string, unknown>;
+  readonly previousRules?: readonly Record<string, unknown>[];
   readonly warnings: readonly string[];
-}
-
-function isConfigOnlyFallbackEligible(action: ResolvedMutationAction): boolean {
-  return action.method === 'PUT' && CONFIG_ONLY_FALLBACK_ENDPOINT_RE.test(action.endpoint);
 }
 
 const AUTH_OR_FORBIDDEN_HTTP_RE = /\bHTTP\s+(?:401|403)\b/i;
@@ -316,11 +318,12 @@ function isSnapshotUnsupportedError(err: unknown): boolean {
 
 function pickMutatedPreviousConfig(
   currentConfig: Readonly<Record<string, unknown>>,
-  mutationBody: Readonly<Record<string, unknown>>
+  mutationBody: Readonly<Record<string, unknown>>,
+  excludeKeys?: ReadonlySet<string>
 ): Record<string, unknown> {
   const subset: Record<string, unknown> = {};
   for (const key of Object.keys(mutationBody)) {
-    if (Object.prototype.hasOwnProperty.call(currentConfig, key)) {
+    if (!excludeKeys?.has(key) && Object.prototype.hasOwnProperty.call(currentConfig, key)) {
       subset[key] = currentConfig[key];
     }
   }
@@ -332,13 +335,82 @@ async function captureConfigOnlyFallback(
   action: ResolvedMutationAction,
   snapName: string
 ): Promise<PreSnapshotCapture> {
+  if (isFirewallRulesPost(action.method, action.endpoint)) {
+    const previousRules = await captureFirewallRulesSnapshot(client, action.endpoint);
+    return {
+      snapshotId: `cfg_${snapName}`,
+      previousConfig: {},
+      previousRules,
+      warnings: [CONFIG_ONLY_SNAPSHOT_WARNING],
+    };
+  }
   const existing = await client.getJson(action.endpoint);
   const currentConfig = asRecord(asRecord(existing).data);
+  const excludeKeys = isFirewallRuleItemPut(action.method, action.endpoint)
+    ? VOLATILE_RULE_KEYS
+    : undefined;
   return {
     snapshotId: `cfg_${snapName}`,
-    previousConfig: pickMutatedPreviousConfig(currentConfig, action.body),
+    previousConfig: pickMutatedPreviousConfig(currentConfig, action.body, excludeKeys),
     warnings: [CONFIG_ONLY_SNAPSHOT_WARNING],
   };
+}
+
+const FEATURE_ENDPOINT_UNAVAILABLE_HTTP_RE = /\bHTTP\s+(?:400|404|405|501)\b/i;
+
+function isFeatureExplicitlyUnsupported(payload: unknown): boolean {
+  const raw = asRecord(asRecord(payload).data).hasFeature;
+  return raw === false || raw === 0;
+}
+
+function isFeatureProbeUnavailableError(err: unknown): boolean {
+  return (
+    err instanceof ProxmoxSecurityError &&
+    err.code === 'TRANSPORT_ERROR' &&
+    FEATURE_ENDPOINT_UNAVAILABLE_HTTP_RE.test(err.message)
+  );
+}
+
+async function isGuestSnapshotProactivelyUnsupported(
+  client: ProxmoxRestClient,
+  guest: SignedGuestTarget
+): Promise<boolean> {
+  const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/feature?feature=snapshot`;
+  try {
+    return isFeatureExplicitlyUnsupported(await client.getJson(ep));
+  } catch (err) {
+    if (isFeatureProbeUnavailableError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function shouldSkipSnapshotProactively(
+  client: ProxmoxRestClient,
+  guest: SignedGuestTarget,
+  action: ResolvedMutationAction
+): Promise<boolean> {
+  if (!isFallbackEligibleAction(action)) {
+    return false;
+  }
+  return isGuestSnapshotProactivelyUnsupported(client, guest);
+}
+
+async function attemptNativeGuestSnapshot(
+  client: ProxmoxRestClient,
+  guest: SignedGuestTarget,
+  snapName: string,
+  pollOptions?: UpidPollOptions
+): Promise<PreSnapshotCapture> {
+  const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot`;
+  const res = await client.postJson(ep, { snapname: snapName });
+  await pollIfUpid(client, guest.node, res, pollOptions);
+  return { snapshotId: snapName, previousConfig: {}, warnings: [] };
+}
+
+function canDegradeSnapshotError(action: ResolvedMutationAction, err: unknown): boolean {
+  return isFallbackEligibleAction(action) && isSnapshotUnsupportedError(err);
 }
 
 async function tryGuestSnapshotWithFallback(
@@ -348,13 +420,13 @@ async function tryGuestSnapshotWithFallback(
   ctx: LiveSafeModeContext
 ): Promise<PreSnapshotCapture> {
   const snapName = buildSnapName(ctx.plan.planId);
-  const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot`;
+  if (await shouldSkipSnapshotProactively(client, guest, action)) {
+    return captureConfigOnlyFallback(client, action, snapName);
+  }
   try {
-    const res = await client.postJson(ep, { snapname: snapName });
-    await pollIfUpid(client, guest.node, res, ctx.pollOptions);
-    return { snapshotId: snapName, previousConfig: {}, warnings: [] };
+    return await attemptNativeGuestSnapshot(client, guest, snapName, ctx.pollOptions);
   } catch (err) {
-    if (isConfigOnlyFallbackEligible(action) && isSnapshotUnsupportedError(err)) {
+    if (canDegradeSnapshotError(action, err)) {
       return captureConfigOnlyFallback(client, action, snapName);
     }
     throw err;
@@ -398,6 +470,17 @@ async function executeResolvedMutation(
   return { method: action.method, endpoint: action.endpoint, ...pollResult };
 }
 
+function matchesVerifyField(
+  rawData: unknown,
+  verifyField: string,
+  verifyExpected: unknown
+): boolean {
+  if (Array.isArray(rawData)) {
+    return rawData.some((item) => asRecord(item)[verifyField] === verifyExpected);
+  }
+  return asRecord(rawData)[verifyField] === verifyExpected;
+}
+
 async function verifyActionPostFix(
   client: ProxmoxRestClient,
   action: ResolvedMutationAction
@@ -407,8 +490,7 @@ async function verifyActionPostFix(
     if (action.verifyField === undefined) {
       return true;
     }
-    const data = asRecord(asRecord(payload).data);
-    return data[action.verifyField] === action.verifyExpected;
+    return matchesVerifyField(asRecord(payload).data, action.verifyField, action.verifyExpected);
   } catch {
     return false;
   }
@@ -420,15 +502,17 @@ interface RollbackExecSpec {
   readonly action: ResolvedMutationAction;
   readonly snapshotId: string;
   readonly previousConfig: Record<string, unknown>;
+  readonly previousRules?: readonly Record<string, unknown>[];
   readonly pollOptions?: UpidPollOptions;
 }
 
 function computeAddedMutationKeys(
   mutationBody: Readonly<Record<string, unknown>>,
-  previousConfig: Record<string, unknown>
+  previousConfig: Record<string, unknown>,
+  excludeKeys?: ReadonlySet<string>
 ): readonly string[] {
   return Object.keys(mutationBody).filter(
-    (k) => !Object.prototype.hasOwnProperty.call(previousConfig, k)
+    (k) => !excludeKeys?.has(k) && !Object.prototype.hasOwnProperty.call(previousConfig, k)
   );
 }
 
@@ -451,7 +535,10 @@ async function verifyConfigRollbackState(
 }
 
 async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
-  const addedKeys = computeAddedMutationKeys(spec.action.body, spec.previousConfig);
+  const excludeKeys = isFirewallRuleItemPut(spec.action.method, spec.action.endpoint)
+    ? VOLATILE_RULE_KEYS
+    : undefined;
+  const addedKeys = computeAddedMutationKeys(spec.action.body, spec.previousConfig, excludeKeys);
   const hasPrevious = Object.keys(spec.previousConfig).length > 0;
   if (!hasPrevious && addedKeys.length === 0) {
     return false;
@@ -469,17 +556,30 @@ async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
   );
 }
 
+async function executeNativeSnapshotRollback(
+  spec: RollbackExecSpec,
+  guest: SignedGuestTarget
+): Promise<boolean> {
+  const ep = `/api2/json/nodes/${encodeURIComponent(guest.node)}/${guest.kind}/${guest.vmid}/snapshot/${encodeURIComponent(spec.snapshotId)}/rollback`;
+  const res = await spec.client.postJson(ep);
+  await pollIfUpid(spec.client, guest.node, res, spec.pollOptions);
+  return true;
+}
+
 async function executeRollbackAction(spec: RollbackExecSpec): Promise<boolean> {
-  if (spec.guest !== null && !spec.snapshotId.startsWith('cfg_')) {
-    const ep = `/api2/json/nodes/${encodeURIComponent(spec.guest.node)}/${spec.guest.kind}/${spec.guest.vmid}/snapshot/${encodeURIComponent(spec.snapshotId)}/rollback`;
-    const res = await spec.client.postJson(ep);
-    await pollIfUpid(spec.client, spec.guest.node, res, spec.pollOptions);
-    return true;
+  const nativeGuest = !spec.snapshotId.startsWith('cfg_') ? spec.guest : null;
+  if (nativeGuest !== null) {
+    return executeNativeSnapshotRollback(spec, nativeGuest);
   }
-  if (spec.action.method === 'PUT') {
-    return executeConfigRollback(spec);
+  if (spec.previousRules !== undefined) {
+    return executeFirewallRulePostRollback({
+      client: spec.client,
+      endpoint: spec.action.endpoint,
+      mutationBody: spec.action.body,
+      previousRules: spec.previousRules,
+    });
   }
-  return false;
+  return spec.action.method === 'PUT' ? executeConfigRollback(spec) : false;
 }
 
 export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeCallbacks {
@@ -496,12 +596,14 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
   const client = ctx.clientPool.getClient(ctx.target);
   const pollNode = guest?.node ?? ctx.target.id;
   let capturedConfig: Record<string, unknown> = {};
+  let capturedRules: readonly Record<string, unknown>[] | undefined;
   let preSnapshotWarnings: readonly string[] = [];
 
   return {
     takePreSnapshot: async () => {
       const snap = await takeGuestOrConfigSnapshot(client, guest, action, ctx);
       capturedConfig = snap.previousConfig;
+      capturedRules = snap.previousRules;
       preSnapshotWarnings = snap.warnings;
       return snap.snapshotId;
     },
@@ -515,6 +617,7 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
         action,
         snapshotId,
         previousConfig: capturedConfig,
+        ...(capturedRules !== undefined ? { previousRules: capturedRules } : {}),
         ...(ctx.pollOptions ? { pollOptions: ctx.pollOptions } : {}),
       }),
   };

@@ -9,6 +9,14 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-26
+
+### Corregido
+- **Fallback de Safe Mode v2 para Reglas de Firewall y Chequeo Proactivo `/feature?feature=snapshot` en Storage sin Snapshots (`REQ-095..REQ-097`):**
+  - Se amplió el fallback de Safe Mode v2 en `src/proxmox/liveSafeMode.ts` y `src/proxmox/firewallRuleRollback.ts` para soportar `POST /api2/json/nodes/{node}/{qemu|lxc}/{vmid}/firewall/rules` y `PUT /api2/json/nodes/{node}/{qemu|lxc}/{vmid}/firewall/rules/{pos}` (excluyendo `moveto`, que permanece fail-closed), además de `PUT .../config` y `PUT .../firewall/options`, emitiendo `snapshot_fallback: "config_only_storage_unsupported"` en `SafeModeExecutionReceipt.warnings`.
+  - Se agregó detección proactiva vía `GET /api2/json/nodes/{node}/{qemu|lxc}/{vmid}/feature?feature=snapshot` (`VM.Audit`) para endpoints elegibles, evitando generar tareas `vzsnapshot`/`qmsnap` fallidas en el Task Log de Proxmox sobre storage `ext4`/`dir`/`.raw` o LVM thick, manteniendo el fallback reactivo `SNAPSHOT_UNSUPPORTED_RE` como defensa en profundidad y preservando `FAIL_CLOSED` ante HTTP `401`/`403`, `PERMISSION_DENIED`, `UPID_TIMEOUT`, etiquetas protegidas (`prod`/`protected`/`quorum`/`pinned`), `assertMatchesSignedPlan` y endpoints no elegibles.
+  - Se implementó rollback determinista para `POST .../firewall/rules` (capturando la lista previa, validando coincidencia exacta de posición, campos y reglas restantes antes de ejecutar `DELETE .../firewall/rules/{pos}` con `?digest=<sha1>` opcional y abortando sin borrar ante cualquier discrepancia o edición concurrente), rollback determinista para `PUT .../firewall/rules/{pos}` (excluyendo metadatos volátiles `pos`/`digest`/`ipversion` para no reenviar digests obsoletos) y soporte de arreglos JSON en `verifyActionPostFix`.
+
 ## [2.3.0] - 2026-12-25
 
 ### Agregado
