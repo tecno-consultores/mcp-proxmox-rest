@@ -6,6 +6,7 @@ import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { hasProtectedTags, isIacManagedTags } from '../security/policy.js';
 import { principalHasScope, type McpScope, type ScopedPrincipal } from '../security/rbac.js';
+import { hasControlCharacters, redactString } from '../security/redactor.js';
 
 export type ApprovalMode = 'auto' | 'elicitation-required' | 'code-only';
 
@@ -25,6 +26,9 @@ export interface SafeModePlanInput {
   readonly method?: 'POST' | 'PUT';
   readonly endpoint?: string;
   readonly body?: Readonly<Record<string, unknown>>;
+  readonly verifyEndpoint?: string;
+  readonly verifyField?: string;
+  readonly verifyExpected?: unknown;
   readonly ttlSeconds?: number;
 }
 
@@ -38,6 +42,9 @@ export interface SignedRemediationPlan {
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
+  readonly verifyEndpoint?: string;
+  readonly verifyField?: string;
+  readonly verifyExpected?: unknown;
   readonly findingIds: readonly string[];
   readonly tags: readonly string[];
   readonly createdAtMs: number;
@@ -152,6 +159,81 @@ function constantTimeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(digestA, digestB);
 }
 
+const MUTATION_FORBIDDEN_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
+
+const FORBIDDEN_MUTATION_SEGMENTS: readonly RegExp[] = Object.freeze([
+  /\/access\/(ticket|password|tfa|users|acl|roles|openid|groups|domains)/i,
+  /\/config\/access\/(ldap|ad|tfa)/i,
+  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec|agent\/file-write|agent\/file-read|agent\/set-user-password)/i,
+  /\/disks\/wipedisk/i,
+  /\/nodes\/[^/]+\/status\/?$/i,
+  /\/nodes\/[^/]+\/qemu\/[^/]+\/monitor(?:\/|$)/i,
+  /\/nodes\/[^/]+\/execute(?:\/|$)/i,
+  /\/nodes\/[^/]+\/services\/[^/]+\/(stop|restart)(?:\/|$)/i,
+  /\/nodes\/[^/]+\/certificates\/custom(?:\/|$)/i,
+  /\/cluster\/config\/(join|nodes)(?:\/|$)/i,
+]);
+
+function decodeEndpointOnce(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'Malformed percent-encoding in Safe Mode mutation endpoint.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function decodeEndpointThreeTimes(raw: string): string {
+  let current = raw;
+  for (let i = 0; i < 3; i += 1) {
+    const next = decodeEndpointOnce(current);
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+  return current;
+}
+
+function hasUnsafeEndpointChars(trimmed: string, decoded: string): boolean {
+  return (
+    hasControlCharacters(trimmed) ||
+    hasControlCharacters(decoded) ||
+    decoded.includes('%') ||
+    MUTATION_FORBIDDEN_TOKENS.some((t) => decoded.includes(t))
+  );
+}
+
+export function assertSafeMutationEndpoint(endpoint: string): string {
+  const trimmed = endpoint.trim();
+  const decoded = decodeEndpointThreeTimes(trimmed).normalize('NFKC');
+  if (hasUnsafeEndpointChars(trimmed, decoded)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist (forbidden characters).`,
+      EXIT_GUARDRAIL
+    );
+  }
+  if (!decoded.startsWith('/api2/json/')) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Safe Mode mutation endpoint '${trimmed}' must start with '/api2/json/'.`,
+      EXIT_CONFIG
+    );
+  }
+  if (FORBIDDEN_MUTATION_SEGMENTS.some((re) => re.test(decoded))) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return decoded;
+}
+
 interface CanonicalPlanFields {
   readonly planId: string;
   readonly nonce: string;
@@ -162,6 +244,9 @@ interface CanonicalPlanFields {
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
+  readonly verifyEndpoint?: string;
+  readonly verifyField?: string;
+  readonly verifyExpected?: unknown;
   readonly findingIds: readonly string[];
   readonly tags: readonly string[];
   readonly createdAtMs: number;
@@ -179,6 +264,11 @@ function buildPlanCanonicalBody(fields: CanonicalPlanFields): string {
     method: fields.method,
     endpoint: fields.endpoint,
     bodySha256: fields.bodySha256,
+    ...(fields.verifyEndpoint !== undefined ? { verifyEndpoint: fields.verifyEndpoint } : {}),
+    ...(fields.verifyField !== undefined ? { verifyField: fields.verifyField } : {}),
+    ...(fields.verifyExpected !== undefined
+      ? { verifyExpected: canonicalizeValue(fields.verifyExpected) }
+      : {}),
     findingIds: [...fields.findingIds],
     tags: [...fields.tags],
     createdAtMs: fields.createdAtMs,
@@ -252,6 +342,24 @@ function pickBody(
   return explicit ?? curated ?? {};
 }
 
+function normalizeOptionalVerifyEndpoint(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  return assertSafeMutationEndpoint(raw);
+}
+
+function resolveOptionalSignedVerify(
+  input: SafeModePlanInput
+): Pick<CanonicalPlanFields, 'verifyEndpoint' | 'verifyField' | 'verifyExpected'> {
+  const verifyEndpoint = normalizeOptionalVerifyEndpoint(input.verifyEndpoint);
+  return {
+    ...(verifyEndpoint !== undefined ? { verifyEndpoint } : {}),
+    ...(input.verifyField !== undefined ? { verifyField: input.verifyField } : {}),
+    ...(input.verifyExpected !== undefined ? { verifyExpected: input.verifyExpected } : {}),
+  };
+}
+
 function resolvePlanActionSpec(
   input: SafeModePlanInput,
   guest: SignedGuestTarget | null
@@ -259,12 +367,18 @@ function resolvePlanActionSpec(
   readonly method: 'POST' | 'PUT';
   readonly endpoint: string;
   readonly bodySha256: string;
+  readonly verifyEndpoint?: string;
+  readonly verifyField?: string;
+  readonly verifyExpected?: unknown;
 } {
   const curated = resolveCuratedActionDefault(input.action, guest);
+  const rawEndpoint = pickEndpoint(input.endpoint, curated?.endpoint);
+  const endpoint = rawEndpoint !== '' ? assertSafeMutationEndpoint(rawEndpoint) : '';
   return {
     method: pickMethod(input.method, curated?.method),
-    endpoint: pickEndpoint(input.endpoint, curated?.endpoint),
+    endpoint,
     bodySha256: computeBodySha256(pickBody(input.body, curated?.body)),
+    ...resolveOptionalSignedVerify(input),
   };
 }
 
@@ -458,14 +572,29 @@ async function performRollback(
   reason: string,
   warnings: string[]
 ): Promise<boolean> {
-  const outcome = await callbacks.rollback(snapshotId);
-  const rolledBack = outcome !== false;
-  warnings.push(
-    rolledBack
-      ? `${reason}; automatic rollback executed using ${snapshotId}.`
-      : `${reason}; automatic rollback was NOT performed (manual rollback required for ${snapshotId}).`
+  try {
+    const outcome = await callbacks.rollback(snapshotId);
+    const rolledBack = outcome !== false;
+    warnings.push(
+      rolledBack
+        ? `${reason}; automatic rollback executed using ${snapshotId}.`
+        : `${reason}; automatic rollback was NOT performed (manual rollback required for ${snapshotId}).`
+    );
+    return rolledBack;
+  } catch (rbErr) {
+    const rbMsg = redactString(rbErr instanceof Error ? rbErr.message : String(rbErr));
+    warnings.push(
+      `${reason}; automatic rollback FAILED (${rbMsg}) — manual rollback required for ${snapshotId}.`
+    );
+    return false;
+  }
+}
+
+function isIndeterminateUpidError(err: unknown): err is ProxmoxSecurityError {
+  return (
+    err instanceof ProxmoxSecurityError &&
+    (err.code === 'UPID_TIMEOUT' || err.code === 'UPID_POLL_ERROR')
   );
-  return rolledBack;
 }
 
 function handleMutationFailure(
@@ -474,9 +603,9 @@ function handleMutationFailure(
   warnings: string[],
   callbacks: SafeModeCallbacks
 ): Promise<SafeModeExecutionReceipt> | SafeModeExecutionReceipt {
-  if (err instanceof ProxmoxSecurityError && err.code === 'UPID_TIMEOUT') {
+  if (isIndeterminateUpidError(err)) {
     warnings.push(
-      `${err.message} Automatic rollback skipped because the Proxmox task may still be running; inspect manually.`
+      `${redactString(err.message)} Automatic rollback skipped because the Proxmox task may still be running; inspect manually.`
     );
     return {
       applied: 'unknown',
@@ -487,7 +616,7 @@ function handleMutationFailure(
       result: {},
     };
   }
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = redactString(err instanceof Error ? err.message : String(err));
   return performRollback(callbacks, snapshotId, `Mutation failed (${msg})`, warnings).then(
     (rolledBack) => ({
       applied: false,

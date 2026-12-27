@@ -87,7 +87,7 @@ function parseSemaphoreJson(text: string, status: number): unknown {
   } catch {
     throw new ProxmoxSecurityError(
       'TRANSPORT_ERROR',
-      `Semaphore returned non-JSON body (HTTP ${status}): ${redactString(text.slice(0, 200))}`,
+      `Semaphore returned non-JSON body (HTTP ${status}): ${redactString(text).slice(0, 200)}`,
       EXIT_TRANSPORT
     );
   }
@@ -105,13 +105,35 @@ function toRedactedSemaphoreError(err: unknown): ProxmoxSecurityError {
   );
 }
 
+function resolveTaskTimestamp(task: { end?: string; created?: string }): string {
+  const endTs = typeof task.end === 'string' ? task.end.trim() : '';
+  if (endTs !== '') {
+    return endTs;
+  }
+  return typeof task.created === 'string' ? task.created.trim() : '';
+}
+
 function isTaskTooOld(task: { end?: string; created?: string }, nowMs: number): boolean {
-  const rawTs = task.end ?? task.created;
-  if (typeof rawTs !== 'string' || rawTs.trim() === '') {
-    return false;
+  const rawTs = resolveTaskTimestamp(task);
+  if (rawTs === '') {
+    return true;
   }
   const parsedMs = Date.parse(rawTs);
-  return Number.isFinite(parsedMs) && nowMs - parsedMs > DRY_RUN_MAX_AGE_MS;
+  return !Number.isFinite(parsedMs) || nowMs - parsedMs > DRY_RUN_MAX_AGE_MS;
+}
+
+function isTaskDryRunReceipt(task: { dry_run?: boolean; params?: { dry_run?: boolean } }): boolean {
+  return task.params?.dry_run === true || task.dry_run === true;
+}
+
+function assertValidDryRunTaskId(dryRunTaskId: number): void {
+  if (!Number.isSafeInteger(dryRunTaskId) || dryRunTaskId <= 0) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid Semaphore dry_run_task_id '${String(dryRunTaskId)}'; expected positive integer.`,
+      EXIT_GUARDRAIL
+    );
+  }
 }
 
 export class SemaphoreRestClient {
@@ -123,6 +145,7 @@ export class SemaphoreRestClient {
   private readonly nowMs: () => number;
   private readonly fetchFn: SemaphoreFetchFn;
   private readonly consumedDryRunTasks = new Map<number, number>();
+  private readonly inFlightDryRunTasks = new Set<number>();
 
   public constructor(config: SemaphoreClientConfig) {
     const parsed = validateTargetUrl(config.baseUrl, config.urlPolicy);
@@ -166,7 +189,7 @@ export class SemaphoreRestClient {
         this.consumedDryRunTasks.delete(id);
       }
     }
-    if (this.consumedDryRunTasks.has(dryRunTaskId)) {
+    if (this.consumedDryRunTasks.has(dryRunTaskId) || this.inFlightDryRunTasks.has(dryRunTaskId)) {
       throw new ProxmoxSecurityError(
         'PERMISSION_DENIED',
         `Semaphore dry_run_task_id ${dryRunTaskId} was already consumed (single-use).`,
@@ -176,29 +199,36 @@ export class SemaphoreRestClient {
   }
 
   private async assertVerifiedDryRunTask(templateId: number, dryRunTaskId: number): Promise<void> {
+    assertValidDryRunTaskId(dryRunTaskId);
     this.assertDryRunUnused(dryRunTaskId);
-    const url = `${this.origin}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
-    const task = (await this.requestJson('GET', url)) as {
-      id?: number;
-      template_id?: number;
-      status?: string;
-      dry_run?: boolean;
-      created?: string;
-      end?: string;
-    };
-    const valid =
-      task.template_id === templateId &&
-      task.status === 'success' &&
-      task.dry_run === true &&
-      !isTaskTooOld(task, this.nowMs());
-    if (!valid) {
-      throw new ProxmoxSecurityError(
-        'PERMISSION_DENIED',
-        `Semaphore dry_run_task_id ${dryRunTaskId} is not a fresh completed --check run for template ${templateId}.`,
-        EXIT_GUARDRAIL
-      );
+    this.inFlightDryRunTasks.add(dryRunTaskId);
+    try {
+      const url = `${this.origin}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
+      const task = (await this.requestJson('GET', url)) as {
+        id?: number;
+        template_id?: number;
+        status?: string;
+        dry_run?: boolean;
+        params?: { dry_run?: boolean };
+        created?: string;
+        end?: string;
+      };
+      const valid =
+        task.template_id === templateId &&
+        task.status === 'success' &&
+        isTaskDryRunReceipt(task) &&
+        !isTaskTooOld(task, this.nowMs());
+      if (!valid) {
+        throw new ProxmoxSecurityError(
+          'PERMISSION_DENIED',
+          `Semaphore dry_run_task_id ${dryRunTaskId} is not a fresh completed --check run for template ${templateId}.`,
+          EXIT_GUARDRAIL
+        );
+      }
+      this.consumedDryRunTasks.set(dryRunTaskId, this.nowMs() + DRY_RUN_MAX_AGE_MS);
+    } finally {
+      this.inFlightDryRunTasks.delete(dryRunTaskId);
     }
-    this.consumedDryRunTasks.set(dryRunTaskId, this.nowMs() + DRY_RUN_MAX_AGE_MS);
   }
 
   private async maybeVerifyDryRun(req: SemaphoreDispatchRequest): Promise<void> {
@@ -211,9 +241,11 @@ export class SemaphoreRestClient {
     this.assertDispatchAllowed(req);
     await this.maybeVerifyDryRun(req);
     const url = `${this.origin}/api/project/${this.projectId}/tasks`;
+    const isDryRun = req.mode === 'check';
     const body = JSON.stringify({
       template_id: req.templateId,
-      dry_run: req.mode === 'check',
+      dry_run: isDryRun,
+      params: { dry_run: isDryRun },
       message: req.message ?? `mcp-proxmox-rest (${req.mode})`,
     });
     const created = (await this.requestJson('POST', url, body)) as { id?: number; status?: string };
@@ -248,7 +280,7 @@ export class SemaphoreRestClient {
       if (!res.ok) {
         throw new ProxmoxSecurityError(
           'TRANSPORT_ERROR',
-          `Semaphore HTTP ${res.status}: ${redactString(text.slice(0, 200))}`,
+          `Semaphore HTTP ${res.status}: ${redactString(text).slice(0, 200)}`,
           EXIT_TRANSPORT
         );
       }

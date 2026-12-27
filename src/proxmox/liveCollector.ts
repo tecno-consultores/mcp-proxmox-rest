@@ -199,6 +199,10 @@ function parseQemuAgentEnabled(rawAgent: unknown): boolean {
   return text === '1' || text.startsWith('1,') || text.includes('enabled=1');
 }
 
+function isLxcUnprivilegedFlag(raw: unknown): boolean {
+  return raw === 1 || raw === '1';
+}
+
 function enrichWorkloadWithConfig(
   base: WorkloadSummary,
   cfg: Record<string, unknown>
@@ -208,7 +212,7 @@ function enrichWorkloadWithConfig(
   if (base.kind === 'lxc') {
     return {
       ...base,
-      unprivileged: cfg.unprivileged !== 0,
+      unprivileged: isLxcUnprivilegedFlag(cfg.unprivileged),
       ...(locked ? { locked: true } : {}),
     };
   }

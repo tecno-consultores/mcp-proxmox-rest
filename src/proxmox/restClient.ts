@@ -80,15 +80,21 @@ export function verifyPeerCertificateFingerprint(
 export interface PinnedTlsConnectOptions {
   readonly minVersion: 'TLSv1.2';
   readonly rejectUnauthorized: boolean;
-  readonly checkServerIdentity: (hostname: string, cert: tls.PeerCertificate) => Error | undefined;
+  readonly checkServerIdentity?: (hostname: string, cert: tls.PeerCertificate) => Error | undefined;
 }
 
 export function buildPinnedTlsConnectOptions(
   expectedFingerprint?: string
 ): PinnedTlsConnectOptions {
+  if (expectedFingerprint === undefined) {
+    return {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+    };
+  }
   return {
     minVersion: 'TLSv1.2',
-    rejectUnauthorized: expectedFingerprint === undefined,
+    rejectUnauthorized: false,
     checkServerIdentity: (_hostname: string, cert: tls.PeerCertificate): Error | undefined =>
       verifyPeerCertificateFingerprint(expectedFingerprint, cert),
   };
@@ -178,7 +184,7 @@ function parseJsonPayload(bodyText: string, status: number): unknown {
   } catch {
     throw new ProxmoxSecurityError(
       'TRANSPORT_ERROR',
-      `Non-JSON response (HTTP ${status}): ${redactString(bodyText.slice(0, 200))}`,
+      `Non-JSON response (HTTP ${status}): ${redactString(bodyText).slice(0, 200)}`,
       EXIT_TRANSPORT
     );
   }
@@ -345,7 +351,7 @@ export class ProxmoxRestClient {
     } else {
       this.config.breaker.recordSuccess();
     }
-    const safeSnippet = redactString(bodyText.slice(0, 200));
+    const safeSnippet = redactString(bodyText).slice(0, 200);
     throw new ProxmoxSecurityError(
       'TRANSPORT_ERROR',
       `HTTP ${status} from target '${this.target.id}': ${safeSnippet}`,

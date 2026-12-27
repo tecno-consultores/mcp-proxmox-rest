@@ -235,7 +235,7 @@ function evaluateGuestSecurityDirectives(
     const okLxcs = guestProbes.lxcConfigs.filter((r) => r.ok).map((r) => unwrapObject(r.payload));
     checks.set(
       'PVE-SEC-08',
-      okLxcs.every((cfg) => cfg.unprivileged !== 0)
+      okLxcs.every((cfg) => cfg.unprivileged === 1 || cfg.unprivileged === '1')
     );
     checks.set(
       'PVE-SEC-09',

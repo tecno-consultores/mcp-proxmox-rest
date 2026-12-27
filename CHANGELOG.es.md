@@ -9,6 +9,23 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-27
+
+### Seguridad
+- **Verificación de Hostname TLS sin Pinning (`CWE-297`, `REQ-098`):** Se eliminó el override no-op de `checkServerIdentity` cuando `tls_fingerprint_sha256` está ausente en `src/proxmox/restClient.ts`, restaurando la validación nativa CN/SAN de Node.js para destinos HTTPS sin pinning (verificado contra un servidor HTTPS real con SAN distinto).
+- **Cierre de Bypasses de Guardrails (`REQ-099`, `REQ-100`):**
+  - Se bloquearon bypasses de cuádruple percent-encoding rechazando cualquier `%` residual tras la decodificación iterativa en `src/proxmox/readonlyGuard.ts` y `src/proxmox/safeMode.ts` (validando endpoints también al crear el plan).
+  - Se bloqueó el bypass por barra final en `/nodes/{node}/status/?$`, se amplió `FORBIDDEN_MUTATION_SEGMENTS` (`/qemu/{vmid}/monitor`, `/execute`, `/services/*/{stop|restart}`, `/certificates/custom`, `/cluster/config/(join|nodes)`, `/agent/file-read`, PBS `/config/access/(ldap|ad|tfa)`), y se firmaron opcionalmente `verifyEndpoint`/`verifyField`/`verifyExpected` en el HMAC del plan rechazando redirecciones no firmadas de `verify_endpoint` en tiempo de `apply`.
+  - Se corrigió `X-Forwarded-For` en `src/mcp/httpTransport.ts` recorriendo de derecha a izquierda saltando `trustedProxies` (normalizando `::ffff:` insensible a mayúsculas), impidiendo spoofing por la izquierda contra `PROXMOX_HTTP_ALLOWED_CIDRS`, rate limits y logs de auditoría.
+  - Se conectó `assertNoSecretCliFlags()` en `dispatchDirectCommand` (`src/cli.ts`) para que `doctor --live` y `export-compliance` fallen cerrados (`EXIT_GUARDRAIL = 6`) ante flags de secretos en texto claro.
+- **Endurecimiento del Redactor y Exportación IaC (`REQ-104`):** Se amplió `src/security/redactor.ts` para redactar secretos JSON/KV entrecomillados, credenciales en URL, `PBSAuthCookie`/`PDMAuthCookie`, parámetros de query ampliados y bloques PEM truncados (escáner lineal O(N) sin backtracking cuadrático); se movió `redactString` antes de `.slice(0, 200)` en `restClient.ts` y `semaphore/client.ts`; se corrigió el etiquetado falso `"[CIRCULAR]"` en referencias DAG compartidas; y se añadió validación estricta en `src/services/remediationExport.ts` bloqueando inyección YAML/HCL.
+
+### Corregido
+- **Safe Mode v2 Rollback Config-Only de Firewall y Manejo Resiliente de Fallos (`REQ-101`):** Las mutaciones de firewall de guests (`/firewall/`) capturan siempre configuración/reglas (`snapshot_mode: "config_only_firewall"`) sin invocar snapshots de disco VM/LXC (que nunca respaldan `/etc/pve/firewall/<vmid>.fw`), fallan cerradas ante `moveto`/acciones no elegibles, eliminan `digest` obsoleto en rollback de clúster/nodo, evitan emitir `delete` si falló el `GET` previo, capturan excepciones en `performRollback` devolviendo recibos redactados, y tratan fallos transitorios de polling UPID (`UPID_POLL_ERROR`) como indeterminados (`applied: 'unknown'`, `rolledBack: false`).
+- **Fail-Closed en LXC `unprivileged`, Etiquetas Protegidas en VM Existente y QEMU `template=1` (`REQ-102`):** Se clasifican contenedores/plantillas LXC como no privilegiados únicamente cuando `unprivileged === 1 || '1'` (`undefined` = privilegiado según `PVE::LXC::Config`) en `guestProvisioner.ts`, `liveCisCollector.ts` y `liveCollector.ts`; se añadieron verificaciones de etiquetas protegidas en `proxmox_provision_guest` con `configure_existing_vm: true`; y se exigió `template === 1 || '1'` en el pre-vuelo de clonado QEMU.
+- **Semaphore `dry_run` Dual, Anti-Replay y Frescura (`REQ-103`):** Se envían tanto `params: { dry_run }` como `dry_run` en raíz en `src/semaphore/client.ts` (verificando ambos en recibos para compatibilidad v2.9/v2.10+), se eliminó la condición de carrera TOCTOU en `dryRunTaskId` mediante reserva en vuelo, se hizo fail-closed `isTaskTooOld` ante timestamps vacíos/inválidos y se validó `dryRunTaskId` como entero positivo seguro.
+- **Scripts Operativos e Higiene Docker/Env (`REQ-105`):** Se corrigió el pinning TLS post-connect (`socket.getPeerCertificate()`), el separador `:` para PBS/PDM y `/cluster/notifications/targets` en `scripts/capturar-fixtures-worker.mjs`; se reemplazó `trap ... RETURN` por un trap `EXIT` a nivel script en `scripts/publicar-mcp.sh` para no filtrar secretos en `/tmp` ante `set -e`/señales (actualizando `ADR-0006`); se corrigió la rama muerta `SERIAL_KEYS` (PII y `!token`) y `fileURLToPath` en `scripts/sanear-capturas.mjs`; se añadieron `config/`, `test/`, `docs/`, `scripts/` a `.dockerignore`, `env_file: !override []` a `docker-compose.e2e.yml` y se comentó el placeholder `PROXMOX_HTTP_TOKEN` en `.env.example`.
+
 ## [2.3.1] - 2026-12-26
 
 ### Corregido
@@ -150,7 +167,11 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Cableado completo **`26/26`** tools MCP sin stubs `NOT_CONFIGURED` (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), arranque real `serve --stdio` (`StdioServerTransport`) y `serve --http` (`createStreamableHttpServer` *fail-closed* sin autenticación) en `src/cli.ts`, hoja única `src/version.ts`, despliegue hardened `docker-compose.yml` + `.env.example` y workflow `.github/workflows/release.yml` (GHCR + npm provenance).
   - Certificación completa `v1.0.0` GA QA-11X Enterprise en Docker offline: `26/26` requisitos EARS `PASS`, `54/54` pruebas en `15` suites (`99.95%` líneas / `98.42%` ramas / `100%` funciones), **`81.26%` Stryker MSI** (`2862` eliminados / `43` timeout en `34` archivos mutados), `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `7/6/3` verificado.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.1...v2.3.2
+[2.3.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.0...v2.3.1
+[2.3.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.1...v2.0.0
 [1.2.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v1.2.0...v1.2.1

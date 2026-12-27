@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.3.1`)
+# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v2.3.2`)
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
-**Status:** `IMPLEMENTED_V2_3_1` (Certified under QA-11X Enterprise — see [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
+**Status:** `IMPLEMENTED_V2_3_2` (Certified under QA-11X Enterprise — see [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
 **Package & Distribution:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, MIT Open Source)  
 **Target Runtime:** TypeScript 5.9+ · Node.js `>= 20.19.0` · `pnpm` · Zero external DB · Zero SSH  
 **Architectural Sibling:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)

@@ -7,6 +7,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const IPV4_RE =
   /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
@@ -17,30 +18,6 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const UPID_RE =
   /\bUPID:([^:\s]+):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8}):([^:\s]*):([^:\s]*):([^:\s]*):([^:\s]*)/g;
 const FINGERPRINT_RE = /\b(?:[0-9A-Fa-f]{2}:){15,31}[0-9A-Fa-f]{2}\b/g;
-const SERIAL_KEYS = new Set([
-  'serial',
-  'wwn',
-  'fingerprint',
-  'public-key-bits',
-  'pem',
-  'san',
-  'subject',
-  'issuer',
-  'comment',
-  'description',
-  'notes',
-  'email',
-  'email_from',
-  'firstname',
-  'lastname',
-  'mac',
-  'hwaddr',
-  'address',
-  'gateway',
-  'ip',
-  'ring0_addr',
-  'ring1_addr',
-]);
 const SECRET_LEAK_PATTERNS = [
   /PVEAPIToken=/i,
   /PBSAPIToken=/i,
@@ -113,14 +90,15 @@ function mapNode(ctx, node) {
 }
 
 function mapUserId(ctx, userid) {
-  if (!userid.includes('@')) {
-    return userid;
+  const baseUser = userid.split('!')[0] ?? userid;
+  if (!baseUser.includes('@')) {
+    return baseUser;
   }
-  const [name, realm] = userid.split('@');
+  const [name, realm] = baseUser.split('@');
   if (name === 'root') {
     return `root@${realm ?? 'pam'}`;
   }
-  const alias = stableIndex(ctx.user, userid.toLowerCase(), (i) => `user${i}`);
+  const alias = stableIndex(ctx.user, baseUser.toLowerCase(), (i) => `user${i}`);
   return `${alias}@${realm ?? 'pve'}`;
 }
 
@@ -165,11 +143,16 @@ function sanitizeValue(ctx, value, keyName = '') {
     if (lowerKey === 'comment' || lowerKey === 'description' || lowerKey === 'notes') {
       return value.trim() === '' ? '' : 'sanitized-note';
     }
+    if (lowerKey === 'firstname' || lowerKey === 'lastname') {
+      return value.trim() === ''
+        ? ''
+        : stableIndex(ctx.serial, `${lowerKey}:${value}`, (i) => `Synth${i}`);
+    }
     if (lowerKey === 'subject' || lowerKey === 'issuer') {
       return 'CN=pve-lab.example.invalid';
     }
-    if (SERIAL_KEYS.has(lowerKey) && lowerKey === 'san') {
-      return sanitizeString(ctx, value);
+    if (lowerKey === 'san') {
+      return 'DNS:pve-node-1.example.invalid';
     }
     return sanitizeString(ctx, value);
   }
@@ -304,7 +287,7 @@ function isDirect() {
   try {
     return (
       path.resolve(fs.realpathSync(entry)) ===
-      path.resolve(fs.realpathSync(new URL(import.meta.url).pathname))
+      path.resolve(fs.realpathSync(fileURLToPath(import.meta.url)))
     );
   } catch {
     return false;

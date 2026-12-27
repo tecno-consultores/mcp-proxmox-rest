@@ -92,6 +92,16 @@ function hasForbiddenPathChars(value: string): boolean {
   return FORBIDDEN_PATH_TOKENS.some((tok) => value.includes(tok));
 }
 
+function assertNoResidualPercentEncoding(decoded: string): void {
+  if (decoded.includes('%')) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Read-only API path contains residual percent-encoding characters.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 function assertNoControlOrTraversal(trimmed: string, decoded: string): void {
   if (hasControlCharacters(trimmed) || hasControlCharacters(decoded)) {
     throw new ProxmoxSecurityError(
@@ -107,6 +117,7 @@ function assertNoControlOrTraversal(trimmed: string, decoded: string): void {
       EXIT_GUARDRAIL
     );
   }
+  assertNoResidualPercentEncoding(decoded);
 }
 
 function assertSafeApiPathStructure(apiPath: string): string {

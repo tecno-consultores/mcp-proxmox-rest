@@ -488,17 +488,56 @@ describe('REQ-090 (BUG-02): Safe Mode v2 reactive config-only fallback & mutated
     });
     await expect(postCb.takePreSnapshot()).rejects.toThrow(/snapshot feature is not available/i);
 
-    // 5. Direct Error matching snapshot-unsupported degrades cleanly on firewall/options PUT
+    // 5. Direct Error matching snapshot-unsupported degrades cleanly on guest config PUT;
+    //    enable_guest_firewall uses config-only firewall mode directly without disk snapshot (REQ-101)
     const directErrFetch: RestFetchFn = async (url, init) => {
       const m = (init?.method ?? 'GET').toUpperCase();
       if (m === 'POST' && url.includes('/snapshot')) {
         throw new Error('snapshots are not supported on dir storage');
       }
+      if (m === 'GET' && url.includes('/feature?feature=snapshot')) {
+        return okJson({ data: { hasFeature: 1 } });
+      }
       if (m === 'GET' && url.includes('/firewall/options')) {
         return okJson({ data: { enable: 0 } });
       }
+      if (m === 'GET' && url.includes('/qemu/105/config')) {
+        return okJson({ data: { memory: 2048 } });
+      }
       return okJson({ data: {} });
     };
+    const cfgDirectPlan = createSignedRemediationPlan(
+      {
+        targetId: PVE_TARGET.id,
+        action: 'update-memory',
+        resourceId: 'hv/qemu/105',
+        findingIds: [],
+        tags: [],
+        guest: { node: 'hv', kind: 'qemu', vmid: 105 },
+        method: 'PUT',
+        endpoint: '/api2/json/nodes/hv/qemu/105/config',
+        body: { memory: 4096 },
+      },
+      PLAN_SECRET,
+      nowMs
+    );
+    const cfgDirectCb = createLiveSafeModeCallbacks({
+      target: PVE_TARGET,
+      clientPool: new TargetClientPool({
+        env: { PVE_PROD_TOKEN: 'dummy-pve-token' },
+        clientOptions: { fetchFn: directErrFetch },
+      }),
+      plan: cfgDirectPlan,
+      params: {},
+      plannedBody: { memory: 4096 },
+      pollOptions,
+    });
+    const cfgDirectSnap = await cfgDirectCb.takePreSnapshot();
+    expect(cfgDirectSnap).toMatch(/^cfg_pre_/);
+    expect(cfgDirectCb.getPreSnapshotWarnings?.()).toEqual([
+      'snapshot_fallback: "config_only_storage_unsupported"',
+    ]);
+
     const fwPlan = createSignedRemediationPlan(
       {
         targetId: PVE_TARGET.id,
@@ -523,9 +562,7 @@ describe('REQ-090 (BUG-02): Safe Mode v2 reactive config-only fallback & mutated
     });
     const fwSnap = await fwCb.takePreSnapshot();
     expect(fwSnap).toMatch(/^cfg_pre_/);
-    expect(fwCb.getPreSnapshotWarnings?.()).toEqual([
-      'snapshot_fallback: "config_only_storage_unsupported"',
-    ]);
+    expect(fwCb.getPreSnapshotWarnings?.()).toEqual(['snapshot_mode: "config_only_firewall"']);
 
     // 6. executeSafeModePlan handles empty getPreSnapshotWarnings cleanly
     const plainCb: SafeModeCallbacks = {

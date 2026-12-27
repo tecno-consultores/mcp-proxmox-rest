@@ -4,7 +4,7 @@
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
-import { hasControlCharacters, redactUnknown } from '../security/redactor.js';
+import { redactUnknown } from '../security/redactor.js';
 import { asRecord } from '../util/coerce.js';
 import {
   captureFirewallRulesSnapshot,
@@ -17,6 +17,7 @@ import {
 import type { TargetClientPool } from './liveCollector.js';
 import type { ProxmoxRestClient } from './restClient.js';
 import {
+  assertSafeMutationEndpoint,
   computeBodySha256,
   type SafeModeCallbacks,
   type SignedGuestTarget,
@@ -79,70 +80,6 @@ function resolveCuratedMutation(
   return undefined;
 }
 
-const MUTATION_FORBIDDEN_TOKENS: readonly string[] = Object.freeze(['..', '\\', '//', '?', '#']);
-
-const FORBIDDEN_MUTATION_SEGMENTS: readonly RegExp[] = Object.freeze([
-  /\/access\/(ticket|password|tfa|users|acl|roles|openid|groups|domains)/i,
-  /\/(vncproxy|spiceproxy|termproxy|shell|agent\/exec|agent\/file-write|agent\/set-user-password)/i,
-  /\/disks\/wipedisk/i,
-  /\/nodes\/[^/]+\/status$/i,
-]);
-
-function decodeEndpointThreeTimes(raw: string): string {
-  let current = raw;
-  for (let i = 0; i < 3; i += 1) {
-    try {
-      const next = decodeURIComponent(current);
-      if (next === current) {
-        return current;
-      }
-      current = next;
-    } catch {
-      throw new ProxmoxSecurityError(
-        'INVALID_CONFIG',
-        'Malformed percent-encoding in Safe Mode mutation endpoint.',
-        EXIT_GUARDRAIL
-      );
-    }
-  }
-  return current;
-}
-
-function hasUnsafeEndpointChars(trimmed: string, decoded: string): boolean {
-  return (
-    hasControlCharacters(trimmed) ||
-    hasControlCharacters(decoded) ||
-    MUTATION_FORBIDDEN_TOKENS.some((t) => decoded.includes(t))
-  );
-}
-
-function assertValidApiEndpoint(endpoint: string): string {
-  const trimmed = endpoint.trim();
-  const decoded = decodeEndpointThreeTimes(trimmed).normalize('NFKC');
-  if (hasUnsafeEndpointChars(trimmed, decoded)) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist (forbidden characters).`,
-      EXIT_GUARDRAIL
-    );
-  }
-  if (!decoded.startsWith('/api2/json/')) {
-    throw new ProxmoxSecurityError(
-      'INVALID_CONFIG',
-      `Safe Mode mutation endpoint '${trimmed}' must start with '/api2/json/'.`,
-      EXIT_CONFIG
-    );
-  }
-  if (FORBIDDEN_MUTATION_SEGMENTS.some((re) => re.test(decoded))) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      `Safe Mode mutation endpoint '${trimmed}' is blocked by security denylist.`,
-      EXIT_GUARDRAIL
-    );
-  }
-  return decoded;
-}
-
 function assertMatchesSignedPlan(
   plan: SignedRemediationPlan,
   resolved: ResolvedMutationAction
@@ -163,6 +100,8 @@ const SNAPSHOT_UNSUPPORTED_RE =
   /snapshot feature is not available|does not support snapshots|snapshots? (?:are|is) not supported/i;
 
 const CONFIG_ONLY_SNAPSHOT_WARNING = 'snapshot_fallback: "config_only_storage_unsupported"';
+const FIREWALL_CONFIG_SNAPSHOT_WARNING = 'snapshot_mode: "config_only_firewall"';
+const CLUSTER_VOLATILE_KEYS: ReadonlySet<string> = new Set(['digest']);
 
 function resolveEffectiveMethod(rawMethod: unknown, fallback: 'POST' | 'PUT'): 'POST' | 'PUT' {
   if (rawMethod === undefined) {
@@ -182,41 +121,95 @@ function resolveEffectiveBody(
   return plannedBody ?? curated?.body ?? {};
 }
 
+function resolveAllowedVerifyEndpoint(
+  plan: SignedRemediationPlan,
+  safeEp: string,
+  curated: ResolvedMutationAction | undefined
+): string {
+  return plan.verifyEndpoint ?? curated?.verifyEndpoint ?? safeEp;
+}
+
 function resolveVerifyEndpoint(
+  plan: SignedRemediationPlan,
   safeEp: string,
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): string {
+  const allowed = resolveAllowedVerifyEndpoint(plan, safeEp, curated);
   const rawVerify = asString(params.verify_endpoint);
-  if (rawVerify !== '') {
-    return assertValidApiEndpoint(rawVerify);
+  if (rawVerify === '') {
+    return allowed;
   }
-  return curated?.verifyEndpoint ?? safeEp;
+  const safeVerify = assertSafeMutationEndpoint(rawVerify);
+  if (safeVerify !== allowed) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Unsigned apply-time verify_endpoint override ('${safeVerify}') does not match signed plan endpoint.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return safeVerify;
+}
+
+function assertSignedVerifyFieldMatches(
+  signedField: string | undefined,
+  paramField: string | undefined
+): void {
+  if (signedField !== undefined && paramField !== undefined && paramField !== signedField) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Apply-time verify_field ('${paramField}') does not match signed plan verify_field.`,
+      EXIT_GUARDRAIL
+    );
+  }
 }
 
 function resolveVerifyField(
+  plan: SignedRemediationPlan,
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): string | undefined {
-  return typeof params.verify_field === 'string' ? params.verify_field : curated?.verifyField;
+  const paramField = typeof params.verify_field === 'string' ? params.verify_field : undefined;
+  assertSignedVerifyFieldMatches(plan.verifyField, paramField);
+  return plan.verifyField ?? paramField ?? curated?.verifyField;
+}
+
+function assertSignedVerifyExpectedMatches(signedExpected: unknown, paramExpected: unknown): void {
+  if (
+    signedExpected !== undefined &&
+    paramExpected !== undefined &&
+    JSON.stringify(paramExpected) !== JSON.stringify(signedExpected)
+  ) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Apply-time verify_expected does not match signed plan verify_expected.',
+      EXIT_GUARDRAIL
+    );
+  }
 }
 
 function resolveVerifyExpected(
+  plan: SignedRemediationPlan,
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): unknown {
+  assertSignedVerifyExpectedMatches(plan.verifyExpected, params.verify_expected);
+  if (plan.verifyExpected !== undefined) {
+    return plan.verifyExpected;
+  }
   return params.verify_expected !== undefined ? params.verify_expected : curated?.verifyExpected;
 }
 
 function resolveVerifyConfig(
+  plan: SignedRemediationPlan,
   safeEp: string,
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): Pick<ResolvedMutationAction, 'verifyEndpoint' | 'verifyField' | 'verifyExpected'> {
-  const verifyField = resolveVerifyField(params, curated);
-  const verifyExpected = resolveVerifyExpected(params, curated);
+  const verifyField = resolveVerifyField(plan, params, curated);
+  const verifyExpected = resolveVerifyExpected(plan, params, curated);
   return {
-    verifyEndpoint: resolveVerifyEndpoint(safeEp, params, curated),
+    verifyEndpoint: resolveVerifyEndpoint(plan, safeEp, params, curated),
     ...(verifyField !== undefined ? { verifyField } : {}),
     ...(verifyExpected !== undefined ? { verifyExpected } : {}),
   };
@@ -228,12 +221,12 @@ function buildResolvedMutationAction(
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): ResolvedMutationAction {
-  const safeEp = assertValidApiEndpoint(rawEndpoint);
+  const safeEp = assertSafeMutationEndpoint(rawEndpoint);
   return {
     method: resolveEffectiveMethod(params.method, curated?.method ?? plan.method),
     endpoint: safeEp,
     body: {},
-    ...resolveVerifyConfig(safeEp, params, curated),
+    ...resolveVerifyConfig(plan, safeEp, params, curated),
   };
 }
 
@@ -333,7 +326,8 @@ function pickMutatedPreviousConfig(
 async function captureConfigOnlyFallback(
   client: ProxmoxRestClient,
   action: ResolvedMutationAction,
-  snapName: string
+  snapName: string,
+  warning = CONFIG_ONLY_SNAPSHOT_WARNING
 ): Promise<PreSnapshotCapture> {
   if (isFirewallRulesPost(action.method, action.endpoint)) {
     const previousRules = await captureFirewallRulesSnapshot(client, action.endpoint);
@@ -341,18 +335,18 @@ async function captureConfigOnlyFallback(
       snapshotId: `cfg_${snapName}`,
       previousConfig: {},
       previousRules,
-      warnings: [CONFIG_ONLY_SNAPSHOT_WARNING],
+      warnings: [warning],
     };
   }
   const existing = await client.getJson(action.endpoint);
   const currentConfig = asRecord(asRecord(existing).data);
   const excludeKeys = isFirewallRuleItemPut(action.method, action.endpoint)
     ? VOLATILE_RULE_KEYS
-    : undefined;
+    : CLUSTER_VOLATILE_KEYS;
   return {
     snapshotId: `cfg_${snapName}`,
     previousConfig: pickMutatedPreviousConfig(currentConfig, action.body, excludeKeys),
-    warnings: [CONFIG_ONLY_SNAPSHOT_WARNING],
+    warnings: [warning],
   };
 }
 
@@ -413,6 +407,25 @@ function canDegradeSnapshotError(action: ResolvedMutationAction, err: unknown): 
   return isFallbackEligibleAction(action) && isSnapshotUnsupportedError(err);
 }
 
+function isGuestFirewallEndpoint(endpoint: string): boolean {
+  return endpoint.includes('/firewall/');
+}
+
+function captureGuestFirewallSnapshot(
+  client: ProxmoxRestClient,
+  action: ResolvedMutationAction,
+  snapName: string
+): Promise<PreSnapshotCapture> {
+  if (!isFallbackEligibleAction(action)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode firewall mutation '${action.method} ${action.endpoint}' is not eligible for config-only rollback (moveto/unsupported operation blocked).`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return captureConfigOnlyFallback(client, action, snapName, FIREWALL_CONFIG_SNAPSHOT_WARNING);
+}
+
 async function tryGuestSnapshotWithFallback(
   client: ProxmoxRestClient,
   guest: SignedGuestTarget,
@@ -420,6 +433,9 @@ async function tryGuestSnapshotWithFallback(
   ctx: LiveSafeModeContext
 ): Promise<PreSnapshotCapture> {
   const snapName = buildSnapName(ctx.plan.planId);
+  if (isGuestFirewallEndpoint(action.endpoint)) {
+    return captureGuestFirewallSnapshot(client, action, snapName);
+  }
   if (await shouldSkipSnapshotProactively(client, guest, action)) {
     return captureConfigOnlyFallback(client, action, snapName);
   }
@@ -430,6 +446,28 @@ async function tryGuestSnapshotWithFallback(
       return captureConfigOnlyFallback(client, action, snapName);
     }
     throw err;
+  }
+}
+
+async function captureClusterOrNodeConfigSnapshot(
+  client: ProxmoxRestClient,
+  action: ResolvedMutationAction,
+  snapName: string
+): Promise<PreSnapshotCapture> {
+  try {
+    const existing = await client.getJson(action.endpoint);
+    const currentConfig = asRecord(asRecord(existing).data);
+    return {
+      snapshotId: `cfg_${snapName}`,
+      previousConfig: pickMutatedPreviousConfig(currentConfig, action.body, CLUSTER_VOLATILE_KEYS),
+      warnings: [],
+    };
+  } catch {
+    return {
+      snapshotId: `cfg_failed_${snapName}`,
+      previousConfig: {},
+      warnings: ['Pre-snapshot GET failed; automatic config rollback unavailable (fail closed).'],
+    };
   }
 }
 
@@ -448,12 +486,7 @@ async function takeGuestOrConfigSnapshot(
     );
     return tryGuestSnapshotWithFallback(client, guest, action, ctx);
   }
-  const existing = await client.getJson(action.endpoint).catch(() => ({ data: {} }));
-  return {
-    snapshotId: `cfg_${snapName}`,
-    previousConfig: asRecord(asRecord(existing).data),
-    warnings: [],
-  };
+  return captureClusterOrNodeConfigSnapshot(client, action, snapName);
 }
 
 async function executeResolvedMutation(
@@ -534,13 +567,22 @@ async function verifyConfigRollbackState(
   }
 }
 
+function hasRollbackPayload(
+  previousConfig: Readonly<Record<string, unknown>>,
+  addedKeys: readonly string[]
+): boolean {
+  return Object.keys(previousConfig).length > 0 || addedKeys.length > 0;
+}
+
 async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
+  if (spec.snapshotId.startsWith('cfg_failed_')) {
+    return false;
+  }
   const excludeKeys = isFirewallRuleItemPut(spec.action.method, spec.action.endpoint)
     ? VOLATILE_RULE_KEYS
-    : undefined;
+    : CLUSTER_VOLATILE_KEYS;
   const addedKeys = computeAddedMutationKeys(spec.action.body, spec.previousConfig, excludeKeys);
-  const hasPrevious = Object.keys(spec.previousConfig).length > 0;
-  if (!hasPrevious && addedKeys.length === 0) {
+  if (!hasRollbackPayload(spec.previousConfig, addedKeys)) {
     return false;
   }
   const restorePayload: Record<string, unknown> = {

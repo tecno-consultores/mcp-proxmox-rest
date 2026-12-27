@@ -46,6 +46,7 @@ services:
     container_name: mcp-proxmox-rest-e2e
     user: '${PROXMOX_UID:-10001}:${PROXMOX_GID:-10001}'
     restart: 'no'
+    env_file: !override []
     depends_on:
       proxmox-replay:
         condition: service_healthy

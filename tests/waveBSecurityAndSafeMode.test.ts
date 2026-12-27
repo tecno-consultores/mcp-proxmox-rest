@@ -894,10 +894,14 @@ tokens:
     const pPort = (proxySrv.address() as AddressInfo).port;
     try {
       const okXff = await httpReq(pPort, 'GET', '/healthz', {
-        'x-forwarded-for': '10.20.0.5, 192.168.1.1',
+        'x-forwarded-for': '192.168.1.1, 10.20.0.5',
       });
       expect(okXff.status).toBe(200);
       expect(okXff.headers['strict-transport-security']).toContain('max-age=');
+      const spoofedLeftmostXff = await httpReq(pPort, 'GET', '/healthz', {
+        'x-forwarded-for': '10.20.0.5, 192.168.1.1',
+      });
+      expect(spoofedLeftmostXff.status).toBe(403);
       const blockedXff = await httpReq(pPort, 'GET', '/healthz', {
         'x-forwarded-for': '10.99.0.1',
       });

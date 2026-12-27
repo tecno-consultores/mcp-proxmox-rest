@@ -529,8 +529,22 @@ describe('v2.0.0 Mutation Kill Pass 2 — Fast In-Memory Core (RO, Mutations, Wa
     ).rejects.toMatchObject({
       code: 'PERMISSION_DENIED',
     });
-    // Valid fresh dry-run (blank end timestamp allowed) succeeds once, then replay blocked, then pruned after 15m
+    // Blank end/created timestamp fails closed (REQ-103)
     semTaskOverride = { id: 77, template_id: 10, status: 'success', dry_run: true, end: '' };
+    await expect(
+      sem.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 77 })
+    ).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+    // Valid fresh dry-run (created fallback when end is blank) succeeds once, then replay blocked, then pruned after 15m
+    semTaskOverride = {
+      id: 77,
+      template_id: 10,
+      status: 'success',
+      dry_run: true,
+      end: '',
+      created: new Date(nowMs - 1_000).toISOString(),
+    };
     const receipt = await sem.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 77 });
     expect(receipt.taskId).toBe(78);
     await expect(
@@ -539,6 +553,13 @@ describe('v2.0.0 Mutation Kill Pass 2 — Fast In-Memory Core (RO, Mutations, Wa
       code: 'PERMISSION_DENIED',
     });
     semNow = nowMs + 16 * 60_000;
+    semTaskOverride = {
+      id: 77,
+      template_id: 10,
+      status: 'success',
+      dry_run: true,
+      end: new Date(semNow - 1_000).toISOString(),
+    };
     const receiptAfterPrune = await sem.dispatchTemplate({
       templateId: 10,
       mode: 'apply',

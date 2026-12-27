@@ -516,7 +516,13 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
           status: 200,
           ok: true,
           text: async () =>
-            JSON.stringify({ id: 501, template_id: 10, status: 'success', dry_run: true }),
+            JSON.stringify({
+              id: 501,
+              template_id: 10,
+              status: 'success',
+              dry_run: true,
+              end: new Date().toISOString(),
+            }),
         };
       }
       if (url.includes('project/999')) {
@@ -580,6 +586,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
       body: JSON.stringify({
         template_id: 10,
         dry_run: true,
+        params: { dry_run: true },
         message: 'mcp-proxmox-rest (check)',
       }),
     });
@@ -596,6 +603,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
     expect(JSON.parse(calls[3]!.body!)).toEqual({
       template_id: 10,
       dry_run: false,
+      params: { dry_run: false },
       message: 'Approved apply',
     });
 

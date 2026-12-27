@@ -54,14 +54,41 @@ const STRING_SECRET_PATTERNS: readonly RegExp[] = Object.freeze([
   /PBSAPIToken=[^\s"',;]+/gi,
   /PDMAPIToken=[^\s"',;]+/gi,
   /PVEAuthCookie=[^\s"',;]+/gi,
+  /PBSAuthCookie=[^\s"',;]+/gi,
+  /PDMAuthCookie=[^\s"',;]+/gi,
   /CSRFPreventionToken[:=]\s*[^\s"',;]+/gi,
   /\bBearer\s+[a-z0-9._~+/=-]+/gi,
   /\bBasic\s+[a-z0-9+/=]{8,}/gi,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /([?&](?:token|ticket)=)[^&\s"',;]+/gi,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /\b(?:password|passwd|secret|token_secret|api_key)\s*[:=]\s*[^\s"',;]+/gi,
+  /(:\/\/)[^/\s:@]+:[^/\s@]+(?=@)/g,
+  /([?&](?:token|ticket|api_key|apikey|secret|password|access_token|auth)=)[^&\s"',;]+/gi,
+  /(["']?(?:password|passwd|secret|token_secret|api_key)["']?\s*[:=]\s*["']?)[^\s"',;}\]]+/gi,
 ]);
+
+const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
+const PEM_END_RE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
+
+function findPemEndIndex(input: string, searchFrom: number): number {
+  PEM_END_RE.lastIndex = searchFrom;
+  const endMatch = PEM_END_RE.exec(input);
+  return endMatch === null ? input.length : endMatch.index + endMatch[0].length;
+}
+
+function redactPemPrivateKeys(input: string): string {
+  if (!input.includes('PRIVATE KEY-----')) {
+    return input;
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  PEM_BEGIN_RE.lastIndex = 0;
+  for (let m = PEM_BEGIN_RE.exec(input); m !== null; m = PEM_BEGIN_RE.exec(input)) {
+    parts.push(input.slice(cursor, m.index), REDACTED_MARKER);
+    cursor = findPemEndIndex(input, m.index + m[0].length);
+    PEM_BEGIN_RE.lastIndex = cursor;
+  }
+  parts.push(input.slice(cursor));
+  return parts.join('');
+}
 
 export function hasControlCharacters(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -85,7 +112,7 @@ export function isSensitiveKey(key: string): boolean {
 }
 
 export function redactString(input: string): string {
-  let output = input;
+  let output = redactPemPrivateKeys(input);
   for (const pattern of STRING_SECRET_PATTERNS) {
     output = output.replace(pattern, (match, group1?: string) =>
       typeof group1 === 'string' && match.startsWith(group1)
@@ -101,11 +128,15 @@ function redactObject(record: Record<string, unknown>, seen: WeakSet<object>): u
     return '[CIRCULAR]';
   }
   seen.add(record);
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    result[key] = isSensitiveKey(key) ? REDACTED_MARKER : redactValue(value, seen);
+  try {
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) {
+      result[key] = isSensitiveKey(key) ? REDACTED_MARKER : redactValue(value, seen);
+    }
+    return result;
+  } finally {
+    seen.delete(record);
   }
-  return result;
 }
 
 function redactArray(items: readonly unknown[], seen: WeakSet<object>): unknown {
@@ -113,7 +144,11 @@ function redactArray(items: readonly unknown[], seen: WeakSet<object>): unknown 
     return '[CIRCULAR]';
   }
   seen.add(items);
-  return items.map((item) => redactValue(item, seen));
+  try {
+    return items.map((item) => redactValue(item, seen));
+  } finally {
+    seen.delete(items);
+  }
 }
 
 function redactSpecialObject(value: object, seen: WeakSet<object>): unknown {

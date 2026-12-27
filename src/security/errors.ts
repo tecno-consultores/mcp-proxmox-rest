@@ -18,6 +18,7 @@ export type SecurityErrorCode =
   | 'INVALID_CONFIG'
   | 'CIRCUIT_OPEN'
   | 'UPID_TIMEOUT'
+  | 'UPID_POLL_ERROR'
   | 'APPROVAL_UNAVAILABLE'
   | 'TRANSPORT_ERROR';
 

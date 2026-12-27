@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { FleetTarget } from '../config/inventory.js';
+import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { hasControlCharacters } from '../security/redactor.js';
 
 export interface CuratedSemaphorePlaybook {
   readonly id: string;
@@ -103,10 +105,35 @@ export function selectCuratedPlaybooks(
   return matched.length > 0 ? matched : CURATED_SEMAPHORE_PLAYBOOKS;
 }
 
+const SAFE_YAML_TOKEN_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
+
+function assertSafeRemediationToken(value: string, label: string): void {
+  if (hasControlCharacters(value) || !SAFE_YAML_TOKEN_RE.test(value)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Unsafe characters in ${label}; only [A-Za-z0-9._:/-] (1..64 chars) are permitted.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function assertSafeRemediationInputs(
+  targets: readonly FleetTarget[],
+  findingIds: readonly string[]
+): void {
+  for (const target of targets) {
+    assertSafeRemediationToken(target.id, 'target.id');
+  }
+  for (const fid of findingIds) {
+    assertSafeRemediationToken(fid, 'finding_id');
+  }
+}
+
 export function generateRemediationBundle(
   targets: readonly FleetTarget[],
   findingIds: readonly string[]
 ): RemediationBundle {
+  assertSafeRemediationInputs(targets, findingIds);
   const hostLines = targets.map((t) => {
     const rawHost = new URL(t.host).hostname;
     const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;

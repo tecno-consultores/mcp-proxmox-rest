@@ -24,6 +24,17 @@ QA_GID="$(id -g)"
 DRY_RUN=false
 PUBLISH_REGISTRY=false
 REGISTRY_ONLY=false
+TMP_SECRET_DIRS=()
+
+cleanup_secret_dirs() {
+  local dir
+  for dir in "${TMP_SECRET_DIRS[@]+"${TMP_SECRET_DIRS[@]}"}"; do
+    if [[ -n "${dir}" && -d "${dir}" ]]; then
+      rm -rf "${dir}"
+    fi
+  done
+}
+trap cleanup_secret_dirs EXIT
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -62,6 +73,7 @@ read_env_key_safely() {
     return 0
   fi
   val="${line#*=}"
+  val="${val%$'\r'}"
   val="${val%\"}"
   val="${val#\"}"
   val="${val%\'}"
@@ -119,7 +131,7 @@ publish_npm() {
   local auth_dir
   auth_dir="$(mktemp -d /tmp/mcp-proxmox-npm.XXXXXX)"
   chmod 700 "${auth_dir}"
-  trap 'rm -rf "${auth_dir}"' RETURN
+  TMP_SECRET_DIRS+=("${auth_dir}")
   (
     umask 077
     printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "${NPM_TOKEN}" > "${auth_dir}/.npmrc"
@@ -163,7 +175,7 @@ publish_mcp_registry() {
   fi
   auth_dir="$(mktemp -d /tmp/mcp-proxmox-reg.XXXXXX)"
   chmod 700 "${auth_dir}"
-  trap 'rm -rf "${auth_dir}"' RETURN
+  TMP_SECRET_DIRS+=("${auth_dir}")
   (
     umask 077
     printf '%s' "${MCP_GITHUB_TOKEN:-}" > "${auth_dir}/gh.token"
@@ -180,7 +192,9 @@ publish_mcp_registry() {
 }
 
 load_publish_tokens
-"${REPO_ROOT}/scripts/qa.sh" build
+if [[ "${REGISTRY_ONLY}" != "true" || ! -f "${REPO_ROOT}/dist/cli.js" ]]; then
+  "${REPO_ROOT}/scripts/qa.sh" build
+fi
 verify_manifest_parity
 
 if [[ "${REGISTRY_ONLY}" != "true" ]]; then

@@ -6,6 +6,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import * as path from 'node:path';
+import * as tls from 'node:tls';
 
 const ALLOWED_KINDS = new Set(['pve', 'pbs', 'pdm']);
 const AUTH_PREFIX = Object.freeze({
@@ -25,51 +26,82 @@ function normalizeFingerprint(raw) {
     .replaceAll(/[^0-9A-F]/g, '');
 }
 
-function readTokenFile(tokenPath) {
+function readTokenFile(tokenPath, kind) {
   const raw = fs.readFileSync(tokenPath, 'utf8').trim();
-  if (!raw.includes('=')) {
+  const sep = kind === 'pve' ? '=' : ':';
+  if (!raw.includes(sep)) {
     throw new Error(
-      'Token file must contain a single line formatted as "<token_id>=<token_secret>".'
+      `Token file for '${kind}' must contain a single line formatted as "<token_id>${sep}<token_secret>".`
     );
   }
   return raw;
 }
 
+function createPinnedHttpsAgent(expectedFingerprint) {
+  const agent = new https.Agent({ keepAlive: false, maxCachedSessions: 0 });
+  agent.createConnection = (options) => {
+    const socket = tls.connect({
+      ...options,
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: false,
+      maxCachedSessions: 0,
+    });
+    // Registered BEFORE https.request attaches its listener, so mismatch destroys socket
+    // before any HTTP request line or Authorization header bytes are written.
+    socket.once('secureConnect', () => {
+      const peer =
+        typeof socket.getPeerCertificate === 'function' ? socket.getPeerCertificate() : {};
+      const actual = normalizeFingerprint(peer?.fingerprint256 ?? '');
+      if (actual === '' || actual !== expectedFingerprint) {
+        socket.destroy(new Error('TLS certificate SHA-256 fingerprint mismatch.'));
+      }
+    });
+    return socket;
+  };
+  return agent;
+}
+
 function getRaw(baseUrl, relPath, authHeader, tlsConfig) {
   const targetUrl = new URL(relPath, baseUrl);
   return new Promise((resolve, reject) => {
-    const req = https.request(
-      targetUrl,
-      {
-        method: 'GET',
-        headers: {
-          ...(authHeader ? { Authorization: authHeader } : {}),
-          Accept: 'application/json, text/javascript, */*;q=0.1',
-          'User-Agent': 'mcp-proxmox-rest-capture/2.0.0',
-        },
-        timeout: REQUEST_TIMEOUT_MS,
-        rejectUnauthorized: tlsConfig.rejectUnauthorized,
-        checkServerIdentity: tlsConfig.expectedFingerprint
-          ? (_host, cert) => {
-              const actual = normalizeFingerprint(cert.fingerprint256 ?? '');
-              if (actual !== tlsConfig.expectedFingerprint) {
-                return new Error('TLS certificate SHA-256 fingerprint mismatch.');
-              }
-              return undefined;
-            }
-          : undefined,
+    let settled = false;
+    const failOnce = (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    const reqOptions = {
+      method: 'GET',
+      headers: {
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        Accept: 'application/json, text/javascript, */*;q=0.1',
+        'User-Agent': 'mcp-proxmox-rest-capture/2.3.2',
       },
-      (res) => {
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => {
+      timeout: REQUEST_TIMEOUT_MS,
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: tlsConfig.rejectUnauthorized,
+      agent: tlsConfig.expectedFingerprint
+        ? createPinnedHttpsAgent(tlsConfig.expectedFingerprint)
+        : false,
+    };
+    const req = https.request(targetUrl, reqOptions, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        if (!settled) {
+          settled = true;
           const body = Buffer.concat(chunks).toString('utf8');
           resolve({ status: res.statusCode ?? 0, body });
-        });
-      }
-    );
-    req.on('timeout', () => req.destroy(new Error(`Timeout after ${REQUEST_TIMEOUT_MS}ms`)));
-    req.on('error', reject);
+        }
+      });
+    });
+    req.on('timeout', () => {
+      const err = new Error(`Timeout after ${REQUEST_TIMEOUT_MS}ms`);
+      req.destroy(err);
+      failOnce(err);
+    });
+    req.on('error', failOnce);
     req.end();
   });
 }
@@ -116,10 +148,14 @@ async function captureEndpoint(state, apiPath, includeAuth = true) {
     });
     return entry;
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/fingerprint mismatch/i.test(message)) {
+      throw err;
+    }
     const entry = {
       path: apiPath,
       status: 0,
-      error: err instanceof Error ? err.message : String(err),
+      error: message,
     };
     state.captured.set(key, entry);
     return entry;
@@ -154,6 +190,7 @@ async function capturePve(state) {
     '/api2/json/cluster/firewall/options',
     '/api2/json/cluster/firewall/rules',
     '/api2/json/cluster/ha/status/current',
+    '/api2/json/cluster/notifications/targets',
     '/api2/json/cluster/tasks',
     '/api2/json/cluster/backup-info/not-backed-up',
     '/api2/json/access/users?full=1',
@@ -253,12 +290,13 @@ async function main() {
   const baseUrl = process.env.CAPTURE_BASE_URL ?? '';
   const fingerprint = process.env.CAPTURE_FINGERPRINT ?? '';
   const insecureLab = process.env.CAPTURE_INSECURE_LAB === 'true';
-  const outDir = '/out';
+  const tokenFile = process.env.CAPTURE_TOKEN_FILE || '/run/proxmox-token';
+  const outDir = process.env.CAPTURE_OUT_DIR || '/out';
 
   if (!ALLOWED_KINDS.has(kind)) {
     throw new Error(`Unsupported CAPTURE_KIND '${kind}'.`);
   }
-  const token = readTokenFile('/run/proxmox-token');
+  const token = readTokenFile(tokenFile, kind);
   const expectedFingerprint = fingerprint ? normalizeFingerprint(fingerprint) : '';
   const state = {
     kind,

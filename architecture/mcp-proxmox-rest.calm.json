@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.24",
-        "version": "2.3.1",
+        "version": "2.3.2",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-rest-architecture",
   "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
-  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.3.1 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with curated Safe Mode v2 LXC/QEMU guest provisioning & template cloning, firewall-rules snapshot fallback & deterministic rollback, zero SSH, zero external databases, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.3.2 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with curated Safe Mode v2 LXC/QEMU guest provisioning & template cloning, firewall config-only rollback, unpinned TLS hostname verification, zero SSH, zero external databases, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
   "nodes": [
     {
       "unique-id": "mcp-ai-client",
@@ -228,7 +228,7 @@
     },
     "fail-closed-readonly-and-safe-mode": {
       "enabled": true,
-      "description": "Enforce read-only default (23/28 tools) and fail-closed triple-lock Safe Mode v2 mutations with server-side PlanStore, out-of-band stderr approval code or real MCP elicitInput, signed guest target, protected-tag lock, IaC drift guard, pre-change snapshot/backup, post-fix verification, and no-rollback on UPID_TIMEOUT.",
+      "description": "Enforce read-only default (23/29 tools) and fail-closed triple-lock Safe Mode v2 mutations with server-side PlanStore, out-of-band stderr approval code or real MCP elicitInput, signed guest target, protected-tag lock, IaC drift guard, pre-change snapshot/config backup, post-fix verification, and no-rollback on UPID_TIMEOUT/UPID_POLL_ERROR.",
       "requirements": [
         {
           "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",

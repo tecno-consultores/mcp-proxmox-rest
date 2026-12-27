@@ -305,6 +305,7 @@ function resolveDirectServeArgs(args: readonly string[], isTTY: boolean): readon
 }
 
 async function dispatchDirectCommand(args: readonly string[], io: CliRuntimeIo): Promise<void> {
+  assertNoSecretCliFlags(args);
   const serveArgs = resolveDirectServeArgs(args, io.isTTY);
   if (serveArgs !== null) {
     await runDirectServe(serveArgs, io);

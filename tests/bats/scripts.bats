@@ -115,6 +115,21 @@ teardown() {
   run bash -c 'docker() { echo "Version mismatch in server.json" >&2; return 1; }; export -f docker; bash "$1" --dry-run' _ "${REPO_ROOT}/scripts/publicar-mcp.sh"
   [ "$status" -ne 0 ]
   [[ "$output" == *"Version mismatch"* ]]
+
+  # REQ-105: temp /tmp/mcp-proxmox-npm.* secret dir MUST be removed even when docker publish fails under set -e
+  run bash -c '
+    docker() {
+      if [[ "$*" == *"pnpm publish"* ]]; then return 1; fi
+      return 0
+    }
+    export -f docker
+    before="$(ls -d /tmp/mcp-proxmox-npm.* 2>/dev/null | wc -l)"
+    NPM_TOKEN="fake_test_only_npm_token" bash "$1" && rc=0 || rc=$?
+    after="$(ls -d /tmp/mcp-proxmox-npm.* 2>/dev/null | wc -l)"
+    echo "rc=${rc} before=${before} after=${after}"
+    [ "${rc}" -ne 0 ] && [ "${before}" -eq "${after}" ]
+  ' _ "${REPO_ROOT}/scripts/publicar-mcp.sh"
+  [ "$status" -eq 0 ]
 }
 
 @test "actualizar-grafos-graphify.sh --help exits 0 and rejects unknown flags" {

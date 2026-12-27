@@ -163,15 +163,31 @@ function classifyStoppedExit(
   };
 }
 
+async function fetchUpidStatusPayload(
+  client: ProxmoxRestClient,
+  statusPath: string,
+  upid: string
+): Promise<unknown> {
+  try {
+    return await client.getJson(statusPath);
+  } catch (err) {
+    const detail = redactString(err instanceof Error ? err.message : String(err));
+    throw new ProxmoxSecurityError(
+      'UPID_POLL_ERROR',
+      `Transient error polling UPID task '${upid}': ${detail}`,
+      EXIT_TRANSPORT
+    );
+  }
+}
+
 async function checkSingleUpidAttempt(
   client: ProxmoxRestClient,
   spec: UpidAttemptSpec
 ): Promise<UpidPollResult | null> {
   const encodedNode = encodeURIComponent(spec.node);
   const encodedUpid = encodeURIComponent(spec.upid);
-  const payload = await client.getJson(
-    `/api2/json/nodes/${encodedNode}/tasks/${encodedUpid}/status`
-  );
+  const statusPath = `/api2/json/nodes/${encodedNode}/tasks/${encodedUpid}/status`;
+  const payload = await fetchUpidStatusPayload(client, statusPath, spec.upid);
   const data = asRecord(asRecord(payload).data);
   if (data.status !== 'stopped') {
     return null;

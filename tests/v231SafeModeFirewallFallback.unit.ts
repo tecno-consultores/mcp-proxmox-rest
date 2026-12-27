@@ -160,7 +160,8 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     expect(receipt.verified).toBe(true);
     expect(receipt.rolledBack).toBe(false);
     expect(receipt.snapshotId).toMatch(/^cfg_pre_/);
-    expect(receipt.warnings).toContain('snapshot_fallback: "config_only_storage_unsupported"');
+    expect(receipt.warnings).toContain('snapshot_mode: "config_only_firewall"');
+    expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/snapshot'))).toBe(false);
     expect(
       calls.some(
         (c) => c.method === 'POST' && c.path === '/api2/json/nodes/hv/lxc/105/firewall/rules'
@@ -170,29 +171,26 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
 
   it('REQ-095: proactively skips POST .../snapshot when GET .../feature?feature=snapshot returns hasFeature: 0 or false (zero failed vzsnapshot tasks)', async () => {
     for (const hasFeatureValue of [0, false]) {
-      let rules: Record<string, unknown>[] = [];
       const { fetchFn, calls } = createRouteFetch({
         'GET /api2/json/nodes/hv/lxc/105/config': () =>
-          okJson({ data: { rootfs: 'local:105/vm-105-disk-0.raw,size=20G', tags: 'web' } }),
+          okJson({
+            data: { rootfs: 'local:105/vm-105-disk-0.raw,size=20G', memory: 2048, tags: 'web' },
+          }),
         'GET /api2/json/nodes/hv/lxc/105/feature?feature=snapshot': () =>
           okJson({ data: { hasFeature: hasFeatureValue } }),
-        'GET /api2/json/nodes/hv/lxc/105/firewall/rules': () => okJson({ data: cloneRules(rules) }),
-        'POST /api2/json/nodes/hv/lxc/105/firewall/rules': (_m, _p, body) => {
-          rules = [{ ...body, digest: DIGEST_POST }, ...rules];
-          return okJson({ data: null });
-        },
+        'PUT /api2/json/nodes/hv/lxc/105/config': () => okJson({ data: null }),
       });
-      const plannedBody = { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '443', enable: 1 };
+      const plannedBody = { memory: 4096 };
       const plan = createSignedRemediationPlan(
         {
           targetId: PVE_TARGET.id,
-          action: 'add-https-rule',
+          action: 'update-lxc-memory',
           resourceId: 'hv/lxc/105',
           findingIds: [],
           tags: [],
           guest: { node: 'hv', kind: 'lxc', vmid: 105 },
-          method: 'POST',
-          endpoint: '/api2/json/nodes/hv/lxc/105/firewall/rules',
+          method: 'PUT',
+          endpoint: '/api2/json/nodes/hv/lxc/105/config',
           body: plannedBody,
         },
         PLAN_SECRET,
@@ -219,30 +217,29 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     }
   });
 
-  it('REQ-095: uses native snapshot when GET .../feature?feature=snapshot returns hasFeature: 1', async () => {
+  it('REQ-095: uses native snapshot when GET .../feature?feature=snapshot returns hasFeature: 1 on guest config PUT', async () => {
     const { fetchFn, calls } = createRouteFetch({
       'GET /api2/json/nodes/hv/lxc/105/config': () =>
-        okJson({ data: { rootfs: 'local-zfs:subvol-105-disk-0,size=20G' } }),
+        okJson({ data: { rootfs: 'local-zfs:subvol-105-disk-0,size=20G', memory: 2048 } }),
       'GET /api2/json/nodes/hv/lxc/105/feature?feature=snapshot': () =>
         okJson({ data: { hasFeature: 1 } }),
       'POST /api2/json/nodes/hv/lxc/105/snapshot': () =>
         okJson({ data: 'UPID:hv:1:2:3:vzsnapshot:105:tok:' }),
       'GET /api2/json/nodes/hv/tasks/UPID%3Ahv%3A1%3A2%3A3%3Avzsnapshot%3A105%3Atok%3A/status':
         () => okJson({ data: { status: 'stopped', exitstatus: 'OK' } }),
-      'POST /api2/json/nodes/hv/lxc/105/firewall/rules': () => okJson({ data: null }),
-      'GET /api2/json/nodes/hv/lxc/105/firewall/rules': () => okJson({ data: [] }),
+      'PUT /api2/json/nodes/hv/lxc/105/config': () => okJson({ data: null }),
     });
-    const plannedBody = { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '80', enable: 1 };
+    const plannedBody = { memory: 4096 };
     const plan = createSignedRemediationPlan(
       {
         targetId: PVE_TARGET.id,
-        action: 'add-http-rule',
+        action: 'update-lxc-memory',
         resourceId: 'hv/lxc/105',
         findingIds: [],
         tags: [],
         guest: { node: 'hv', kind: 'lxc', vmid: 105 },
-        method: 'POST',
-        endpoint: '/api2/json/nodes/hv/lxc/105/firewall/rules',
+        method: 'PUT',
+        endpoint: '/api2/json/nodes/hv/lxc/105/config',
         body: plannedBody,
       },
       PLAN_SECRET,
@@ -352,7 +349,7 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     expect(receipt.verified).toBe(false);
     expect(receipt.rolledBack).toBe(true);
     expect(receipt.snapshotId).toMatch(/^cfg_pre_/);
-    expect(receipt.warnings).toContain('snapshot_fallback: "config_only_storage_unsupported"');
+    expect(receipt.warnings).toContain('snapshot_mode: "config_only_firewall"');
     expect(
       calls.some(
         (c) =>
@@ -818,7 +815,7 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     expect(receipt.applied).toBe(false);
     expect(receipt.rolledBack).toBe(true);
     expect(receipt.snapshotId).toMatch(/^cfg_pre_/);
-    expect(receipt.warnings).toContain('snapshot_fallback: "config_only_storage_unsupported"');
+    expect(receipt.warnings).toContain('snapshot_mode: "config_only_firewall"');
     const rollbackPut = putBodies[1];
     expect(rollbackPut).toEqual({ dport: '80', delete: 'comment' });
     expect(rollbackPut).not.toHaveProperty('digest');
@@ -886,22 +883,74 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     expect(receipt.applied).toBe(true);
     expect(receipt.verified).toBe(true);
     expect(receipt.snapshotId).toMatch(/^cfg_pre_/);
-    expect(receipt.warnings).toContain('snapshot_fallback: "config_only_storage_unsupported"');
-    expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/snapshot'))).toBe(true);
-  });
+    expect(receipt.warnings).toContain('snapshot_mode: "config_only_firewall"');
+    expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/snapshot'))).toBe(false);
 
-  it('REQ-095 & REQ-097: preserves FAIL_CLOSED on protected tags, 401/403 (on /feature or /snapshot), UPID_TIMEOUT, moveto, and non-eligible endpoints', async () => {
-    const fwRuleBody = { type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '8080', enable: 1 };
-    const fwRulePlan = createSignedRemediationPlan(
+    // Also verify reactive 404 /feature fall-through -> SNAPSHOT_UNSUPPORTED_RE fallback on guest config PUT
+    let cfgMem = 2048;
+    const cfgReactive = createRouteFetch({
+      'GET /api2/json/nodes/hv/lxc/105/config': () => okJson({ data: { memory: cfgMem } }),
+      'GET /api2/json/nodes/hv/lxc/105/feature?feature=snapshot': () =>
+        okJson({ message: 'not found' }, 404),
+      'POST /api2/json/nodes/hv/lxc/105/snapshot': () =>
+        okJson({ data: 'UPID:hv:1:2:3:vzsnapshot:105:tok:' }),
+      'GET /api2/json/nodes/hv/tasks/UPID%3Ahv%3A1%3A2%3A3%3Avzsnapshot%3A105%3Atok%3A/status':
+        () =>
+          okJson({
+            data: { status: 'stopped', exitstatus: 'snapshot feature is not available' },
+          }),
+      'PUT /api2/json/nodes/hv/lxc/105/config': (_m, _p, b) => {
+        cfgMem = Number(b.memory);
+        return okJson({ data: null });
+      },
+    });
+    const cfgPlan = createSignedRemediationPlan(
       {
         targetId: PVE_TARGET.id,
-        action: 'add-fw-rule',
+        action: 'update-lxc-memory-reactive',
         resourceId: 'hv/lxc/105',
         findingIds: [],
         tags: [],
         guest: { node: 'hv', kind: 'lxc', vmid: 105 },
-        method: 'POST',
-        endpoint: '/api2/json/nodes/hv/lxc/105/firewall/rules',
+        method: 'PUT',
+        endpoint: '/api2/json/nodes/hv/lxc/105/config',
+        body: { memory: 4096 },
+      },
+      PLAN_SECRET,
+      NOW_MS
+    );
+    const cfgReceipt = await executeSafeModePlan(
+      cfgPlan,
+      PLAN_SECRET,
+      { approvalMode: 'auto', nowMs: NOW_MS },
+      createLiveSafeModeCallbacks({
+        target: PVE_TARGET,
+        clientPool: makePool(cfgReactive.fetchFn),
+        plan: cfgPlan,
+        params: { verify_field: 'memory', verify_expected: 4096 },
+        plannedBody: { memory: 4096 },
+        pollOptions: POLL_OPTS,
+      })
+    );
+    expect(cfgReceipt.applied).toBe(true);
+    expect(cfgReceipt.warnings).toContain('snapshot_fallback: "config_only_storage_unsupported"');
+    expect(cfgReactive.calls.some((c) => c.method === 'POST' && c.path.endsWith('/snapshot'))).toBe(
+      true
+    );
+  });
+
+  it('REQ-095 & REQ-097: preserves FAIL_CLOSED on protected tags, 401/403 (on /feature or /snapshot), UPID_TIMEOUT, moveto, and non-eligible endpoints', async () => {
+    const fwRuleBody = { memory: 4096 };
+    const fwRulePlan = createSignedRemediationPlan(
+      {
+        targetId: PVE_TARGET.id,
+        action: 'update-lxc-memory',
+        resourceId: 'hv/lxc/105',
+        findingIds: [],
+        tags: [],
+        guest: { node: 'hv', kind: 'lxc', vmid: 105 },
+        method: 'PUT',
+        endpoint: '/api2/json/nodes/hv/lxc/105/config',
         body: fwRuleBody,
       },
       PLAN_SECRET,
@@ -1047,8 +1096,9 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
       plannedBody: movetoBody,
       pollOptions: POLL_OPTS,
     });
-    await expect(movetoCb.takePreSnapshot()).rejects.toThrow(/snapshot feature is not available/i);
+    await expect(movetoCb.takePreSnapshot()).rejects.toThrow(/moveto|not eligible/i);
     expect(unsupportedSnapFetch.calls.some((c) => c.path.includes('/feature'))).toBe(false);
+    expect(unsupportedSnapFetch.calls.some((c) => c.path.endsWith('/snapshot'))).toBe(false);
 
     // 6. Non-eligible endpoints (PUT .../resize, POST .../firewall/aliases) remain FAIL_CLOSED
     const resizeBody = { disk: 'rootfs', size: '+5G' };
@@ -1101,7 +1151,7 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
       plannedBody: aliasBody,
       pollOptions: POLL_OPTS,
     });
-    await expect(aliasCb.takePreSnapshot()).rejects.toThrow(/snapshot feature is not available/i);
+    await expect(aliasCb.takePreSnapshot()).rejects.toThrow(/not eligible/i);
 
     // 7. Signed plan tampering remains strictly blocked
     expect(() =>

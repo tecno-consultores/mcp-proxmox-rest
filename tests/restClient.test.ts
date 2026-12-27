@@ -46,15 +46,15 @@ describe('REQ-001, REQ-004, REQ-005 & REQ-010: zero-SSH HTTPS REST client', () =
     const pinnedOpts = buildPinnedTlsConnectOptions(pin);
     expect(pinnedOpts.minVersion).toBe('TLSv1.2');
     expect(pinnedOpts.rejectUnauthorized).toBe(false);
-    expect(pinnedOpts.checkServerIdentity('pve.local', matchingCert as never)).toBeUndefined();
-    expect(pinnedOpts.checkServerIdentity('pve.local', mismatchCert as never)).toBeInstanceOf(
+    expect(pinnedOpts.checkServerIdentity?.('pve.local', matchingCert as never)).toBeUndefined();
+    expect(pinnedOpts.checkServerIdentity?.('pve.local', mismatchCert as never)).toBeInstanceOf(
       ProxmoxSecurityError
     );
 
     const unpinnedOpts = buildPinnedTlsConnectOptions();
     expect(unpinnedOpts.minVersion).toBe('TLSv1.2');
     expect(unpinnedOpts.rejectUnauthorized).toBe(true);
-    expect(unpinnedOpts.checkServerIdentity('pve.local', mismatchCert as never)).toBeUndefined();
+    expect(unpinnedOpts.checkServerIdentity).toBeUndefined();
 
     expect(
       verifyPeerCertificateFingerprint(pin, { fingerprint256: undefined as unknown as string })

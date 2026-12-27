@@ -142,9 +142,33 @@ function parseOptionalMethod(val: unknown): 'POST' | 'PUT' | undefined {
   return val === 'POST' || val === 'PUT' ? val : undefined;
 }
 
+function resolveOptionalVerifyFields(
+  p: Record<string, unknown>
+): Partial<Pick<SafeModePlanInput, 'verifyEndpoint' | 'verifyField' | 'verifyExpected'>> {
+  const verifyEndpoint = firstString(p.verifyEndpoint, p.verify_endpoint);
+  const verifyField = firstString(p.verifyField, p.verify_field);
+  const verifyExpected = p.verifyExpected !== undefined ? p.verifyExpected : p.verify_expected;
+  return {
+    ...(verifyEndpoint !== '' ? { verifyEndpoint } : {}),
+    ...(verifyField !== '' ? { verifyField } : {}),
+    ...(verifyExpected !== undefined ? { verifyExpected } : {}),
+  };
+}
+
 function resolveOptionalPlanFields(
   p: Record<string, unknown>
-): Partial<Pick<SafeModePlanInput, 'method' | 'endpoint' | 'body' | 'ttlSeconds'>> {
+): Partial<
+  Pick<
+    SafeModePlanInput,
+    | 'method'
+    | 'endpoint'
+    | 'body'
+    | 'ttlSeconds'
+    | 'verifyEndpoint'
+    | 'verifyField'
+    | 'verifyExpected'
+  >
+> {
   const out: {
     method?: 'POST' | 'PUT';
     endpoint?: string;
@@ -156,7 +180,7 @@ function resolveOptionalPlanFields(
   if (typeof p.endpoint === 'string') out.endpoint = p.endpoint;
   if (isPlainBody(p.body)) out.body = p.body;
   if (typeof p.ttlSeconds === 'number') out.ttlSeconds = p.ttlSeconds;
-  return out;
+  return { ...out, ...resolveOptionalVerifyFields(p) };
 }
 
 function resolvePlanInput(args: Record<string, unknown>): SafeModePlanInput {

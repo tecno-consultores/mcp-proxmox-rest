@@ -1,10 +1,14 @@
 .git
 .agents
+config
 coverage
 dist
+docs
 graphify-out
 node_modules
 reports
+scripts
+test
 tests
 .stryker-tmp
 *.tgz

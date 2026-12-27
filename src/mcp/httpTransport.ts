@@ -175,23 +175,33 @@ export function normalizeRemoteIp(rawIp: string | undefined): string {
   if (rawIp === undefined) {
     return '';
   }
-  return rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+  return rawIp.replace(/^::ffff:/i, '');
 }
 
-function normalizeHeaderString(value: string | string[] | undefined): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  return Array.isArray(value) ? (value[0] ?? '') : '';
-}
-
-function extractFirstForwardedIp(xff: string | string[] | undefined): string | null {
-  const firstHop = (normalizeHeaderString(xff).split(',')[0] ?? '').trim();
-  return firstHop.length > 0 ? normalizeRemoteIp(firstHop) : null;
+function splitForwardedHops(xff: string | string[] | undefined): readonly string[] {
+  const raw = Array.isArray(xff) ? xff.join(',') : (xff ?? '');
+  return raw
+    .split(',')
+    .map((entry) => normalizeRemoteIp(entry.trim()))
+    .filter((entry) => entry.length > 0);
 }
 
 function isFromTrustedProxy(socketIp: string, trustedProxies?: readonly string[]): boolean {
   return (trustedProxies ?? []).some((cidr) => isIpInCidr(socketIp, cidr));
+}
+
+function extractRightmostUntrustedIp(
+  xff: string | string[] | undefined,
+  trustedProxies?: readonly string[]
+): string | null {
+  const hops = splitForwardedHops(xff);
+  for (let i = hops.length - 1; i >= 0; i -= 1) {
+    const hop = hops[i]!;
+    if (!isFromTrustedProxy(hop, trustedProxies)) {
+      return hop;
+    }
+  }
+  return hops[0] ?? null;
 }
 
 function resolveEffectiveClientIp(
@@ -202,7 +212,7 @@ function resolveEffectiveClientIp(
   if (!isFromTrustedProxy(socketIp, trustedProxies)) {
     return socketIp;
   }
-  return extractFirstForwardedIp(req.headers['x-forwarded-for']) ?? socketIp;
+  return extractRightmostUntrustedIp(req.headers['x-forwarded-for'], trustedProxies) ?? socketIp;
 }
 
 function isClientIpAllowed(clientIp: string, allowedCidrs?: readonly string[]): boolean {

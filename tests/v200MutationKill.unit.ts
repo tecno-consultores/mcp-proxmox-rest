@@ -1111,7 +1111,13 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
             ok: true,
             status: 200,
             text: async () =>
-              JSON.stringify({ id: 55, template_id: 10, status: 'success', dry_run: true }),
+              JSON.stringify({
+                id: 55,
+                template_id: 10,
+                status: 'success',
+                dry_run: true,
+                end: new Date().toISOString(),
+              }),
           };
         }
         return {

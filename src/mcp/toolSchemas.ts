@@ -227,6 +227,9 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
           method: z.enum(['POST', 'PUT']).optional(),
           endpoint: z.string().min(1).max(512).optional(),
           body: z.record(z.string(), z.unknown()).optional(),
+          verify_endpoint: z.string().min(1).max(512).optional(),
+          verify_field: z.string().min(1).max(128).optional(),
+          verify_expected: z.unknown().optional(),
           ttlSeconds: z.number().int().min(1).max(300).optional(),
         })
         .strict(),
@@ -423,6 +426,7 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
           resize_disk: z.string().min(1).max(16).optional(),
           plan_id: z.string().min(1).max(128).optional(),
           approval_code: z.string().min(1).max(64).optional(),
+          override_protected_tags: z.boolean().optional(),
         })
         .strict(),
     })

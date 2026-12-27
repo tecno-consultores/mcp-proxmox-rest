@@ -31,6 +31,7 @@ import {
 } from '../proxmox/safeMode.js';
 import type { UpidPollOptions } from '../proxmox/upidPoller.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { asRecord } from '../util/coerce.js';
 import { resolveContextTarget } from './liveRoHandlers.js';
@@ -350,6 +351,19 @@ function requireSignedPlanFromStore(
   return plan;
 }
 
+async function assertExistingVmNotProtected(
+  client: ReturnType<TargetClientPool['getClient']>,
+  spec: GuestProvisionSpec,
+  override: boolean
+): Promise<void> {
+  if (!spec.configureExistingVm || spec.vmid === undefined) {
+    return;
+  }
+  const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/${spec.kind}/${spec.vmid}/config`;
+  const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
+  assertNotProtectedTags(parseProxmoxTagsString(data.tags), override);
+}
+
 async function handleLiveProvisionApply(
   call: ProvisionCallContext,
   deps: ProvisionHandlerDeps,
@@ -374,6 +388,11 @@ async function handleLiveProvisionApply(
   assertSignedPlanMatchesRequest(plan, call.target, call.spec, pinnedVmid);
   const pinnedSpec: GuestProvisionSpec = { ...call.spec, vmid: pinnedVmid };
   const client = deps.clientPool.getClient(call.target);
+  await assertExistingVmNotProtected(
+    client,
+    pinnedSpec,
+    call.params.override_protected_tags === true
+  );
   const preflight = await runProvisionPreflight(client, pinnedSpec);
   await verifyProvisionApproval(plan, call, deps, planStore);
   const outcome = await executeGuestProvision(client, pinnedSpec, preflight, deps.pollOptions);

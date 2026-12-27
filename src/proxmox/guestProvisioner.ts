@@ -313,14 +313,18 @@ export function needsManualDockerHandoff(
   return !(spec.templateVmid !== undefined && preflight.templateHasDockerFeatures === true);
 }
 
+function isUnprivilegedFlag(raw: unknown): boolean {
+  return raw === 1 || raw === '1';
+}
+
 function assertLxcTemplatePrivilegeAllowed(
   data: Record<string, unknown>,
   spec: GuestProvisionSpec
 ): void {
-  if (data.unprivileged === 0 && !spec.approvePrivilegedLxc) {
+  if (!isUnprivilegedFlag(data.unprivileged) && !spec.approvePrivilegedLxc) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'Cloning a privileged LXC template (unprivileged=0) is blocked unless approve_privileged_lxc=true is explicitly set.',
+      'Cloning a privileged LXC template (unprivileged!=1) is blocked unless approve_privileged_lxc=true is explicitly set.',
       EXIT_GUARDRAIL
     );
   }
@@ -380,15 +384,10 @@ async function checkLxcTemplateAvailability(client: ProxmoxRestClient, spec: Gue
   return resolveMissingLxcTemplate(spec, storage, filename, aplinfo);
 }
 
-async function checkQemuTemplateAvailability(
-  client: ProxmoxRestClient,
+function assertValidQemuTemplateConfig(
+  data: Record<string, unknown>,
   spec: GuestProvisionSpec
-): Promise<boolean> {
-  if (spec.configureExistingVm || spec.templateVmid === undefined) {
-    return true;
-  }
-  const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/qemu/${spec.templateVmid}/config`;
-  const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
+): void {
   if (Object.keys(data).length === 0) {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
@@ -396,7 +395,25 @@ async function checkQemuTemplateAvailability(
       EXIT_CONFIG
     );
   }
-  return true;
+  if (data.template !== 1 && data.template !== '1') {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `QEMU VMID ${spec.templateVmid} on node '${spec.node}' is not a template (template=1 required).`,
+      EXIT_CONFIG
+    );
+  }
+}
+
+async function assertQemuTemplateAvailable(
+  client: ProxmoxRestClient,
+  spec: GuestProvisionSpec
+): Promise<void> {
+  if (spec.configureExistingVm || spec.templateVmid === undefined) {
+    return;
+  }
+  const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/qemu/${spec.templateVmid}/config`;
+  const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
+  assertValidQemuTemplateConfig(data, spec);
 }
 
 export async function runProvisionPreflight(
@@ -421,8 +438,8 @@ export async function runProvisionPreflight(
   if (spec.kind === 'lxc') {
     return { ...base, ...(await checkLxcTemplateAvailability(client, spec)) };
   }
-  const templatePresent = await checkQemuTemplateAvailability(client, spec);
-  return { ...base, templatePresent, availableOfficialTemplates: [] };
+  await assertQemuTemplateAvailable(client, spec);
+  return { ...base, templatePresent: true, availableOfficialTemplates: [] };
 }
 
 function parseCsvVmidSet(raw: unknown): ReadonlySet<number> {
