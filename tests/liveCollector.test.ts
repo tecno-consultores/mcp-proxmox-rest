@@ -494,7 +494,7 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
         name: 'datastore',
         usedRatio: 0,
         dedupFactor: 1,
-        lastVerifyAgeHours: 0,
+        lastVerifyAgeHours: 99_999,
         pruneConfigured: false,
         gcLastAgeDays: 0,
       },
@@ -511,8 +511,8 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     });
     const pbsCisOk = await collectLiveCisInput(pbsOkClient, PBS_TARGET);
     expect(pbsCisOk.checks['PBS-BAK-01']).toBe(true);
-    // Repeated 500s open circuit breaker so subsequent snapshot encryption probe fails closed (REQ-054)
-    expect(pbsCisOk.forbiddenEndpoints).toEqual(['pbs_encryption']);
+    // Repeated 500s open circuit breaker so subsequent snapshot encryption probe fails closed (REQ-054, REQ-116)
+    expect(pbsCisOk.circuitOpenEndpoints).toEqual(['pbs_encryption']);
     expect(await collectLiveComponents(pbsOkClient, PBS_TARGET)).toEqual([]);
     expect(await collectLiveComponents(pbsClient, PBS_TARGET)).toEqual([
       { component: 'proxmox-backup-server', version: '3.2.7' },
@@ -534,9 +534,9 @@ describe('REQ-021 & REQ-022: REST writes, bounded UPID poller & live PVE/PBS col
     expect(degSnap.quorate).toBe(false);
     expect(degSnap.nodes).toEqual([]);
     const degCis = await collectLiveCisInput(degradedClusterClient, PVE_TARGET);
-    // REQ-054: CIRCUIT_OPEN explicitly surfaces endpoints as FAIL_CLOSED rather than silent loss
-    expect(degCis.forbiddenEndpoints).toContain('access_tokens');
-    expect(degCis.forbiddenEndpoints?.length).toBeGreaterThanOrEqual(18);
+    // REQ-054 & REQ-116: CIRCUIT_OPEN explicitly surfaces endpoints as FAIL_CLOSED in circuitOpenEndpoints
+    expect(degCis.circuitOpenEndpoints).toContain('access_tokens');
+    expect(degCis.circuitOpenEndpoints?.length).toBeGreaterThanOrEqual(18);
 
     const singleNodeClient = new ProxmoxRestClient(PVE_TARGET, 'tok', {
       fetchFn: async (url) => {

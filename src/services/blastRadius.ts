@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { EXIT_CONFIG, ProxmoxSecurityError } from '../security/errors.js';
 import { hasProtectedTags, isIacManagedTags } from '../security/policy.js';
 
 export type BlastRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'DESTRUCTIVE';
 
 export interface BlastRadiusInput {
-  readonly action:
+  readonly action?:
     'evacuate_node' | 'upgrade_node' | 'live_migrate' | 'firewall_change' | 'storage_op';
   readonly totalVotingNodes: number;
   readonly onlineVotingNodes: number;
@@ -95,7 +96,27 @@ function collectBlastRecommendations(
   return recommendations;
 }
 
+function assertFiniteNonNegative(value: unknown, field: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Blast radius parameter '${field}' must be a finite non-negative number.`,
+      EXIT_CONFIG
+    );
+  }
+}
+
+function validateBlastRadiusInput(input: BlastRadiusInput): void {
+  assertFiniteNonNegative(input.totalVotingNodes, 'totalVotingNodes');
+  assertFiniteNonNegative(input.onlineVotingNodes, 'onlineVotingNodes');
+  assertFiniteNonNegative(input.nodesRemovedByAction, 'nodesRemovedByAction');
+  assertFiniteNonNegative(input.clusterRamTotalGb, 'clusterRamTotalGb');
+  assertFiniteNonNegative(input.clusterRamUsedGb, 'clusterRamUsedGb');
+  assertFiniteNonNegative(input.targetNodeRamTotalGb, 'targetNodeRamTotalGb');
+}
+
 export function evaluateChangeBlastRadius(input: BlastRadiusInput): BlastRadiusReport {
+  validateBlastRadiusInput(input);
   const tags = input.workloadTags ?? [];
   const quorumSurvives = evaluateQuorumSurvival(input);
   const remainingRamRatio = computeRemainingRamRatio(input);

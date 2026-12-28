@@ -22,3 +22,7 @@ In `v1.x`, `proxmox_plan_remediation` returned `approvalCode` (derived from `sig
 ## Consequences
 - **Positive:** Eliminates LLM self-approval bypasses, prevents guest-redirection tampering, enforces true least privilege on stdio, and eliminates destructive timeout rollbacks.
 - **Trade-off:** SemVer breaking change (`v2.0.0`): callers must pass `plan_id` (not `signed_plan` or `explicit_approved`) and explicitly add `proxmox:mutate` / `proxmox:semaphore` to `PROXMOX_STDIO_SCOPES` when intentionally running stdio mutations.
+
+## Addendum (`v3.0.0` — 2026-12-28)
+- **Stateless HTTP `code-only` Only (`REQ-106`):** Because Stateless Streamable HTTP creates a fresh transport per request and cannot complete interactive server-to-client `elicitInput`, BOTH `PROXMOX_APPROVAL_MODE=auto` AND `PROXMOX_APPROVAL_MODE=elicitation-required` are now rejected fail-closed (`EXIT_CONFIG`) on HTTP; `code-only` is the sole mode permitted on HTTP.
+- **`PlanStore` v3 Hardening (`REQ-107`):** Upgraded approval codes to true 128-bit cryptographic Base32 (`26` chars grouped `4-4-4-4-4-4-2`), bound stored plans to `(domain, principalId)` preventing cross-domain/cross-principal replay, invalidated plans after `3` failed approval attempts, elevated `proxmox_plan_remediation` to require `proxmox:mutate` scope, and deferred plan consumption until after protected-tag & elicitation gates (`onApprovedConsume`).

@@ -11,14 +11,14 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v2.3.2` — QA-11X Enterprise Certified)
+## Status (`v3.0.0` — QA-11X Enterprise Certified)
 
-All `105` EARS requirements (`REQ-001..REQ-105`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`29/29` live MCP tools** (`23` RO/plan/export/docs + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning & LXC template cloning) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2** (server-side `PlanStore` with `plan_id` hydration, out-of-band `stderr` approval code, real MCP `elicitInput`, signed `guest` & `verify_*`, config-only firewall rollback without VM disk snapshots, proactive `/feature?feature=snapshot` detection + reactive fallback on `dir`/`raw` storage, and indeterminate UPID poll handling), unified triple-lock RBAC across stdio (`PROXMOX_STDIO_SCOPES`) & Streamable HTTP (`ROLE_MAX_SCOPES`, right-to-left `X-Forwarded-For`, DNS-pinned OIDC JWKS), official PVE/PBS `apidoc.js` + Admin Guide documentation grounding, SSRF-guarded offline-aware `doctor --live` npm update checks, OWASP OSHP headers, Prometheus RED `/metrics`, async `0600` NDJSON audit sink, and verified via real Docker Compose E2E, TCP fault-injection chaos, and Stryker mutation testing.
+All `123` EARS requirements (`REQ-001..REQ-123`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`29/29` live MCP tools** (`23` RO/plan/export/docs + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning & LXC template cloning) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2 / `PlanStore` v3** (domain- & principal-bound single-use `plan_id`, 26-char 128-bit Base32 `stderr` approval code with 3-attempt lockout, HTTP `code-only`-only enforcement, `Origin` allowlist, 3-level cluster/node/guest firewall config-only rollback with refreshed post-mutation digest & concurrent-edit abort, corporate private CA `tls_ca_file` + DNS IP pinning, strict fail-closed env parsing, mandatory `PROXMOX_BASELINE_DIR` + Ed25519 drift verification, full Debian `dpkg` + live NVD v2.0 CVE matching, clean PDM RO support, segmented fail-loud multi-node collectors), pinned `node:24-slim` production Docker runtime, 4-layer real-world testing pyramid (unmodified `docker-compose.yml`, multi-protocol TLS 1.3 E2E across `29/29` tools + live writes, real transport/process integration, BATS + architecture boundary enforcement), and 3-shard Stryker mutation testing (`30` critical modules, `MSI >= 80%` overall and per file).
 
 - **Live Technical Documentation (`docs-11x`):** [docs-11x.tecnoconsultores.net/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/proxmox-mcp/) ([ES](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/))
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
-- **EARS Specifications Index (`REQ-001..REQ-105`):** [docs/specs/README.md](docs/specs/README.md) · Latest: [v232-p0-security-and-safemode-hardening.spec.md](docs/specs/features/v232-p0-security-and-safemode-hardening.spec.md)
-- **FINOS CALM Trust-Boundary Model (`12` nodes / `11` relationships / `3` controls):** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
+- **EARS Specifications Index (`REQ-001..REQ-123`):** [docs/specs/README.md](docs/specs/README.md) · Latest: [v300-fail-closed-hardening-and-real-world-pyramid.spec.md](docs/specs/features/v300-fail-closed-hardening-and-real-world-pyramid.spec.md)
+- **FINOS CALM Trust-Boundary Model (`13` nodes / `12` relationships / `3` controls):** [architecture/mcp-proxmox-rest.calm.json](architecture/mcp-proxmox-rest.calm.json)
 - **Architecture Decision Records (`0001..0009`):** [ADR-0001](docs/adr/0001-record-architecture-decisions.md) · [ADR-0002](docs/adr/0002-rest-only-core-and-optin-semaphore-connector.md) · [ADR-0003](docs/adr/0003-oidc-jwks-authentication.md) · [ADR-0004](docs/adr/0004-live-collectors-and-capture-parity.md) · [ADR-0005](docs/adr/0005-docs-grounding-egress-allowlist.md) · [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) · [ADR-0007](docs/adr/0007-safe-mode-v2-plan-store-and-elicitation.md) · [ADR-0008](docs/adr/0008-stryker-scope-and-compose-e2e.md) · [ADR-0009](docs/adr/0009-curated-guest-provisioning-over-rest-api.md)
 - **Production Deployment & MCP Registry (100% Local Docker):** [server.json](server.json) · [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [Dockerfile](Dockerfile) · [Local Docker Publisher](scripts/publicar-mcp.sh)
 - **Governance & Contributing:** [TESTING.md](TESTING.md) ([ES](TESTING.es.md)) · [SECURITY.md](SECURITY.md) ([ES](SECURITY.es.md)) · [ROADMAP.md](ROADMAP.md) ([ES](ROADMAP.es.md)) · [CHANGELOG.md](CHANGELOG.md) ([ES](CHANGELOG.es.md)) · [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -64,18 +64,20 @@ curl -fsS http://127.0.0.1:8787/healthz
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PROXMOX_INVENTORY_FILE` | *(empty)* | Path to `chmod 0600` non-symlink YAML/JSON fleet inventory referencing secrets by `token_secret_env`. |
-| `PROXMOX_INVENTORY_HOST_PATH` | `./config/proxmox.yaml` | Host bind-mount source path used by `docker-compose.yml` (must be `chmod 0600`). |
+| `PROXMOX_INVENTORY_FILE` | *(empty)* | Path to `chmod 0600` non-symlink YAML/JSON fleet inventory referencing secrets by `token_secret_env` (optional `tls_ca_file`). |
+| `PROXMOX_CONFIG_HOST_DIR` | `./config` | Host directory bind-mounted read-only at `/config` in `docker-compose.yml` (files inside must be `chmod 0600`). |
 | `PROXMOX_TOOLSET_PROFILE` | `sre-ro` | Scoped MCP toolset profile: `sre-ro` (15), `secops-audit` (12), `pbs-backup` (10), `vmware-migration` (13), `full` (29). |
-| `PROXMOX_ALLOW_WRITES` | `false` | Global mutation lock (Lock 1/3). Mutations also require target `allow_writes: true` and principal scope. |
-| `PROXMOX_APPROVAL_MODE` | `code-only` | Safe Mode v2 gate: `code-only` (128-bit Base32 code emitted to `stderr`), `elicitation-required` (MCP `elicitInput`), or `auto` (**stdio-only**; rejected on HTTP). |
+| `PROXMOX_ALLOW_WRITES` | `false` | Global mutation lock (Lock 1/3). Strict `'true'`/`'false'` parsing (`EXIT_CONFIG` on invalid values). |
+| `PROXMOX_APPROVAL_MODE` | `code-only` | Safe Mode v2 gate: `code-only` (26-char 128-bit Base32 code to `stderr`; **sole mode allowed on Stateless HTTP**), `elicitation-required` (**stdio-only**), or `auto` (**stdio-only**). |
 | `PROXMOX_STDIO_SCOPES` | `proxmox:read,proxmox:audit` | Comma-separated RBAC scopes for the synthetic local stdio principal (add `proxmox:mutate` / `proxmox:semaphore` explicitly if needed). |
 | `PROXMOX_PLAN_SIGNING_SECRET` | *(ephemeral in RO)* | Required (`>= 32` chars) HMAC-SHA256 signing secret when `PROXMOX_ALLOW_WRITES=true`. |
-| `PROXMOX_EXPORT_DIR` | `./exports` | Realpath-confined base directory for local `0600` SARIF 2.1.0 & Federation Bundle exports. |
-| `PROXMOX_OFFLINE` | `false` | Air-gap mode: blocks all external HTTPS egress (NVD, remote OIDC JWKS, public Proxmox docs). |
-| `PROXMOX_NVD_ENABLED` | `false` | Opt-in live NIST NVD v2.0 CVE enrichment via `safeExternalFetch` (`services.nvd.nist.gov`). |
-| `PROXMOX_TASK_TIMEOUT_MS` | `600000` | UPID poll timeout in milliseconds (minimum `180000`; exponential backoff; zero rollback on timeout). |
-| `PROXMOX_ALLOWED_CIDRS` | *(none)* | Optional comma-separated IPv4/IPv6 CIDRs or hosts allowed for Proxmox/PBS/PDM targets (SSRF guard). |
+| `PROXMOX_BASELINE_DIR` | *(none)* | Required confinement directory for `proxmox_diff_config` golden baselines, `.sha256` sidecars, and Ed25519 keys (`v3.0.0`). |
+| `PROXMOX_EXPORT_DIR` | `$XDG_STATE_HOME/mcp-proxmox-rest/exports` | Realpath-confined base directory for local `0600` SARIF 2.1.0 & Federation Bundle exports. |
+| `PROXMOX_OFFLINE` | `false` | Air-gap mode: blocks all external HTTPS egress (NVD, remote OIDC JWKS, public Proxmox docs, npm registry). Strict boolean. |
+| `PROXMOX_NVD_ENABLED` | `false` | Opt-in live NIST NVD v2.0 CVE enrichment via `safeExternalFetch` (`services.nvd.nist.gov/rest/json/cves/2.0`). |
+| `PROXMOX_NVD_API_KEY` | *(none)* | Optional NIST NVD API v2.0 key sent as `apiKey` header when `PROXMOX_NVD_ENABLED=true`. |
+| `PROXMOX_TASK_TIMEOUT_MS` | `120000` | Strict fail-closed UPID poll timeout in ms (minimum `5000`; `EXIT_CONFIG` on non-integer; zero rollback on timeout). |
+| `PROXMOX_ALLOWED_CIDRS` | *(none)* | Optional comma-separated IPv4/IPv6 CIDRs or hosts allowed for Proxmox/PBS/PDM/Semaphore/OIDC targets (DNS-pinned SSRF guard). |
 | `PROXMOX_HTTP_HOST` | `127.0.0.1` | Streamable HTTP listen address (`0.0.0.0` inside Docker Compose container). |
 | `PROXMOX_HTTP_PORT` | `8787` | Streamable HTTP listen port (`0..65535`). |
 | `PROXMOX_HTTP_TOKEN` | *(none)* | Static bearer token (`>= 32` chars) for Streamable HTTP authentication. |
@@ -94,7 +96,8 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `SEMAPHORE_URL` | *(none)* | Optional HTTPS base URL of `ansible-semaphore-compose` REST API. |
 | `SEMAPHORE_API_TOKEN` | *(none)* | Optional Semaphore REST API token (strictly in process memory). |
 | `SEMAPHORE_PROJECT_ID` | `1` | Semaphore project ID for curated template listing & dispatch. |
-| `SEMAPHORE_ALLOWED_TEMPLATE_IDS` | *(empty)* | Comma-separated allowlisted Semaphore template IDs permitted for discovery & dispatch. |
+| `SEMAPHORE_ALLOWED_TEMPLATE_IDS` | *(empty)* | Comma-separated allowlisted positive-integer Semaphore template IDs permitted for discovery & dispatch. |
+| `SEMAPHORE_TLS_CA_FILE` | *(none)* | Optional `chmod 0600` corporate private CA PEM trusted when connecting to `SEMAPHORE_URL`. |
 
 ---
 
@@ -147,7 +150,7 @@ mcp-proxmox-rest upgrade | uninstall
 | `proxmox_audit_vmware_migration` | `proxmox:read` | `full`, `vmware-migration` | Pre/post VMware→Proxmox checklist (VirtIO/SCSI/EFI, VLAN/SDN, guest-agent, PBS backup). |
 | `proxmox_get_task_logs` | `proxmox:read` | `full`, `sre-ro`, `pbs-backup` | Paginated UPID task history and redacted log tails for failed jobs. |
 | `proxmox_export_compliance_sarif` | `proxmox:audit` | `full`, `secops-audit` | Server-computed local `0600` SARIF 2.1.0 + Ops/HostGrid Federation Bundle confined to `PROXMOX_EXPORT_DIR`. |
-| `proxmox_plan_remediation` | `proxmox:read` | `full`, `secops-audit`, `pbs-backup`, `vmware-migration` | Build signed remediation plan in server-side `PlanStore` (`TTL <= 300s`, returns `plan_id` only). |
+| `proxmox_plan_remediation` | `proxmox:mutate` | `full`, `secops-audit`, `pbs-backup`, `vmware-migration` | Build domain- & principal-bound signed remediation plan in server-side `PlanStore` v3 (`TTL <= 300s`, 3-attempt lockout, returns `plan_id` only). |
 | `proxmox_export_remediation_bundle` | `proxmox:audit` | `full`, `secops-audit`, `vmware-migration` | Export dynamic Ansible inventory (IPv6-clean), curated playbooks, and `bpg/proxmox` HCL. |
 | `proxmox_semaphore_list_templates` | `proxmox:read` | `full` | Opt-in RO discovery of allowlisted curated Semaphore templates over HTTPS REST. |
 | `proxmox_search_docs` | `proxmox:read` | All 5 | Search official PVE/PBS `apidoc.js` schemas (24h cache, local-node air-gap fallback) & Admin Guides. |
@@ -165,6 +168,30 @@ mcp-proxmox-rest upgrade | uninstall
 | `proxmox_provision_guest` | `proxmox:mutate` | `full` | Curated Ubuntu LXC & Cloud-Init QEMU provisioning (`dry_run: true` default) over `PVEAPIToken`, Safe Mode v2 `PlanStore` approval, Docker-LXC stopped handoff (`manual_next_step`, zero `features` over API token), PBS coverage check, zero rollback on `UPID_TIMEOUT`. |
 
 > **Note on PDM (`kind: 'pdm'`):** Proxmox Datacenter Manager read-only discovery (`:8443`, `PDMAPIToken`) is currently **experimental** and strictly fail-closed on any write/mutation attempt.
+
+---
+
+## Migration Guide (`v2.x -> v3.0.0`)
+
+1. **Stateless HTTP Approval Mode & `Origin` Allowlist (`REQ-106`):**
+   - On Streamable HTTP, **only `PROXMOX_APPROVAL_MODE=code-only` is accepted**; both `auto` and `elicitation-required` now fail closed at startup with `EXIT_CONFIG (2)`.
+   - Requests carrying a browser `Origin` header outside `PROXMOX_HTTP_ALLOWED_HOSTS` / `PROXMOX_HTTP_PUBLIC_ORIGIN` are rejected with HTTP `403 FORBIDDEN_ORIGIN`.
+2. **`PlanStore` v3 Scope, 128-bit Approval Codes & Lockout (`REQ-107`):**
+   - `proxmox_plan_remediation` now requires **`proxmox:mutate`** scope (no longer accessible to `viewer`/`secops` principals).
+   - Out-of-band `stderr` approval codes are now 26-character 128-bit Base32 (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX`); plans are bound to `(domain, principalId)` and invalidated after 3 failed approval attempts.
+3. **Mandatory `target_id` on Semaphore `apply` (`REQ-108`):**
+   - `proxmox_semaphore_run_template` with `mode="apply"` (`dry_run=false`) now requires an explicit `target_id` referencing an inventory target with `allow_writes: true`.
+4. **Mandatory `PROXMOX_BASELINE_DIR` & XDG Default Export Dir (`REQ-109`):**
+   - `proxmox_diff_config` now fails closed unless `PROXMOX_BASELINE_DIR` is configured; Ed25519 verification fails closed symmetrically if only one of `signature_file_path` / `ed25519_public_key_path` is supplied.
+   - `PROXMOX_EXPORT_DIR` now defaults to `$XDG_STATE_HOME/mcp-proxmox-rest/exports` (`~/.local/state/mcp-proxmox-rest/exports`).
+5. **Strict Fail-Closed Environment Variable Parsing (`REQ-110`):**
+   - Invalid booleans (`PROXMOX_ALLOW_WRITES=yes`), ports (`PROXMOX_HTTP_PORT=abc`), `PROXMOX_APPROVAL_MODE`, `PROXMOX_TASK_TIMEOUT_MS`, `SEMAPHORE_PROJECT_ID`, and `SEMAPHORE_ALLOWED_TEMPLATE_IDS` now fail closed with `EXIT_CONFIG (2)` instead of falling back silently.
+6. **JWT `sub` Priority, `typ` Allowlist & Docker Compose `/config` Directory Mount (`REQ-111`, `REQ-112`):**
+   - JWT `principalId` prioritizes immutable `sub` over `preferred_username`; non-JWT `typ` headers (`secevent+jwt`) are rejected.
+   - `docker-compose.yml` now mounts `${PROXMOX_CONFIG_HOST_DIR:-./config}:/config:ro` (replacing single-file `PROXMOX_INVENTORY_HOST_PATH`). Direct loopback `GET /healthz` (with loopback `Host` and no `X-Forwarded-For`/`Forwarded`) stays reachable under restricted `PROXMOX_HTTP_ALLOWED_HOSTS` / `CIDRS`.
+7. **Clean Library Entrypoint & Domain Accuracy (`REQ-113..REQ-119`):**
+   - `src/index.ts` is strictly side-effect-free on import and exports `PlanStore`, `SingleUseNonceStore`, `HttpSlidingWindowRateLimiter`, `createNdjsonAuditSink`, and `RuntimeSecurityState`; CLI entrypoint lives in `dist/cli.js`.
+   - `proxmox_get_doc_topic` rejects `product: "all"`; `proxmox_audit_vmware_migration` requires core fields in Zod; `proxmox_provision_guest` rejects IPv4 `ip: "auto"` and enforces preflight grow-only disk validation; `proxmox_check_fleet_cves` parses real NVD v2.0 `cpeMatch` ranges with full Debian `dpkg` version comparison.
 
 ---
 

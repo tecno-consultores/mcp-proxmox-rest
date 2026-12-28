@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { resolveTargetSecret, type FleetInventory, type FleetTarget } from '../config/inventory.js';
+import { EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
+import { parseProxmoxTagsString } from '../security/policy.js';
 import { redactUnknown } from '../security/redactor.js';
 import type { CisEvaluationInput } from '../services/cisAudit.js';
 import type { DetectedComponent, FleetComponentName } from '../services/cveMatcher.js';
@@ -25,7 +27,7 @@ import {
   unwrapDataObject,
 } from '../util/coerce.js';
 import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
-import { collectLiveCisForTarget, safeProbeJson } from './liveCisCollector.js';
+import { collectLiveCisForTarget, safeProbeJson, type SafeGetResult } from './liveCisCollector.js';
 import { normalizePagination } from './readonlyGuard.js';
 import { ProxmoxRestClient, type ProxmoxRestClientOptions } from './restClient.js';
 import { extractNodeFromUpid, isWarningExitStatus } from './upidPoller.js';
@@ -60,17 +62,27 @@ export class TargetClientPool {
     const client = this.clients.get(targetId);
     return client !== undefined ? client.getCircuitSnapshot().state : 'CLOSED';
   }
+
+  public async close(): Promise<void> {
+    const closing = [...this.clients.values()].map((client) => client.close());
+    this.clients.clear();
+    await Promise.allSettled(closing);
+  }
 }
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
-const MAX_SNAPSHOT_PROBES = 10;
-const MAX_GUEST_CONFIG_PROBES = 20;
+const MAX_SNAPSHOT_PROBES = 50;
+const MAX_GUEST_CONFIG_PROBES = 50;
 const MAX_PBS_STORE_PROBES = 5;
 const MAX_NETWORK_NODE_PROBES = 8;
+const UNVERIFIED_AGE_HOURS = 99_999;
 const GIB_BYTES = 1024 * 1024 * 1024;
 const BRIDGE_TYPES: ReadonlySet<string> = new Set(['bridge', 'OVSBridge']);
 const HEALTHY_SMART_STATES: ReadonlySet<string> = new Set(['PASSED', 'OK', 'UNKNOWN']);
+
+export type FleetSnapshotScope =
+  'full' | 'cluster' | 'storage' | 'workloads' | 'network' | 'ha' | 'snapshots' | 'backup';
 
 const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.freeze({
   'pve-manager': 'pve-manager',
@@ -80,14 +92,24 @@ const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.fre
   ceph: 'ceph',
 });
 
-function parseTags(raw: unknown): readonly string[] {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    return [];
+function isTemplateResource(raw: Record<string, unknown>): boolean {
+  return raw.template === 1 || raw.template === '1';
+}
+
+function assertAnyProbeSucceeded(results: readonly SafeGetResult[], targetLabel: string): void {
+  if (results.some((r) => r.ok)) {
+    return;
   }
-  return raw
-    .split(/[;,]/)
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0);
+  const firstErr = results.find((r) => r.error !== undefined)?.error;
+  if (firstErr instanceof ProxmoxSecurityError) {
+    throw firstErr;
+  }
+  const detail = firstErr instanceof Error ? firstErr.message : 'all core REST probes failed';
+  throw new ProxmoxSecurityError(
+    'TRANSPORT_ERROR',
+    `Target '${targetLabel}' is unreachable or unauthorized: ${detail}`,
+    EXIT_TRANSPORT
+  );
 }
 
 function extractSoonestCertEpochMs(certsPayload: unknown): number {
@@ -187,7 +209,7 @@ function mapWorkload(raw: Record<string, unknown>): WorkloadSummary {
     kind,
     status: raw.status === 'running' ? 'running' : 'stopped',
     ...(lockRaw !== '' ? { locked: true } : {}),
-    tags: parseTags(raw.tags),
+    tags: parseProxmoxTagsString(raw.tags),
   };
 }
 
@@ -450,7 +472,148 @@ async function collectPveNodeExtras(
   };
 }
 
-async function collectPveFleetSnapshot(
+async function collectPveClusterScope(
+  client: ProxmoxRestClient,
+  nowMs: number,
+  includeCertsAndTasks: boolean
+): Promise<FleetDiagnosticInput> {
+  const [clusterRes, nodesRes, tasksRes] = await Promise.all([
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterStatus),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
+    includeCertsAndTasks
+      ? safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks)
+      : Promise.resolve<SafeGetResult>({
+          ok: true,
+          forbidden: false,
+          circuitOpen: false,
+          payload: [],
+        }),
+  ]);
+  assertAnyProbeSucceeded([clusterRes, nodesRes], client.getTarget().id);
+  const rawNodes = unwrapDataArray(nodesRes.payload);
+  const nodes = includeCertsAndTasks
+    ? await collectPveNodeCerts(client, rawNodes)
+    : rawNodes.map((n) => mapNodeTelemetry(n, 0));
+  return {
+    quorate: extractQuorum(unwrapDataArray(clusterRes.payload)),
+    nodes,
+    failedTaskCount: includeCertsAndTasks
+      ? countFailedTasks(unwrapDataArray(tasksRes.payload), nowMs)
+      : 0,
+    storagePools: [],
+    disks: [],
+    workloads: [],
+    datacenterFirewallEnabled: true,
+    firewallRules: [],
+    pbsDatastores: [],
+    backups: [],
+    snapshots: [],
+    nowMs,
+  };
+}
+
+async function collectPveWorkloadsScope(
+  client: ProxmoxRestClient,
+  nowMs: number,
+  enrichConfigs: boolean
+): Promise<FleetDiagnosticInput> {
+  const resList = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterResources);
+  assertAnyProbeSucceeded([resList], client.getTarget().id);
+  const resources = unwrapDataArray(resList.payload);
+  const warnings: string[] = [];
+  const rawWorkloads = resources
+    .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && !isTemplateResource(r))
+    .map(mapWorkload);
+  const workloads = enrichConfigs
+    ? await enrichWorkloadsFromConfigs(client, rawWorkloads, warnings)
+    : rawWorkloads;
+  return {
+    quorate: true,
+    nodes: [],
+    failedTaskCount: 0,
+    storagePools: [],
+    disks: [],
+    workloads,
+    datacenterFirewallEnabled: true,
+    firewallRules: [],
+    pbsDatastores: [],
+    backups: [],
+    snapshots: [],
+    nowMs,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+async function collectPveStorageOrSnapshotsScope(
+  client: ProxmoxRestClient,
+  nowMs: number,
+  includeSnapshots: boolean
+): Promise<FleetDiagnosticInput> {
+  const [nodesRes, resList] = await Promise.all([
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterResources),
+  ]);
+  assertAnyProbeSucceeded([nodesRes, resList], client.getTarget().id);
+  const resources = unwrapDataArray(resList.payload);
+  const nodes = unwrapDataArray(nodesRes.payload).map((n) => mapNodeTelemetry(n, 0));
+  const warnings: string[] = [];
+  const workloads = resources
+    .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && !isTemplateResource(r))
+    .map(mapWorkload);
+  const [extras, snapshots] = await Promise.all([
+    collectPveNodeExtras(client, nodes),
+    includeSnapshots
+      ? collectWorkloadSnapshots(client, workloads, nowMs, warnings)
+      : Promise.resolve([]),
+  ]);
+  return {
+    quorate: true,
+    nodes,
+    failedTaskCount: 0,
+    ...(extras.cephHealth !== undefined ? { cephHealth: extras.cephHealth } : {}),
+    storagePools: deduplicateStorageResources(resources),
+    disks: extras.disks,
+    workloads,
+    datacenterFirewallEnabled: true,
+    firewallRules: [],
+    pbsDatastores: [],
+    backups: [],
+    snapshots,
+    nowMs,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+async function collectPveNetworkScope(
+  client: ProxmoxRestClient,
+  nowMs: number
+): Promise<FleetDiagnosticInput> {
+  const [nodesRes, fwOptRes, fwRulesRes] = await Promise.all([
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterFirewallOptions),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterFirewallRules),
+  ]);
+  assertAnyProbeSucceeded([nodesRes, fwOptRes, fwRulesRes], client.getTarget().id);
+  const nodes = unwrapDataArray(nodesRes.payload).map((n) => mapNodeTelemetry(n, 0));
+  const bridges = await collectPveNodeBridges(client, nodes);
+  return {
+    quorate: true,
+    nodes,
+    failedTaskCount: 0,
+    storagePools: [],
+    disks: [],
+    workloads: [],
+    datacenterFirewallEnabled: unwrapDataObject(fwOptRes.payload).enable === 1,
+    firewallRules: unwrapDataArray(fwRulesRes.payload).map(mapFirewallRule),
+    bridges,
+    pbsDatastores: [],
+    backups: [],
+    snapshots: [],
+    nowMs,
+  };
+}
+
+async function collectPveFullSnapshot(
   client: ProxmoxRestClient,
   nowMs: number
 ): Promise<FleetDiagnosticInput> {
@@ -462,10 +625,11 @@ async function collectPveFleetSnapshot(
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterFirewallRules),
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks),
   ]);
+  assertAnyProbeSucceeded([clusterRes, nodesRes, resList], client.getTarget().id);
   const resources = unwrapDataArray(resList.payload);
   const warnings: string[] = [];
   const rawWorkloads = resources
-    .filter((r) => r.type === 'qemu' || r.type === 'lxc')
+    .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && !isTemplateResource(r))
     .map(mapWorkload);
   const [nodes, workloads] = await Promise.all([
     collectPveNodeCerts(client, unwrapDataArray(nodesRes.payload)),
@@ -494,6 +658,30 @@ async function collectPveFleetSnapshot(
   };
 }
 
+const PVE_SCOPE_COLLECTORS: Readonly<
+  Record<
+    FleetSnapshotScope,
+    (client: ProxmoxRestClient, nowMs: number) => Promise<FleetDiagnosticInput>
+  >
+> = Object.freeze({
+  cluster: (client, nowMs) => collectPveClusterScope(client, nowMs, true),
+  ha: (client, nowMs) => collectPveClusterScope(client, nowMs, false),
+  workloads: (client, nowMs) => collectPveWorkloadsScope(client, nowMs, true),
+  backup: (client, nowMs) => collectPveWorkloadsScope(client, nowMs, false),
+  storage: (client, nowMs) => collectPveStorageOrSnapshotsScope(client, nowMs, false),
+  snapshots: (client, nowMs) => collectPveStorageOrSnapshotsScope(client, nowMs, true),
+  network: (client, nowMs) => collectPveNetworkScope(client, nowMs),
+  full: (client, nowMs) => collectPveFullSnapshot(client, nowMs),
+});
+
+async function collectPveFleetSnapshot(
+  client: ProxmoxRestClient,
+  nowMs: number,
+  scope: FleetSnapshotScope = 'full'
+): Promise<FleetDiagnosticInput> {
+  return PVE_SCOPE_COLLECTORS[scope](client, nowMs);
+}
+
 function computeDedupFactor(
   gcStatus: Record<string, unknown>,
   fallbackRaw: Record<string, unknown>
@@ -516,7 +704,9 @@ function computeVerifyAgeHours(
     (max, j) => Math.max(max, toNumber(j['last-run-endtime'], 0)),
     0
   );
-  return latestEnd > 0 ? Math.max(0, Math.round((nowMs - latestEnd * 1000) / HOUR_MS)) : 0;
+  return latestEnd > 0
+    ? Math.max(0, Math.round((nowMs - latestEnd * 1000) / HOUR_MS))
+    : UNVERIFIED_AGE_HOURS;
 }
 
 function computeGcAgeDays(gcData: Record<string, unknown>, nowMs: number): number {
@@ -528,15 +718,19 @@ interface PbsStoreContext {
   readonly client: ProxmoxRestClient;
   readonly verifyJobs: readonly Record<string, unknown>[];
   readonly pruneStores: ReadonlySet<string>;
+  readonly pruneProbeOk: boolean;
   readonly nowMs: number;
 }
 
 function resolvePruneConfigured(
   storeName: string,
-  pruneStores: ReadonlySet<string>,
+  ctx: PbsStoreContext,
   rawUsage: Record<string, unknown>
 ): boolean {
-  return pruneStores.size > 0 ? pruneStores.has(storeName) : rawUsage['prune-configured'] !== false;
+  if (ctx.pruneProbeOk) {
+    return ctx.pruneStores.has(storeName);
+  }
+  return rawUsage['prune-configured'] === true;
 }
 
 async function buildPbsDatastoreSummary(
@@ -558,7 +752,7 @@ async function buildPbsDatastoreSummary(
     usedRatio: used / total,
     dedupFactor: computeDedupFactor(gcStatus, rawUsage),
     lastVerifyAgeHours: computeVerifyAgeHours(storeName, ctx.verifyJobs, ctx.nowMs),
-    pruneConfigured: resolvePruneConfigured(storeName, ctx.pruneStores, rawUsage),
+    pruneConfigured: resolvePruneConfigured(storeName, ctx, rawUsage),
     gcLastAgeDays: computeGcAgeDays(gcObj, ctx.nowMs),
   };
 }
@@ -635,6 +829,7 @@ async function collectPbsFleetSnapshot(
     safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.adminVerify),
     safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.adminPrune),
   ]);
+  assertAnyProbeSucceeded([usageRes, tasksRes], client.getTarget().id);
   const verifyJobs = unwrapDataArray(verifyRes.payload);
   const pruneStores = new Set(
     unwrapDataArray(pruneRes.payload)
@@ -642,7 +837,13 @@ async function collectPbsFleetSnapshot(
       .filter((s) => s !== '')
   );
   const rawStores = unwrapDataArray(usageRes.payload);
-  const storeCtx: PbsStoreContext = { client, verifyJobs, pruneStores, nowMs };
+  const storeCtx: PbsStoreContext = {
+    client,
+    verifyJobs,
+    pruneStores,
+    pruneProbeOk: pruneRes.ok,
+    nowMs,
+  };
   const pbsDatastores = await Promise.all(
     rawStores.map((raw) => buildPbsDatastoreSummary(storeCtx, raw))
   );
@@ -665,7 +866,7 @@ async function collectPbsFleetSnapshot(
   };
 }
 
-function mapPdmRemoteToNode(raw: Record<string, unknown>, nowMs: number): NodeTelemetry {
+function mapPdmRemoteToNode(raw: Record<string, unknown>): NodeTelemetry {
   return {
     node: toString(raw.id, toString(raw.name, 'remote')),
     online: raw.status !== 'offline',
@@ -673,7 +874,6 @@ function mapPdmRemoteToNode(raw: Record<string, unknown>, nowMs: number): NodeTe
     memRatio: toNumber(raw.mem_ratio, 0),
     ramTotalGb: toNumber(raw.ram_total_gb, 0),
     ramUsedGb: toNumber(raw.ram_used_gb, 0),
-    certNotAfterEpochMs: nowMs + 90 * DAY_MS,
   };
 }
 
@@ -685,11 +885,12 @@ async function collectPdmFleetSnapshot(
     safeProbeJson(client, '/api2/json/remotes'),
     safeProbeJson(client, '/api2/json/resources/status'),
   ]);
+  assertAnyProbeSucceeded([remotesRes, statusRes], client.getTarget().id);
   const remotes = unwrapDataArray(remotesRes.payload);
   const summary = unwrapDataObject(statusRes.payload);
   return {
     quorate: remotes.length > 0,
-    nodes: remotes.map((r) => mapPdmRemoteToNode(r, nowMs)),
+    nodes: remotes.map((r) => mapPdmRemoteToNode(r)),
     failedTaskCount: toNumber(summary.failed_tasks, 0),
     storagePools: [],
     disks: [],
@@ -706,7 +907,8 @@ async function collectPdmFleetSnapshot(
 export async function collectLiveFleetSnapshot(
   client: ProxmoxRestClient,
   target: FleetTarget,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  scope: FleetSnapshotScope = 'full'
 ): Promise<FleetDiagnosticInput> {
   if (target.kind === 'pbs') {
     return collectPbsFleetSnapshot(client, nowMs);
@@ -714,7 +916,7 @@ export async function collectLiveFleetSnapshot(
   if (target.kind === 'pdm') {
     return collectPdmFleetSnapshot(client, nowMs);
   }
-  return collectPveFleetSnapshot(client, nowMs);
+  return collectPveFleetSnapshot(client, nowMs, scope);
 }
 
 export async function correlateInventoryPbsSnapshots(
@@ -783,6 +985,12 @@ async function collectPveAptComponents(
   return deduplicateComponents(mapped);
 }
 
+function resolveFallbackComponentName(kind: FleetTarget['kind']): FleetComponentName {
+  if (kind === 'pbs') return 'proxmox-backup-server';
+  if (kind === 'pdm') return 'proxmox-datacenter-manager';
+  return 'pve-manager';
+}
+
 async function collectVersionFallback(
   client: ProxmoxRestClient,
   target: FleetTarget
@@ -792,9 +1000,7 @@ async function collectVersionFallback(
   if (version === '') {
     return [];
   }
-  const component: FleetComponentName =
-    target.kind === 'pbs' ? 'proxmox-backup-server' : 'pve-manager';
-  return [{ component, version }];
+  return [{ component: resolveFallbackComponentName(target.kind), version }];
 }
 
 export async function collectLiveComponents(
@@ -817,6 +1023,7 @@ export interface TaskLogsCollection {
 export interface TaskLogsQueryOptions {
   readonly node?: string;
   readonly limit?: number;
+  readonly offset?: number;
   readonly upid?: string;
 }
 
@@ -845,7 +1052,9 @@ async function resolveTaskNode(
   if (direct !== null) {
     return direct;
   }
-  return target.kind === 'pbs' ? 'localhost' : discoverFirstPveNode(client);
+  return target.kind === 'pbs' || target.kind === 'pdm'
+    ? 'localhost'
+    : discoverFirstPveNode(client);
 }
 
 export async function collectLiveTaskLogs(
@@ -854,9 +1063,10 @@ export async function collectLiveTaskLogs(
   query: TaskLogsQueryOptions = {}
 ): Promise<TaskLogsCollection> {
   const node = await resolveTaskNode(client, target, query);
-  const { limit } = normalizePagination(query.limit, 0);
+  const { limit, offset } = normalizePagination(query.limit, query.offset);
   const base = PVE_COLLECTOR_ENDPOINTS.nodeTasks(node);
-  const tasksRes = await client.getJson(`${base}?limit=${limit}`);
+  const startParam = offset > 0 ? `&start=${offset}` : '';
+  const tasksRes = await client.getJson(`${base}?limit=${limit}${startParam}`);
   const tasks = unwrapDataArray(tasksRes).map(
     (row) => redactUnknown(row) as Record<string, unknown>
   );
@@ -864,7 +1074,7 @@ export async function collectLiveTaskLogs(
     return { node, tasks };
   }
   const logRes = await client.getJson(
-    `${base}/${encodeURIComponent(query.upid.trim())}/log?limit=${limit}`
+    `${base}/${encodeURIComponent(query.upid.trim())}/log?limit=${limit}${startParam}`
   );
   const upidLogs = unwrapDataArray(logRes)
     .map((line) => toString(line.t))

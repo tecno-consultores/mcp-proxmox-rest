@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  qa:
-    name: Rule Zero Docker QA Gate (Lint, Unit, BATS, DAST, Chaos, Pack, Security)
+  qa-fast:
+    name: Rule Zero Docker QA Gate (Lint, Format, Unit, BATS, DAST, Promptfoo, Chaos, Pack, Security)
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -33,24 +33,51 @@ jobs:
       - name: Install dependencies in ephemeral Docker
         run: ./scripts/qa.sh install
 
-      - name: Run lint, format, unit (>=95% per-file), BATS, DAST, Chaos & pack
+      - name: Run lint, format, architecture, unit (>=95% per-file), BATS, DAST, Promptfoo, Chaos & pack
         run: |
           ./scripts/qa.sh lint
           ./scripts/qa.sh format
+          ./scripts/qa.sh arch
           ./scripts/qa.sh unit
           ./scripts/qa.sh bats
           ./scripts/qa.sh dast
           ./scripts/qa.sh chaos
           ./scripts/qa.sh pack
 
-      - name: Refresh Graphify AST & verify zero cycles / boundary integrity
-        run: ./scripts/actualizar-grafos-graphify.sh
+      - name: Refresh Graphify AST & dependency/infra security audit (Trivy IaC/CVE)
+        run: |
+          ./scripts/actualizar-grafos-graphify.sh
+          ./scripts/qa.sh security
 
-      - name: Dependency audit, secret scan & Trivy IaC/CVE audit
-        run: ./scripts/qa.sh security
+  compat-node:
+    name: Node.js Runtime Compatibility (${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - '20.19'
+          - '22'
 
-  e2e:
-    name: Real Docker Compose + TLS 1.3 Replay + MCP SDK & BDD E2E
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build & verify unit + transport integration tests on Node ${{ matrix.node }}
+        run: |
+          docker run --rm --restart=no \
+            --security-opt=no-new-privileges:true --cap-drop=ALL \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
+            -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
+            -v "$(pwd):/app" -w /app \
+            node:${{ matrix.node }}-slim sh -lc 'corepack enable && corepack prepare pnpm@10.28.2 --activate && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build && pnpm exec vitest run'
+
+  e2e-compose:
+    name: Real Production Docker Compose + Multi-Protocol TLS 1.3 Replay + MCP SDK & BDD E2E
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -63,13 +90,20 @@ jobs:
       - name: Install dependencies in ephemeral Docker
         run: ./scripts/qa.sh install
 
-      - name: Run full Docker Compose E2E suite
+      - name: Run full Docker Compose E2E suite (production Compose + multi-protocol TLS 1.3 + Safe Mode writes)
         run: ./scripts/qa.sh e2e
 
   mutation:
-    name: Stryker Mutation Testing Gate (MSI >= 80%)
+    name: Stryker Mutation Shard (${{ matrix.shard }}, MSI >= 80% per file)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - security
+          - proxmox
+          - mcp-runtime
 
     steps:
       - name: Checkout repository
@@ -77,18 +111,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore Stryker incremental mutation cache
+      - name: Restore Stryker incremental cache (${{ matrix.shard }})
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: .agents/.cache/stryker/incremental.json
-          key: stryker-v2-${{ hashFiles('stryker.config.json', 'vitest.stryker.config.ts', 'pnpm-lock.yaml', 'src/**/*.ts', 'tests/**/*.ts') }}
+          path: .agents/.cache/stryker/incremental-${{ matrix.shard }}.json
+          key: stryker-v3-${{ matrix.shard }}-${{ hashFiles('stryker.*.config.json', 'vitest.stryker.config.ts', 'pnpm-lock.yaml', 'src/**/*.ts', 'tests/**/*.ts') }}
           restore-keys: |
-            stryker-v2-
+            stryker-v3-${{ matrix.shard }}-
 
       - name: Install dependencies in ephemeral Docker
         run: ./scripts/qa.sh install
 
-      - name: Run Stryker mutation testing (MSI >= 80%)
+      - name: Run Stryker mutation shard (${{ matrix.shard }}) & per-file MSI >= 80% check
         run: |
           CPUS="$(nproc)"
-          QA_CPU_LIMIT="${CPUS}" STRYKER_CONCURRENCY="${CPUS}" ./scripts/qa.sh mutation
+          QA_CPU_LIMIT="${CPUS}" STRYKER_CONCURRENCY="${CPUS}" ./scripts/qa.sh mutation "${{ matrix.shard }}"

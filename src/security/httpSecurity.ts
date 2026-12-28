@@ -6,21 +6,38 @@ import * as path from 'node:path';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import { redactString, redactUnknown } from './redactor.js';
 
-export interface NonceConsumptionInput {
+interface NonceConsumptionInput {
   readonly planId: string;
   readonly nonce: string;
   readonly expiresAtMs: number;
   readonly nowMs: number;
 }
 
+const DEFAULT_MAX_NONCES = 4096;
+
 export class SingleUseNonceStore {
+  private readonly maxEntries: number;
   private readonly used = new Map<string, number>();
+
+  public constructor(maxEntries = DEFAULT_MAX_NONCES) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
 
   private pruneExpired(nowMs: number): void {
     for (const [key, exp] of this.used.entries()) {
       if (exp < nowMs) {
         this.used.delete(key);
       }
+    }
+  }
+
+  private evictIfFull(): void {
+    if (this.used.size < this.maxEntries) {
+      return;
+    }
+    const oldest = this.used.keys().next().value;
+    if (oldest !== undefined) {
+      this.used.delete(oldest);
     }
   }
 
@@ -34,6 +51,7 @@ export class SingleUseNonceStore {
         EXIT_GUARDRAIL
       );
     }
+    this.evictIfFull();
     this.used.set(compositeKey, input.expiresAtMs);
   }
 
@@ -110,6 +128,7 @@ export class HttpSlidingWindowRateLimiter {
     }
     const recent = (existing ?? []).filter((ts) => ts > cutoff);
     if (recent.length >= this.maxRequests) {
+      this.buckets.delete(clientKey);
       this.buckets.set(clientKey, recent);
       return false;
     }
@@ -133,6 +152,7 @@ export interface HttpAuditRecord {
 
 export type AuditSinkFn = ((record: HttpAuditRecord) => void) & {
   readonly close?: () => void;
+  readonly registerErrorHook?: (fn: (err: unknown) => void) => void;
 };
 
 function openAppend0600NoFollow(filePath: string): number {
@@ -148,46 +168,81 @@ function openAppend0600NoFollow(filePath: string): number {
   return fd;
 }
 
+interface NdjsonSinkState {
+  fd: number | null;
+  pendingWrites: number;
+  closing: boolean;
+  errorHooks: Array<(err: unknown) => void>;
+}
+
+function closeFdQuietly(state: NdjsonSinkState): void {
+  if (state.fd === null || state.pendingWrites > 0) {
+    return;
+  }
+  const current = state.fd;
+  state.fd = null;
+  try {
+    fs.closeSync(current);
+  } catch (err) {
+    for (const hook of state.errorHooks) {
+      hook(err);
+    }
+  }
+}
+
+function notifySinkError(state: NdjsonSinkState, err: unknown): void {
+  for (const hook of state.errorHooks) {
+    hook(err);
+  }
+}
+
 export function createNdjsonAuditSink(
   filePath: string,
   onError?: (err: unknown) => void
 ): AuditSinkFn {
   const resolved = path.resolve(filePath);
-  let fd: number | null = null;
-
-  const ensureFd = (): number => {
-    if (fd === null) {
-      fd = openAppend0600NoFollow(resolved);
-    }
-    return fd;
+  const state: NdjsonSinkState = {
+    fd: null,
+    pendingWrites: 0,
+    closing: false,
+    errorHooks: onError ? [onError] : [],
   };
 
   const sink = ((record: HttpAuditRecord): void => {
+    if (state.closing) {
+      return;
+    }
     try {
       const line = `${JSON.stringify(redactUnknown(record))}\n`;
-      const activeFd = ensureFd();
-      fs.write(activeFd, Buffer.from(line, 'utf8'), (writeErr) => {
-        /* v8 ignore next 3 */
+      if (state.fd === null) {
+        state.fd = openAppend0600NoFollow(resolved);
+      }
+      state.pendingWrites += 1;
+      fs.write(state.fd, Buffer.from(line, 'utf8'), (writeErr) => {
+        state.pendingWrites -= 1;
         if (writeErr !== null) {
-          onError?.(writeErr);
+          notifySinkError(state, writeErr);
+        }
+        if (state.closing) {
+          closeFdQuietly(state);
         }
       });
     } catch (err) {
-      onError?.(err);
+      notifySinkError(state, err);
     }
   }) as AuditSinkFn;
 
   Object.defineProperty(sink, 'close', {
     value: (): void => {
-      if (fd !== null) {
-        const current = fd;
-        fd = null;
-        try {
-          fs.closeSync(current);
-        } catch {
-          /* v8 ignore next */
-        }
-      }
+      state.closing = true;
+      closeFdQuietly(state);
+    },
+    enumerable: false,
+  });
+
+  Object.defineProperty(sink, 'registerErrorHook', {
+    value: (fn: (err: unknown) => void): void => {
+      state.errorHooks.push(fn);
     },
     enumerable: false,
   });

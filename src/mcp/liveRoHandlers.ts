@@ -8,11 +8,13 @@ import {
   collectLiveFleetSnapshot,
   collectLiveTaskLogs,
   correlateInventoryPbsSnapshots,
+  type FleetSnapshotScope,
   type TargetClientPool,
 } from '../proxmox/liveCollector.js';
-import { assertReadonlyApiQuery } from '../proxmox/readonlyGuard.js';
+import { MAX_PAGINATION_LIMIT, assertReadonlyApiQuery } from '../proxmox/readonlyGuard.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import type { DnsLookupAllFn } from '../security/externalFetch.js';
+import { paginateList } from '../security/pagination.js';
 import { redactUnknown } from '../security/redactor.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { evaluateChangeBlastRadius, type BlastRadiusInput } from '../services/blastRadius.js';
@@ -96,21 +98,55 @@ export function resolveContextTarget(
   return matched;
 }
 
+function applyDiagnosticParamOverrides(
+  snap: FleetDiagnosticInput,
+  params: Record<string, unknown>
+): FleetDiagnosticInput {
+  const rpoHours = asOptionalNumber(params.rpo_hours);
+  const staleDays = asOptionalNumber(params.snapshot_max_age_days);
+  if (rpoHours === undefined && staleDays === undefined) {
+    return snap;
+  }
+  return {
+    ...snap,
+    ...(rpoHours !== undefined ? { rpoHours } : {}),
+    ...(staleDays !== undefined ? { staleSnapshotDays: staleDays } : {}),
+  };
+}
+
+function shouldCorrelatePbs(target: FleetTarget, scope: FleetSnapshotScope): boolean {
+  return target.kind === 'pve' && (scope === 'full' || scope === 'backup');
+}
+
+async function fetchLiveDiagnosticSnapshot(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  deps: LiveRoHandlersDeps,
+  scope: FleetSnapshotScope
+): Promise<FleetDiagnosticInput> {
+  const target = resolveContextTarget(ctx, args);
+  const nowMs = deps.nowMs?.();
+  const snap = await collectLiveFleetSnapshot(
+    deps.clientPool.getClient(target),
+    target,
+    nowMs,
+    scope
+  );
+  return shouldCorrelatePbs(target, scope)
+    ? correlateInventoryPbsSnapshots(snap, ctx.inventory, deps.clientPool, nowMs)
+    : snap;
+}
+
 async function resolveDiagnosticSnapshot(
   args: Record<string, unknown>,
   ctx: ProxmoxServerContext,
-  deps: LiveRoHandlersDeps
+  deps: LiveRoHandlersDeps,
+  scope: FleetSnapshotScope = 'full'
 ): Promise<FleetDiagnosticInput> {
-  const provided = asParams(args).snapshot as FleetDiagnosticInput | undefined;
-  if (provided !== undefined) {
-    return provided;
-  }
-  const target = resolveContextTarget(ctx, args);
-  const client = deps.clientPool.getClient(target);
-  const snap = await collectLiveFleetSnapshot(client, target, deps.nowMs?.());
-  return target.kind === 'pve'
-    ? correlateInventoryPbsSnapshots(snap, ctx.inventory, deps.clientPool, deps.nowMs?.())
-    : snap;
+  const params = asParams(args);
+  const provided = params.snapshot as FleetDiagnosticInput | undefined;
+  const baseSnap = provided ?? (await fetchLiveDiagnosticSnapshot(args, ctx, deps, scope));
+  return applyDiagnosticParamOverrides(baseSnap, params);
 }
 
 function analyzeHaAndReplication(snapshot: FleetDiagnosticInput): Record<string, unknown> {
@@ -129,26 +165,43 @@ function analyzeHaAndReplication(snapshot: FleetDiagnosticInput): Record<string,
   };
 }
 
+function paginateOptionalField(
+  data: Record<string, unknown>,
+  field: string,
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  const limit = asOptionalNumber(args.limit);
+  const offset = asOptionalNumber(args.offset);
+  if (limit === undefined && offset === undefined) {
+    return data;
+  }
+  const list = Array.isArray(data[field]) ? (data[field] as unknown[]) : [];
+  return { ...data, page: paginateList(list, limit, offset) };
+}
+
 function buildDiagnosticRoHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
   return {
     proxmox_get_cluster_health: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'cluster');
       return okEnvelope(
         'proxmox_get_cluster_health',
         'Collected cluster health and quorum telemetry.',
-        analyzeClusterHealth(snap.quorate, snap.nodes, snap.failedTaskCount, snap.nowMs)
+        analyzeClusterHealth(snap.quorate, snap.nodes, snap.failedTaskCount, snap.nowMs),
+        snap.warnings
       );
     },
     proxmox_inspect_storage_and_ceph: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'storage');
+      const data = analyzeStorageAndCeph(snap.storagePools, snap.disks, snap.cephHealth);
       return okEnvelope(
         'proxmox_inspect_storage_and_ceph',
         'Inspected storage pools, Ceph health, SMART status, and orphan disks.',
-        analyzeStorageAndCeph(snap.storagePools, snap.disks, snap.cephHealth)
+        paginateOptionalField(data, 'storages', args),
+        snap.warnings
       );
     },
     proxmox_inspect_workloads: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'workloads');
       return okEnvelope(
         'proxmox_inspect_workloads',
         'Inspected QEMU VMs and LXC workloads.',
@@ -156,33 +209,46 @@ function buildDiagnosticRoHandlers(deps: LiveRoHandlersDeps): Record<string, Too
           snap.workloads,
           asOptionalNumber(args.limit),
           asOptionalNumber(args.offset)
-        )
+        ),
+        snap.warnings
       );
     },
     proxmox_inspect_network_and_firewall: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'network');
+      const data = analyzeNetworkAndFirewall(
+        snap.datacenterFirewallEnabled,
+        snap.firewallRules,
+        snap.bridges
+      );
       return okEnvelope(
         'proxmox_inspect_network_and_firewall',
         'Inspected datacenter/node bridges, firewall posture, and admin port exposure.',
-        analyzeNetworkAndFirewall(snap.datacenterFirewallEnabled, snap.firewallRules, snap.bridges)
+        paginateOptionalField(data, 'bridges', args),
+        snap.warnings
       );
     },
     proxmox_inspect_ha_and_replication: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'ha');
       return okEnvelope(
         'proxmox_inspect_ha_and_replication',
         'Audited HA quorum and N+1 failover headroom.',
-        analyzeHaAndReplication(snap)
+        analyzeHaAndReplication(snap),
+        snap.warnings
       );
     },
     proxmox_run_360_diagnostics: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'full');
       const report = run360Diagnostics(
         snap,
         asOptionalNumber(args.limit),
         asOptionalNumber(args.offset)
       );
-      return okEnvelope('proxmox_run_360_diagnostics', 'Completed 360 fleet diagnostics.', report);
+      return okEnvelope(
+        'proxmox_run_360_diagnostics',
+        'Completed 360 fleet diagnostics.',
+        report,
+        snap.warnings
+      );
     },
   };
 }
@@ -210,6 +276,14 @@ const READONLY_ALLOWED_QUERY_KEYS: ReadonlySet<string> = new Set([
   'target',
 ]);
 
+function clampQueryLimit(rawVal: unknown): string {
+  const num = Number(rawVal);
+  if (!Number.isFinite(num) || num < 1) {
+    return '1';
+  }
+  return String(Math.min(Math.floor(num), MAX_PAGINATION_LIMIT));
+}
+
 function buildAllowlistedSearchParams(record: Record<string, unknown>): string {
   const search = new URLSearchParams();
   for (const [key, val] of Object.entries(record)) {
@@ -220,7 +294,7 @@ function buildAllowlistedSearchParams(record: Record<string, unknown>): string {
         EXIT_GUARDRAIL
       );
     }
-    search.set(key, String(val));
+    search.set(key, key === 'limit' ? clampQueryLimit(val) : String(val));
   }
   return search.toString();
 }
@@ -245,25 +319,39 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
       );
       const fullApiPath = appendAllowlistedQuery(plan.apiPath, params.query);
       const target = resolveContextTarget(ctx, args);
-      const payload = redactUnknown(await deps.clientPool.getClient(target).getJson(fullApiPath));
+      const rawPayload = await deps.clientPool.getClient(target).getJson(fullApiPath);
+      const payload = redactUnknown(rawPayload);
+      const paged = Array.isArray((payload as Record<string, unknown>)?.data)
+        ? paginateList(
+            (payload as Record<string, unknown>).data as unknown[],
+            plan.limit,
+            plan.offset
+          )
+        : undefined;
       return okEnvelope('proxmox_query_readonly', `Executed RO GET ${fullApiPath}.`, {
         target_id: target.id,
         plan: { ...plan, apiPath: fullApiPath },
         payload,
+        ...(paged !== undefined ? { page: paged } : {}),
       });
     },
     proxmox_inspect_pbs_datastores: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'backup');
       const pbs = analyzePbsAndBackupCoverage(
         snap.pbsDatastores,
         snap.workloads,
         snap.backups,
         snap.rpoHours
       );
-      return okEnvelope('proxmox_inspect_pbs_datastores', 'Inspected PBS datastore health.', pbs);
+      return okEnvelope(
+        'proxmox_inspect_pbs_datastores',
+        'Inspected PBS datastore health.',
+        pbs,
+        snap.warnings
+      );
     },
     proxmox_audit_backup_coverage: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'backup');
       const coverage = analyzePbsAndBackupCoverage(
         snap.pbsDatastores,
         snap.workloads,
@@ -273,17 +361,19 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
       return okEnvelope(
         'proxmox_audit_backup_coverage',
         'Correlated PVE workloads against PBS backup RPO and verification.',
-        coverage
+        coverage,
+        snap.warnings
       );
     },
     proxmox_inspect_snapshots_and_orphans: async (args, ctx) => {
-      const snap = await resolveDiagnosticSnapshot(args, ctx, deps);
+      const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'snapshots');
       const snapshots = analyzeSnapshots(snap.snapshots, snap.staleSnapshotDays);
       const storage = analyzeStorageAndCeph(snap.storagePools, snap.disks, snap.cephHealth);
       return okEnvelope(
         'proxmox_inspect_snapshots_and_orphans',
         'Inspected stale snapshots, locked guests, and orphan disks.',
-        { ...snapshots, orphanDisks: storage.orphanDisks }
+        { ...snapshots, orphanDisks: storage.orphanDisks },
+        snap.warnings
       );
     },
     proxmox_get_task_logs: async (args, ctx) => {
@@ -291,10 +381,12 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
       const target = resolveContextTarget(ctx, args);
       const node = asString(params.node, '');
       const limit = asOptionalNumber(args.limit);
+      const offset = asOptionalNumber(args.offset);
       const upid = asString(params.upid, '');
       const result = await collectLiveTaskLogs(deps.clientPool.getClient(target), target, {
         ...(node !== '' ? { node } : {}),
         ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
         ...(upid !== '' ? { upid } : {}),
       });
       return okEnvelope(
@@ -304,6 +396,89 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
       );
     },
   };
+}
+
+function deriveClusterBlastDefaults(
+  snap: FleetDiagnosticInput,
+  targetNodeName: string
+): Partial<BlastRadiusInput> {
+  const totalVotingNodes = snap.nodes.length;
+  const onlineVotingNodes = snap.nodes.filter((n) => n.online).length;
+  const clusterRamTotalGb = snap.nodes.reduce((sum, n) => sum + n.ramTotalGb, 0);
+  const clusterRamUsedGb = snap.nodes.reduce((sum, n) => sum + n.ramUsedGb, 0);
+  const targetNode =
+    targetNodeName !== '' ? snap.nodes.find((n) => n.node === targetNodeName) : undefined;
+  return {
+    totalVotingNodes,
+    onlineVotingNodes,
+    nodesRemovedByAction: 0,
+    clusterRamTotalGb: Number(clusterRamTotalGb.toFixed(2)),
+    clusterRamUsedGb: Number(clusterRamUsedGb.toFixed(2)),
+    targetNodeRamTotalGb: targetNode?.ramTotalGb ?? 0,
+    cephDegraded: snap.cephHealth !== undefined && snap.cephHealth !== 'HEALTH_OK',
+  };
+}
+
+function hasExplicitBlastMetrics(params: Record<string, unknown>): boolean {
+  return (
+    params.totalVotingNodes !== undefined &&
+    params.onlineVotingNodes !== undefined &&
+    params.clusterRamTotalGb !== undefined
+  );
+}
+
+async function resolveLiveBlastRadiusInput(
+  args: Record<string, unknown>,
+  params: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  deps: LiveRoHandlersDeps
+): Promise<BlastRadiusInput> {
+  const requestedTarget = asString(args.target_id, '').trim();
+  if (requestedTarget === '' || hasExplicitBlastMetrics(params)) {
+    return params as unknown as BlastRadiusInput;
+  }
+  const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'cluster');
+  const defaults = deriveClusterBlastDefaults(snap, asString(params.target_node, '').trim());
+  return { ...defaults, ...params } as unknown as BlastRadiusInput;
+}
+
+function assertBaselineDirConfigured(deps: LiveRoHandlersDeps): void {
+  const baseDir = deps.diffOptions?.fileOptions?.allowedBaseDir;
+  if (baseDir === undefined || baseDir.trim() === '') {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'proxmox_diff_config requires PROXMOX_BASELINE_DIR to confine baseline and signature file paths.',
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function buildConfigDiffOptions(
+  params: Record<string, unknown>,
+  base?: ConfigDiffOptions
+): ConfigDiffOptions {
+  const expectedSha256 = asString(params.expected_sha256, '').trim();
+  const signatureFilePath = asString(params.signature_file_path, '').trim();
+  const ed25519PublicKeyPath = asString(params.ed25519_public_key_path, '').trim();
+  return {
+    ...base,
+    ...(expectedSha256 !== '' ? { expectedSha256 } : {}),
+    ...(signatureFilePath !== '' ? { signatureFilePath } : {}),
+    ...(ed25519PublicKeyPath !== '' ? { ed25519PublicKeyPath } : {}),
+  };
+}
+
+async function resolveDiffLiveConfig(
+  args: Record<string, unknown>,
+  params: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
+  deps: LiveRoHandlersDeps
+): Promise<Record<string, unknown>> {
+  const provided = params.live_config as Record<string, unknown> | undefined;
+  if (provided !== undefined) {
+    return provided;
+  }
+  return (await resolveDiagnosticSnapshot(args, ctx, deps)) as unknown as Record<string, unknown>;
 }
 
 function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
@@ -339,18 +514,13 @@ function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string
       );
     },
     proxmox_diff_config: async (args, ctx) => {
+      assertBaselineDirConfigured(deps);
       const params = asParams(args);
-      let liveConfig = params.live_config as Record<string, unknown> | undefined;
-      if (liveConfig === undefined) {
-        liveConfig = (await resolveDiagnosticSnapshot(args, ctx, deps)) as unknown as Record<
-          string,
-          unknown
-        >;
-      }
+      const liveConfig = await resolveDiffLiveConfig(args, params, ctx, deps);
       const report = diffConfigAgainstBaseline(
         liveConfig,
         asString(params.baseline_path, ''),
-        deps.diffOptions
+        buildConfigDiffOptions(params, deps.diffOptions)
       );
       return okEnvelope(
         'proxmox_diff_config',
@@ -360,8 +530,10 @@ function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string
         report as unknown as Record<string, unknown>
       );
     },
-    proxmox_evaluate_change_blast_radius: (args) => {
-      const report = evaluateChangeBlastRadius(asParams(args) as unknown as BlastRadiusInput);
+    proxmox_evaluate_change_blast_radius: async (args, ctx) => {
+      const params = asParams(args);
+      const input = await resolveLiveBlastRadiusInput(args, params, ctx, deps);
+      const report = evaluateChangeBlastRadius(input);
       return okEnvelope(
         'proxmox_evaluate_change_blast_radius',
         `Classified blast radius as ${report.riskLevel}.`,

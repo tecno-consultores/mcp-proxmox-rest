@@ -1,0 +1,5 @@
+{
+  "/api2/json/version": "api2__json__version.json",
+  "/api2/json/remotes": "api2__json__remotes.json",
+  "/api2/json/nodes/localhost/tasks": "api2__json__nodes__localhost__tasks.json"
+}

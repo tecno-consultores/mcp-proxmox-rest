@@ -17,7 +17,21 @@ export {
   redactString,
   redactUnknown,
 } from './security/redactor.js';
-export { readSecureFileUtf8Sync, type SecureFileReadOptions } from './security/fileGuard.js';
+export {
+  MAX_SECURE_FILE_BYTES,
+  isPathEscapingBase,
+  readSecureFileUtf8Sync,
+  type SecureFileReadOptions,
+} from './security/fileGuard.js';
+export {
+  HttpSlidingWindowRateLimiter,
+  SingleUseNonceStore,
+  createNdjsonAuditSink,
+  formatRedactedErrorLog,
+  type AuditSinkFn,
+  type HttpAuditRecord,
+  type RateLimitOptions,
+} from './security/httpSecurity.js';
 export {
   isIpInCidr,
   isIpv4InCidr,
@@ -156,7 +170,15 @@ export {
   type ProxmoxServerOptions,
   type ToolHandlerFn,
 } from './server.js';
-export { CLI_VERSION, formatHelpText, runCli, type CliRuntimeIo } from './cli.js';
+export {
+  CLI_VERSION,
+  formatHelpText,
+  parseServeFlags,
+  runCli,
+  runServeAsync,
+  type CliRuntimeIo,
+  type ServeFlags,
+} from './cli/runner.js';
 export {
   MAX_PAGINATION_LIMIT,
   assertReadonlyApiQuery,
@@ -224,6 +246,15 @@ export {
   type VmwareMigrationReport,
 } from './services/vmwareMigration.js';
 export {
+  PlanStore,
+  generateIndependentApprovalCode,
+  type ConsumePlanInput,
+  type PlanDomain,
+  type PlanLookupFilter,
+  type PutPlanOptions,
+  type StoredPlanReceipt,
+} from './proxmox/planStore.js';
+export {
   assertTripleLockWriteGate,
   createSignedRemediationPlan,
   executeSafeModePlan,
@@ -252,8 +283,11 @@ export {
   type SemaphoreTemplate,
 } from './semaphore/client.js';
 export {
+  DEFAULT_EXPORT_DIR,
+  assertConfinedExportDir,
   buildFederationBundleV1,
   buildSarif210Report,
+  resolveDefaultExportDir,
   writeComplianceArtifacts0600,
   type ComplianceExportResult,
 } from './services/complianceExport.js';
@@ -324,6 +358,11 @@ export {
   type ProvisionPreflightResult,
 } from './proxmox/guestProvisioner.js';
 export {
+  createRuntimeSecurityState,
+  type RuntimeSecurityState,
+  type SecurityStateBuildOptions,
+} from './runtime/securityState.js';
+export {
   createFullRuntimeHandlers,
   loadRuntimeConfigFromEnv,
   startMcpRuntime,
@@ -334,4 +373,3 @@ export {
   type RuntimeTransportMode,
   type StartRuntimeOptions,
 } from './runtime/bootstrap.js';
-export { parseServeFlags, runServeAsync, type ServeFlags } from './cli.js';

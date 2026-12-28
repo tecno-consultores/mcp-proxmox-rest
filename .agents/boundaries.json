@@ -4,6 +4,8 @@
       "kind": "layers",
       "root": "src",
       "layers": [
+        "cli.ts",
+        "index.ts",
         "cli",
         "runtime",
         "mcp",
@@ -12,12 +14,30 @@
         "semaphore",
         "config",
         "security",
-        "util"
+        "util",
+        "version.ts"
       ]
     },
     {
       "kind": "forbidden",
       "rules": [
+        {
+          "source": "src/version.ts",
+          "forbidden": [
+            "src/util",
+            "src/security",
+            "src/config",
+            "src/services",
+            "src/proxmox",
+            "src/semaphore",
+            "src/mcp",
+            "src/runtime",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts",
+            "src/index.ts"
+          ]
+        },
         {
           "source": "src/util",
           "forbidden": [
@@ -30,7 +50,8 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
@@ -44,7 +65,8 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
@@ -57,7 +79,8 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
@@ -69,7 +92,8 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
@@ -80,7 +104,8 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
@@ -90,12 +115,25 @@
             "src/runtime",
             "src/cli",
             "src/server.ts",
-            "src/cli.ts"
+            "src/cli.ts",
+            "src/index.ts"
           ]
         },
         {
+          "source": "src/server.ts",
+          "forbidden": ["src/runtime", "src/cli", "src/cli.ts", "src/index.ts"]
+        },
+        {
           "source": "src/mcp",
-          "forbidden": ["src/runtime", "src/cli", "src/cli.ts"]
+          "forbidden": ["src/runtime", "src/cli", "src/cli.ts", "src/index.ts"]
+        },
+        {
+          "source": "src/runtime",
+          "forbidden": ["src/cli", "src/cli.ts", "src/index.ts"]
+        },
+        {
+          "source": "src/cli",
+          "forbidden": ["src/cli.ts", "src/index.ts"]
         }
       ]
     }

@@ -8,10 +8,23 @@ import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 export interface SecureFileReadOptions {
   readonly platform?: NodeJS.Platform;
   readonly allowedBaseDir?: string;
+  readonly maxBytes?: number;
+  readonly expectedUid?: number;
+  readonly statSyncFn?: (p: string) => Pick<fs.Stats, 'dev' | 'ino'>;
 }
 
 const POSIX_PERMISSION_MASK = 0o777;
 const FORBIDDEN_GROUP_OTHER_MASK = 0o177;
+export const MAX_SECURE_FILE_BYTES = 10 * 1024 * 1024;
+
+export function isPathEscapingBase(relative: string): boolean {
+  return (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    relative.startsWith('../') ||
+    path.isAbsolute(relative)
+  );
+}
 
 function assertWithinBaseDir(canonicalPath: string, allowedBaseDir?: string): void {
   if (!allowedBaseDir) {
@@ -19,8 +32,7 @@ function assertWithinBaseDir(canonicalPath: string, allowedBaseDir?: string): vo
   }
   const canonicalBase = fs.realpathSync(allowedBaseDir);
   const relative = path.relative(canonicalBase, canonicalPath);
-  const escapesBase = relative.startsWith('..') || path.isAbsolute(relative);
-  if (escapesBase) {
+  if (isPathEscapingBase(relative)) {
     throw new ProxmoxSecurityError(
       'SYMLINK_FORBIDDEN',
       `Path escapes allowed base directory: ${canonicalPath}`,
@@ -39,6 +51,57 @@ function assertPosixMode0600(filePath: string, mode: number, platform: NodeJS.Pl
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `File ${filePath} has unsafe permissions ${octal}; chmod 0600 required.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function resolveExpectedUid(explicitUid?: number): number | undefined {
+  if (explicitUid !== undefined) {
+    return explicitUid;
+  }
+  return typeof process.getuid === 'function' ? process.getuid() : undefined;
+}
+
+function assertPosixOwner(
+  filePath: string,
+  uid: number,
+  platform: NodeJS.Platform,
+  expectedUid?: number
+): void {
+  if (platform === 'win32') {
+    return;
+  }
+  const owner = resolveExpectedUid(expectedUid);
+  if (owner !== undefined && uid !== owner) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `File ${filePath} is not owned by the current process UID (${owner}).`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function assertSameInode(
+  fdStats: fs.Stats,
+  canonicalPath: string,
+  statSyncFn: (p: string) => Pick<fs.Stats, 'dev' | 'ino'> = fs.statSync
+): void {
+  const pathStats = statSyncFn(canonicalPath);
+  if (fdStats.dev !== pathStats.dev || fdStats.ino !== pathStats.ino) {
+    throw new ProxmoxSecurityError(
+      'SYMLINK_FORBIDDEN',
+      `File identity changed during open (TOCTOU detected): ${canonicalPath}`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
+function assertSizeWithinCap(filePath: string, size: number, maxBytes: number): void {
+  if (size > maxBytes) {
+    throw new ProxmoxSecurityError(
+      'RESPONSE_TOO_LARGE',
+      `File ${filePath} exceeds maximum allowed size (${maxBytes} bytes).`,
       EXIT_GUARDRAIL
     );
   }
@@ -78,9 +141,12 @@ export function readSecureFileUtf8Sync(
   options: SecureFileReadOptions = {}
 ): string {
   const resolved = path.resolve(filePath);
+  const platform = options.platform ?? process.platform;
+  const maxBytes = options.maxBytes ?? MAX_SECURE_FILE_BYTES;
   const fd = openRegularNoFollow(resolved);
   try {
     const stats = assertFdRegularFile(fd, resolved);
+    assertSizeWithinCap(resolved, stats.size, maxBytes);
     const canonical = fs.realpathSync(resolved);
     if (canonical !== resolved) {
       throw new ProxmoxSecurityError(
@@ -89,8 +155,10 @@ export function readSecureFileUtf8Sync(
         EXIT_GUARDRAIL
       );
     }
+    assertSameInode(stats, canonical, options.statSyncFn);
     assertWithinBaseDir(canonical, options.allowedBaseDir);
-    assertPosixMode0600(canonical, stats.mode, options.platform ?? process.platform);
+    assertPosixMode0600(canonical, stats.mode, platform);
+    assertPosixOwner(canonical, stats.uid, platform, options.expectedUid);
     return fs.readFileSync(fd, 'utf8');
   } finally {
     fs.closeSync(fd);

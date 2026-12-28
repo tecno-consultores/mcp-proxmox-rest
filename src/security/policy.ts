@@ -3,14 +3,9 @@
 
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 
-export const PROTECTED_TAGS: ReadonlySet<string> = new Set([
-  'prod',
-  'protected',
-  'quorum',
-  'pinned',
-]);
+const PROTECTED_TAGS: ReadonlySet<string> = new Set(['prod', 'protected', 'quorum', 'pinned']);
 
-export const IAC_TAG_PATTERNS: readonly string[] = Object.freeze([
+const IAC_TAG_PATTERNS: readonly string[] = Object.freeze([
   'managed-by:opentofu',
   'opentofu',
   'terraform',

@@ -24,6 +24,8 @@ describe('REQ-070: Contract verification of all collector endpoints against Prox
     const pbsByPath = new Map(pbsEntries.map((e) => [e.path, e]));
 
     expect(COLLECTOR_ENDPOINT_REGISTRY.length).toBeGreaterThanOrEqual(40);
+    // REQ-121: expanded nested non-AGPL apidoc.js tree fixtures cover >= 90 PVE+PBS endpoints
+    expect(pveEntries.length + pbsEntries.length).toBeGreaterThanOrEqual(90);
     for (const spec of COLLECTOR_ENDPOINT_REGISTRY) {
       const table = spec.product === 'pve' ? pveByPath : pbsByPath;
       const found = table.get(spec.schemaPath);
@@ -36,5 +38,13 @@ describe('REQ-070: Contract verification of all collector endpoints against Prox
         `Endpoint '${spec.schemaPath}' missing HTTP method ${spec.method}`
       ).toContain(spec.method);
     }
+
+    // Verify Safe Mode v2, firewall 3-level rollback & provisioning mutation endpoints
+    expect(pveByPath.get('/cluster/firewall/rules')?.methods).toContain('POST');
+    expect(pveByPath.get('/nodes/{node}/firewall/rules/{pos}')?.methods).toContain('DELETE');
+    expect(pveByPath.get('/nodes/{node}/qemu/{vmid}/clone')?.methods).toContain('POST');
+    expect(pveByPath.get('/nodes/{node}/lxc/{vmid}/resize')?.methods).toContain('PUT');
+    expect(pbsByPath.get('/admin/datastore/{store}/namespace')?.methods).toContain('GET');
+    expect(pbsByPath.get('/admin/verify/{id}/run')?.methods).toContain('POST');
   });
 });

@@ -18,9 +18,9 @@ COPY src ./src
 COPY assets ./assets
 RUN pnpm run build && pnpm prune --prod --ignore-scripts
 
-FROM sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77 AS runtime
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS runtime
 
-ARG VERSION=2.3.2
+ARG VERSION=3.0.0
 ARG VCS_REF=local
 
 LABEL org.opencontainers.image.title="mcp-proxmox-rest" \

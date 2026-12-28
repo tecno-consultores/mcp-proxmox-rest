@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as net from 'node:net';
 import type * as tls from 'node:tls';
 import { Agent, buildConnector, fetch as undiciFetch, type Dispatcher } from 'undici';
 import type { FleetTarget } from '../config/inventory.js';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { readStreamBounded } from '../security/externalFetch.js';
+import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import { redactString } from '../security/redactor.js';
 import {
   assertTargetDnsAllowed,
@@ -80,16 +82,19 @@ export function verifyPeerCertificateFingerprint(
 export interface PinnedTlsConnectOptions {
   readonly minVersion: 'TLSv1.2';
   readonly rejectUnauthorized: boolean;
+  readonly ca?: string;
   readonly checkServerIdentity?: (hostname: string, cert: tls.PeerCertificate) => Error | undefined;
 }
 
 export function buildPinnedTlsConnectOptions(
-  expectedFingerprint?: string
+  expectedFingerprint?: string,
+  caPem?: string
 ): PinnedTlsConnectOptions {
   if (expectedFingerprint === undefined) {
     return {
       minVersion: 'TLSv1.2',
       rejectUnauthorized: true,
+      ...(caPem !== undefined ? { ca: caPem } : {}),
     };
   }
   return {
@@ -97,6 +102,18 @@ export function buildPinnedTlsConnectOptions(
     rejectUnauthorized: false,
     checkServerIdentity: (_hostname: string, cert: tls.PeerCertificate): Error | undefined =>
       verifyPeerCertificateFingerprint(expectedFingerprint, cert),
+  };
+}
+
+function buildPinnedLookup(pinnedIp: string): net.LookupFunction {
+  const family = net.isIPv6(pinnedIp) ? 6 : 4;
+  return (_hostname, opts, cb) => {
+    const callback = cb as (...args: unknown[]) => void;
+    if (opts.all === true) {
+      callback(null, [{ address: pinnedIp, family }]);
+      return;
+    }
+    callback(null, pinnedIp, family);
   };
 }
 
@@ -127,9 +144,16 @@ function handlePinnedConnect(
   };
 }
 
-export function createPinnedTlsDispatcher(expectedFingerprint?: string): Dispatcher {
+export function createPinnedTlsDispatcher(
+  expectedFingerprint?: string,
+  caPem?: string,
+  pinnedIp?: string
+): Dispatcher {
+  const lookupOpt = pinnedIp !== undefined ? { lookup: buildPinnedLookup(pinnedIp) } : {};
   if (expectedFingerprint === undefined) {
-    return new Agent({ connect: buildPinnedTlsConnectOptions() });
+    return new Agent({
+      connect: { ...buildPinnedTlsConnectOptions(undefined, caPem), ...lookupOpt },
+    });
   }
   // Disable TLS session ticket resumption (maxCachedSessions: 0) so every pinned TLS 1.3
   // connection presents its peer certificate and socket.getPeerCertificate() is never empty.
@@ -137,6 +161,7 @@ export function createPinnedTlsDispatcher(expectedFingerprint?: string): Dispatc
     minVersion: 'TLSv1.2',
     rejectUnauthorized: false,
     maxCachedSessions: 0,
+    ...lookupOpt,
   });
   return new Agent({
     connect: (opts, cb) => {
@@ -198,14 +223,19 @@ function toRedactedTransportError(error: unknown): ProxmoxSecurityError {
   return new ProxmoxSecurityError('TRANSPORT_ERROR', redactString(rawMessage), EXIT_TRANSPORT);
 }
 
-/* v8 ignore next */
-const DEFAULT_FETCH_FN: RestFetchFn = (url, init) => undiciFetch(url, init);
+function defaultRestFetch(
+  url: string,
+  init: Parameters<RestFetchFn>[1]
+): Promise<RestFetchResponse> {
+  return undiciFetch(url, init);
+}
 
 interface ResolvedClientConfig {
   readonly timeoutMs: number;
   readonly urlPolicy: TargetUrlPolicy;
   readonly breaker: TargetCircuitBreaker;
   readonly fetchFn: RestFetchFn;
+  readonly usesDefaultFetch: boolean;
   readonly dnsLookupFn?: TargetDnsLookupFn;
 }
 
@@ -217,7 +247,8 @@ function resolveBaseClientConfig(
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     urlPolicy: options.urlPolicy ?? {},
     breaker: options.circuitBreaker ?? new TargetCircuitBreaker(targetId),
-    fetchFn: options.fetchFn ?? DEFAULT_FETCH_FN,
+    fetchFn: options.fetchFn ?? defaultRestFetch,
+    usesDefaultFetch: options.fetchFn === undefined,
   };
 }
 
@@ -229,10 +260,18 @@ function resolveClientConfig(
   return options.dnsLookupFn ? { ...base, dnsLookupFn: options.dnsLookupFn } : base;
 }
 
+function loadOptionalTargetCaPem(tlsCaFile?: string): string | undefined {
+  if (tlsCaFile === undefined || tlsCaFile.trim() === '') {
+    return undefined;
+  }
+  return readSecureFileUtf8Sync(tlsCaFile);
+}
+
 export class ProxmoxRestClient {
   private readonly target: FleetTarget;
   private readonly authHeader: string;
   private readonly config: ResolvedClientConfig;
+  private readonly caPem?: string;
   private readonly dispatcher: Dispatcher;
 
   public constructor(
@@ -243,7 +282,15 @@ export class ProxmoxRestClient {
     this.target = target;
     this.authHeader = buildAuthHeader(target.kind, target.tokenId, tokenSecret);
     this.config = resolveClientConfig(target.id, options);
-    this.dispatcher = createPinnedTlsDispatcher(target.tlsFingerprintSha256);
+    const caPem = loadOptionalTargetCaPem(target.tlsCaFile);
+    if (caPem !== undefined) {
+      this.caPem = caPem;
+    }
+    this.dispatcher = createPinnedTlsDispatcher(target.tlsFingerprintSha256, caPem);
+  }
+
+  public async close(): Promise<void> {
+    await this.dispatcher.close();
   }
 
   public getTarget(): FleetTarget {
@@ -258,31 +305,35 @@ export class ProxmoxRestClient {
     return this.requestJson('GET', apiPath);
   }
 
-  private usesCidrOnlyPolicy(): boolean {
+  private hasAllowedCidrs(): boolean {
     const cidrs = this.config.urlPolicy.allowedCidrs;
-    const hosts = this.config.urlPolicy.allowedHosts;
-    const hasCidrs = cidrs !== undefined && cidrs.length > 0;
-    const hasHosts = hosts !== undefined && hosts.length > 0;
-    return hasCidrs && !hasHosts;
+    return cidrs !== undefined && cidrs.length > 0;
   }
 
-  private async validateTargetDestination(targetUrl: string): Promise<void> {
-    if (!this.usesCidrOnlyPolicy()) {
+  private hasAllowedHosts(): boolean {
+    const hosts = this.config.urlPolicy.allowedHosts;
+    return hosts !== undefined && hosts.length > 0;
+  }
+
+  private async validateTargetDestination(targetUrl: string): Promise<string | undefined> {
+    if (!this.hasAllowedCidrs()) {
       validateTargetUrl(targetUrl, this.config.urlPolicy);
-      return;
+      return undefined;
     }
-    const parsed = validateTargetUrl(targetUrl, {
+    const hostPolicy: TargetUrlPolicy = {
       offlineMode: Boolean(this.config.urlPolicy.offlineMode),
       isExternalFeed: Boolean(this.config.urlPolicy.isExternalFeed),
-    });
-    await assertTargetDnsAllowed(parsed, this.config.urlPolicy, this.config.dnsLookupFn);
+      ...(this.hasAllowedHosts() ? { allowedHosts: this.config.urlPolicy.allowedHosts! } : {}),
+    };
+    const parsed = validateTargetUrl(targetUrl, hostPolicy);
+    return assertTargetDnsAllowed(parsed, this.config.urlPolicy, this.config.dnsLookupFn);
   }
 
   public async getText(apiPath: string, maxBytes = 8 * 1024 * 1024): Promise<string> {
     const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
-    await this.validateTargetDestination(targetUrl);
+    const pinnedIp = await this.validateTargetDestination(targetUrl);
     this.config.breaker.assertCanExecute();
-    return this.executeTextRequest(targetUrl, maxBytes);
+    return this.executeTextRequest(targetUrl, maxBytes, pinnedIp);
   }
 
   public async postJson(
@@ -309,27 +360,46 @@ export class ProxmoxRestClient {
     body?: Readonly<Record<string, unknown>>
   ): Promise<unknown> {
     const targetUrl = buildApiUrl(resolveTargetOrigin(this.target), apiPath);
-    await this.validateTargetDestination(targetUrl);
-    this.config.breaker.assertCanExecute();
+    const pinnedIp = await this.validateTargetDestination(targetUrl);
     const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
-    return this.executeRequest(method, targetUrl, serializedBody);
+    this.config.breaker.assertCanExecute();
+    return this.executeRequest(method, targetUrl, serializedBody, pinnedIp);
+  }
+
+  private createRequestDispatcher(pinnedIp?: string): {
+    readonly dispatcher: Dispatcher;
+    readonly ephemeral: boolean;
+  } {
+    if (pinnedIp !== undefined && this.config.usesDefaultFetch) {
+      return {
+        dispatcher: createPinnedTlsDispatcher(
+          this.target.tlsFingerprintSha256,
+          this.caPem,
+          pinnedIp
+        ),
+        ephemeral: true,
+      };
+    }
+    return { dispatcher: this.dispatcher, ephemeral: false };
   }
 
   private async fetchWithTimeout(
     targetUrl: string,
     init: Omit<Parameters<RestFetchFn>[1], 'signal' | 'dispatcher'>,
-    maxBytes: number
+    maxBytes: number,
+    pinnedIp?: string
   ): Promise<{ status: number; ok: boolean; bodyText: string }> {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(new Error('Request timed out')),
       this.config.timeoutMs
     );
+    const { dispatcher, ephemeral } = this.createRequestDispatcher(pinnedIp);
     try {
       const response = await this.config.fetchFn(targetUrl, {
         ...init,
         signal: controller.signal,
-        dispatcher: this.dispatcher,
+        dispatcher,
       });
       const bodyText = await readResponseBounded(response, maxBytes, controller);
       return { status: response.status, ok: response.ok, bodyText };
@@ -342,6 +412,9 @@ export class ProxmoxRestClient {
       throw toRedactedTransportError(error);
     } finally {
       clearTimeout(timer);
+      if (ephemeral) {
+        void dispatcher.close();
+      }
     }
   }
 
@@ -362,7 +435,8 @@ export class ProxmoxRestClient {
   private async executeRequest(
     method: RestHttpMethod,
     targetUrl: string,
-    serializedBody?: string
+    serializedBody?: string,
+    pinnedIp?: string
   ): Promise<unknown> {
     const headers: Record<string, string> = {
       Authorization: this.authHeader,
@@ -377,7 +451,8 @@ export class ProxmoxRestClient {
         redirect: 'error',
         ...(serializedBody !== undefined ? { body: serializedBody } : {}),
       },
-      MAX_JSON_RESPONSE_BYTES
+      MAX_JSON_RESPONSE_BYTES,
+      pinnedIp
     );
     return this.handleHttpResponse(status, ok, bodyText);
   }
@@ -396,7 +471,11 @@ export class ProxmoxRestClient {
     }
   }
 
-  private async executeTextRequest(targetUrl: string, maxBytes: number): Promise<string> {
+  private async executeTextRequest(
+    targetUrl: string,
+    maxBytes: number,
+    pinnedIp?: string
+  ): Promise<string> {
     const { status, ok, bodyText } = await this.fetchWithTimeout(
       targetUrl,
       {
@@ -408,7 +487,8 @@ export class ProxmoxRestClient {
           'Accept-Encoding': 'gzip',
         },
       },
-      maxBytes
+      maxBytes,
+      pinnedIp
     );
     if (!ok) {
       this.handleHttpFailure(status, bodyText);

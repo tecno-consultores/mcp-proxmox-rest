@@ -16,6 +16,7 @@ import {
   type SignedRemediationPlan,
 } from '../proxmox/safeMode.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import type { ScopedPrincipal } from '../security/rbac.js';
 import type { SemaphoreDispatchRequest, SemaphoreRestClient } from '../semaphore/client.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
 import { evaluateCisAudit, type CisAuditReport } from '../services/cisAudit.js';
@@ -215,31 +216,66 @@ function toPublicPlanSummary(plan: SignedRemediationPlan): Record<string, unknow
   };
 }
 
+function notifyRemediationCodeIfNeeded(
+  deps: Wave3HandlersDeps,
+  plan: SignedRemediationPlan,
+  stored: ReturnType<PlanStore['put']>
+): void {
+  if ((deps.approvalMode ?? 'code-only') !== 'code-only') {
+    return;
+  }
+  const notify = deps.approvalCodeNotifier ?? DEFAULT_APPROVAL_NOTIFIER;
+  notify({
+    planId: stored.planId,
+    targetId: plan.targetId,
+    action: plan.action,
+    approvalCode: stored.approvalCode,
+    expiresAtMs: plan.expiresAtMs,
+  });
+}
+
 function handlePlanRemediation(
   args: Record<string, unknown>,
+  ctx: ProxmoxServerContext,
   deps: Wave3HandlersDeps,
   planStore: PlanStore
 ): ToolOutputEnvelope {
+  const principal = requirePrincipal(ctx);
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
   const planInput = resolvePlanInput(args);
-  const plan = createSignedRemediationPlan(planInput, deps.planSigningSecret, nowMs);
-  const stored = planStore.put(plan, deps.planSigningSecret, nowMs, planInput.body);
-  const mode = deps.approvalMode ?? 'code-only';
-  if (mode === 'code-only') {
-    const notify = deps.approvalCodeNotifier ?? DEFAULT_APPROVAL_NOTIFIER;
-    notify({
-      planId: stored.planId,
-      targetId: plan.targetId,
-      action: plan.action,
-      approvalCode: stored.approvalCode,
-      expiresAtMs: plan.expiresAtMs,
-    });
-  }
+  const target = resolveRequiredTarget(ctx, planInput.targetId);
+  const boundInput: SafeModePlanInput = { ...planInput, targetId: target.id };
+  const plan = createSignedRemediationPlan(boundInput, deps.planSigningSecret, nowMs);
+  const stored = planStore.put(plan, deps.planSigningSecret, nowMs, {
+    ...(boundInput.body !== undefined ? { plannedBody: boundInput.body } : {}),
+    domain: 'remediation',
+    principalId: principal.principalId,
+  });
+  notifyRemediationCodeIfNeeded(deps, plan, stored);
   return okEnvelope(
     'proxmox_plan_remediation',
     `Created server-stored signed plan ${plan.planId} (TTL <= 300s). Approval code emitted out-of-band.`,
     toPublicPlanSummary(plan)
   );
+}
+
+function resolveRequiredTarget(ctx: ProxmoxServerContext, targetId: string): FleetTarget {
+  if (targetId === '') {
+    const first = ctx.inventory.targets[0];
+    if (first === undefined) {
+      throw new ProxmoxSecurityError(
+        'INVALID_CONFIG',
+        'No inventory targets configured.',
+        EXIT_CONFIG
+      );
+    }
+    return first;
+  }
+  const found = ctx.inventory.targets.find((t) => t.id === targetId);
+  if (found === undefined) {
+    throw new ProxmoxSecurityError('INVALID_CONFIG', `Unknown target '${targetId}'.`, EXIT_CONFIG);
+  }
+  return found;
 }
 
 function formatSafeApplySummary(
@@ -285,21 +321,37 @@ function requirePlanId(params: Record<string, unknown>): string {
 function peekRequiredPlan(
   planStore: PlanStore,
   planId: string,
-  nowMs: number
+  nowMs: number,
+  principalId: string
 ): SignedRemediationPlan {
-  const preview = planStore.peek(planId, nowMs);
+  const preview = planStore.peek(planId, nowMs, { domain: 'remediation', principalId });
   if (preview === null) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Remediation plan '${planId}' was not found, expired, or already consumed.`,
+      `Remediation plan '${planId}' was not found, expired, or not authorized for this principal/domain.`,
       EXIT_GUARDRAIL
     );
   }
   return preview;
 }
 
+function assertOptionalTargetIdMatchesPlan(
+  args: Record<string, unknown>,
+  planTargetId: string
+): void {
+  const requested = typeof args.target_id === 'string' ? args.target_id.trim() : '';
+  if (requested !== '' && requested !== planTargetId) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Requested target_id '${requested}' does not match signed plan target '${planTargetId}'.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 interface ApplyExecutionBundle {
-  readonly planId: string;
+  readonly plan: SignedRemediationPlan;
+  readonly principalId: string;
   readonly params: Record<string, unknown>;
   readonly ctx: ProxmoxServerContext;
   readonly deps: Wave3HandlersDeps;
@@ -309,15 +361,9 @@ interface ApplyExecutionBundle {
 }
 
 async function consumeAndExecutePlan(bundle: ApplyExecutionBundle): Promise<ToolOutputEnvelope> {
-  const { planId, params, ctx, deps, planStore, callbacks, nowMs } = bundle;
+  const { plan, principalId, params, ctx, deps, planStore, callbacks, nowMs } = bundle;
   const approvalMode = deps.approvalMode ?? 'code-only';
-  const plan = planStore.consume({
-    planId,
-    ...(typeof params.approval_code === 'string' ? { approvalCode: params.approval_code } : {}),
-    signingSecret: deps.planSigningSecret,
-    nowMs,
-    requireCode: approvalMode === 'code-only',
-  });
+  const approvalCode = typeof params.approval_code === 'string' ? params.approval_code : undefined;
   const receipt = await executeSafeModePlan(
     plan,
     deps.planSigningSecret,
@@ -327,11 +373,32 @@ async function consumeAndExecutePlan(bundle: ApplyExecutionBundle): Promise<Tool
       overrideProtectedTags: params.override_protected_tags === true,
       ...(ctx.elicitApproval ? { elicitApproval: ctx.elicitApproval } : {}),
       ...(deps.nonceStore ? { nonceStore: deps.nonceStore } : {}),
+      onApprovedConsume: () => {
+        planStore.consume({
+          planId: plan.planId,
+          ...(approvalCode !== undefined ? { approvalCode } : {}),
+          signingSecret: deps.planSigningSecret,
+          nowMs,
+          requireCode: approvalMode === 'code-only',
+          domain: 'remediation',
+          principalId,
+        });
+      },
       nowMs,
     },
     callbacks
   );
   return formatSafeApplyEnvelope(plan.planId, receipt);
+}
+
+function assertHasMutateScope(principal: ScopedPrincipal): void {
+  if (!principal.scopes.has('proxmox:mutate')) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `WRITES_DISABLED: Principal '${principal.principalId}' lacks scope 'proxmox:mutate'.`,
+      EXIT_GUARDRAIL
+    );
+  }
 }
 
 async function handleApplyPlannedChange(
@@ -340,10 +407,13 @@ async function handleApplyPlannedChange(
   deps: Wave3HandlersDeps,
   planStore: PlanStore
 ): Promise<ToolOutputEnvelope> {
+  const principal = requirePrincipal(ctx);
+  assertHasMutateScope(principal);
   const params = asParams(args);
   const planId = requirePlanId(params);
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
-  const preview = peekRequiredPlan(planStore, planId, nowMs);
+  const preview = peekRequiredPlan(planStore, planId, nowMs, principal.principalId);
+  assertOptionalTargetIdMatchesPlan(args, preview.targetId);
   const target = findTarget(ctx, preview.targetId);
   if (target === undefined) {
     return failEnvelope(
@@ -355,10 +425,13 @@ async function handleApplyPlannedChange(
   assertTripleLockWriteGate({
     globalAllowWrites: ctx.allowWrites,
     target,
-    principal: requirePrincipal(ctx),
+    principal,
     requiredScope: 'proxmox:mutate',
   });
-  const plannedBody = planStore.peekBody(planId, nowMs);
+  const plannedBody = planStore.peekBody(planId, nowMs, {
+    domain: 'remediation',
+    principalId: principal.principalId,
+  });
   const callbacks = resolveCallbacksForApply(
     {
       target,
@@ -375,7 +448,16 @@ async function handleApplyPlannedChange(
       'Safe Mode callbacks not configured.'
     );
   }
-  return consumeAndExecutePlan({ planId, params, ctx, deps, planStore, callbacks, nowMs });
+  return consumeAndExecutePlan({
+    plan: preview,
+    principalId: principal.principalId,
+    params,
+    ctx,
+    deps,
+    planStore,
+    callbacks,
+    nowMs,
+  });
 }
 
 function resolveSemaphoreMode(
@@ -385,18 +467,37 @@ function resolveSemaphoreMode(
   if (args.dry_run === true) {
     return 'check';
   }
+  if (args.dry_run === false) {
+    return 'apply';
+  }
   return params.mode === 'apply' ? 'apply' : 'check';
+}
+
+function pickDryRunTaskId(
+  args: Record<string, unknown>,
+  p: Record<string, unknown>
+): Pick<SemaphoreDispatchRequest, 'dryRunTaskId'> {
+  const raw = args.dry_run_task_id ?? p.dry_run_task_id;
+  return typeof raw === 'number' ? { dryRunTaskId: raw } : {};
+}
+
+function pickOptionalSemaphoreExtras(
+  args: Record<string, unknown>,
+  p: Record<string, unknown>
+): Pick<SemaphoreDispatchRequest, 'dryRunTaskId' | 'message'> {
+  return {
+    ...pickDryRunTaskId(args, p),
+    ...(typeof p.message === 'string' ? { message: p.message } : {}),
+  };
 }
 
 function parseSemaphoreRequest(args: Record<string, unknown>): SemaphoreDispatchRequest {
   const p = asParams(args);
-  const dryRunTaskId = typeof p.dry_run_task_id === 'number' ? p.dry_run_task_id : undefined;
-  const message = typeof p.message === 'string' ? p.message : undefined;
+  const rawTemplateId = args.template_id ?? p.template_id;
   return {
-    templateId: Number(p.template_id),
+    templateId: Number(rawTemplateId),
     mode: resolveSemaphoreMode(args, p),
-    ...(dryRunTaskId !== undefined ? { dryRunTaskId } : {}),
-    ...(message !== undefined ? { message } : {}),
+    ...pickOptionalSemaphoreExtras(args, p),
   };
 }
 
@@ -404,29 +505,19 @@ function resolveSemaphoreGateTarget(
   args: Record<string, unknown>,
   ctx: ProxmoxServerContext
 ): FleetTarget {
-  const targetId = typeof args.target_id === 'string' ? args.target_id : undefined;
-  if (targetId !== undefined) {
-    const found = findTarget(ctx, targetId);
-    if (found === undefined) {
-      throw new ProxmoxSecurityError(
-        'INVALID_CONFIG',
-        `Unknown target '${targetId}'.`,
-        EXIT_CONFIG
-      );
-    }
-    return found;
+  const targetId = firstString(args.target_id, asParams(args).target_id).trim();
+  if (targetId === '') {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      "WRITES_DISABLED: Semaphore apply mode requires an explicit 'target_id' configured with allow_writes=true.",
+      EXIT_GUARDRAIL
+    );
   }
-  return {
-    id: 'semaphore',
-    name: 'Semaphore REST Connector',
-    kind: 'pve',
-    host: 'https://semaphore.local',
-    port: 443,
-    tokenId: 'semaphore',
-    tokenSecretEnv: 'SEMAPHORE_API_TOKEN',
-    allowWrites: true,
-    tags: [],
-  };
+  const found = ctx.inventory.targets.find((t) => t.id === targetId);
+  if (found === undefined) {
+    throw new ProxmoxSecurityError('INVALID_CONFIG', `Unknown target '${targetId}'.`, EXIT_CONFIG);
+  }
+  return found;
 }
 
 async function handleSemaphoreRun(
@@ -458,21 +549,58 @@ async function handleSemaphoreRun(
   );
 }
 
+function resolveOptionalCisTarget(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext
+): FleetTarget | undefined {
+  const requestedId = typeof args.target_id === 'string' ? args.target_id.trim() : '';
+  if (requestedId === '') {
+    return ctx.inventory.targets[0];
+  }
+  const found = findTarget(ctx, requestedId);
+  if (found === undefined) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Unknown target '${requestedId}'.`,
+      EXIT_CONFIG
+    );
+  }
+  return found;
+}
+
 async function computeServerSideCisReport(
   args: Record<string, unknown>,
   ctx: ProxmoxServerContext,
   deps: Wave3HandlersDeps
 ): Promise<{ readonly targetId: string; readonly report: CisAuditReport }> {
-  const requestedId = typeof args.target_id === 'string' ? args.target_id : undefined;
-  const target = findTarget(ctx, requestedId);
+  const target = resolveOptionalCisTarget(args, ctx);
   if (target === undefined || deps.clientPool === undefined) {
     return {
-      targetId: requestedId ?? 'fleet',
+      targetId: target?.id ?? 'fleet',
       report: evaluateCisAudit({ checks: {} }),
     };
   }
   const cisInput = await collectLiveCisInput(deps.clientPool.getClient(target), target);
   return { targetId: target.id, report: evaluateCisAudit(cisInput) };
+}
+
+function selectBundleTargets(
+  args: Record<string, unknown>,
+  ctx: ProxmoxServerContext
+): readonly FleetTarget[] {
+  const requestedId = typeof args.target_id === 'string' ? args.target_id.trim() : '';
+  if (requestedId === '') {
+    return ctx.inventory.targets;
+  }
+  const target = ctx.inventory.targets.find((t) => t.id === requestedId);
+  if (target === undefined) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Unknown target '${requestedId}'.`,
+      EXIT_CONFIG
+    );
+  }
+  return [target];
 }
 
 async function handleExportComplianceSarif(
@@ -496,10 +624,10 @@ async function handleExportComplianceSarif(
 export function createWave3Handlers(deps: Wave3HandlersDeps): Record<string, ToolHandlerFn> {
   const planStore = deps.planStore ?? new PlanStore();
   return {
-    proxmox_plan_remediation: (args) => handlePlanRemediation(args, deps, planStore),
+    proxmox_plan_remediation: (args, ctx) => handlePlanRemediation(args, ctx, deps, planStore),
     proxmox_export_remediation_bundle: (args, ctx) => {
       const findingIds = (asParams(args).finding_ids as string[] | undefined) ?? [];
-      const bundle = generateRemediationBundle(ctx.inventory.targets, findingIds);
+      const bundle = generateRemediationBundle(selectBundleTargets(args, ctx), findingIds);
       return okEnvelope(
         'proxmox_export_remediation_bundle',
         'Generated Ansible inventory, curated playbook, and bpg/proxmox HCL bundle.',

@@ -20,6 +20,7 @@ export interface JwtVerifierConfig extends JwtClaimValidationConfig {
 
 export interface VerifiedJwtClaims {
   readonly principalId: string;
+  readonly displayName?: string;
   readonly role: string;
   readonly scopes: readonly string[];
   readonly toolsetProfile?: string;
@@ -34,7 +35,14 @@ interface ParsedJwt {
 
 const JWT_SKEW_SECONDS = 30;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
-const PRINCIPAL_CLAIMS = ['preferred_username', 'username', 'email', 'sub'] as const;
+const PRINCIPAL_CLAIMS = ['sub', 'preferred_username', 'username', 'email'] as const;
+const DISPLAY_CLAIMS = ['preferred_username', 'username', 'email'] as const;
+const ALLOWED_JWT_TYPES: ReadonlySet<string> = new Set([
+  'jwt',
+  'at+jwt',
+  'application/jwt',
+  'application/at+jwt',
+]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -112,17 +120,34 @@ function isNotBeforeValid(nbf: unknown, nowSec: number): boolean {
   return nowSec + JWT_SKEW_SECONDS >= nbf;
 }
 
+function isIssuedAtValid(iat: unknown, nowSec: number): boolean {
+  if (iat === undefined) {
+    return true;
+  }
+  if (typeof iat !== 'number' || !Number.isFinite(iat)) {
+    return false;
+  }
+  return iat <= nowSec + JWT_SKEW_SECONDS;
+}
+
 function isTimeWindowValid(payload: Record<string, unknown>, nowSec: number): boolean {
   const exp = payload.exp;
   if (typeof exp !== 'number' || !Number.isFinite(exp)) {
     return false;
   }
-  return nowSec <= exp + JWT_SKEW_SECONDS && isNotBeforeValid(payload.nbf, nowSec);
+  return (
+    nowSec <= exp + JWT_SKEW_SECONDS &&
+    isNotBeforeValid(payload.nbf, nowSec) &&
+    isIssuedAtValid(payload.iat, nowSec)
+  );
 }
 
 function extractScopes(payload: Record<string, unknown>): readonly string[] {
   if (typeof payload.scope === 'string') {
-    return payload.scope.split(/\s+/).filter((s) => s.length > 0);
+    const parsed = payload.scope.split(/\s+/).filter((s) => s.length > 0);
+    if (parsed.length > 0) {
+      return parsed;
+    }
   }
   if (Array.isArray(payload.scopes)) {
     return payload.scopes.filter((s): s is string => typeof s === 'string' && s.length > 0);
@@ -130,14 +155,29 @@ function extractScopes(payload: Record<string, unknown>): readonly string[] {
   return [];
 }
 
-function extractPrincipalId(payload: Record<string, unknown>): string | null {
-  for (const key of PRINCIPAL_CLAIMS) {
+function extractFirstCleanClaim(
+  payload: Record<string, unknown>,
+  keys: readonly string[]
+): string | null {
+  for (const key of keys) {
     const val = payload[key];
     if (typeof val === 'string' && val.trim().length > 0 && !hasControlCharacters(val)) {
       return val.trim();
     }
   }
   return null;
+}
+
+function extractPrincipalId(payload: Record<string, unknown>): string | null {
+  return extractFirstCleanClaim(payload, PRINCIPAL_CLAIMS);
+}
+
+function extractDisplayName(
+  payload: Record<string, unknown>,
+  principalId: string
+): string | undefined {
+  const display = extractFirstCleanClaim(payload, DISPLAY_CLAIMS);
+  return display !== null && display !== principalId ? display : undefined;
 }
 
 function isIssuerAndWindowValid(
@@ -164,9 +204,14 @@ function buildValidatedClaims(
   payload: Record<string, unknown>
 ): VerifiedJwtClaims {
   const toolsetProfile = extractOptionalProfile(payload);
-  return toolsetProfile !== undefined
-    ? { principalId, role, scopes, toolsetProfile }
-    : { principalId, role, scopes };
+  const displayName = extractDisplayName(payload, principalId);
+  return {
+    principalId,
+    ...(displayName !== undefined ? { displayName } : {}),
+    role,
+    scopes,
+    ...(toolsetProfile !== undefined ? { toolsetProfile } : {}),
+  };
 }
 
 function extractRole(payload: Record<string, unknown>): string {
@@ -201,11 +246,18 @@ export function createPublicKeyObject(pem: string, expectedAlg: JwtSupportedAlg)
   return key;
 }
 
-function isHeaderAlgAllowed(
+function isJwtTypeAllowed(typ: unknown): boolean {
+  if (typ === undefined) {
+    return true;
+  }
+  return typeof typ === 'string' && ALLOWED_JWT_TYPES.has(typ.trim().toLowerCase());
+}
+
+function isAcceptableHeader(
   header: Record<string, unknown>,
   expectedAlg: JwtSupportedAlg
 ): boolean {
-  return header.alg === expectedAlg && header.crit === undefined;
+  return header.alg === expectedAlg && header.crit === undefined && isJwtTypeAllowed(header.typ);
 }
 
 export function parseJwtHeaderForLookup(
@@ -213,7 +265,7 @@ export function parseJwtHeaderForLookup(
   expectedAlg: JwtSupportedAlg
 ): { readonly valid: true; readonly kid?: string } | { readonly valid: false } {
   const parsed = parseJwtSections(token);
-  if (parsed === null || !isHeaderAlgAllowed(parsed.header, expectedAlg)) {
+  if (parsed === null || !isAcceptableHeader(parsed.header, expectedAlg)) {
     return { valid: false };
   }
   const kid = parsed.header.kid;
@@ -224,13 +276,6 @@ export function extractJwtHeaderKid(token: string): string | undefined {
   const parsed = parseJwtSections(token);
   const kid = parsed?.header.kid;
   return typeof kid === 'string' && kid.trim().length > 0 ? kid.trim() : undefined;
-}
-
-function isAcceptableHeader(
-  header: Record<string, unknown>,
-  expectedAlg: JwtSupportedAlg
-): boolean {
-  return header.alg === expectedAlg && header.crit === undefined;
 }
 
 export function verifyJwtWithKey(

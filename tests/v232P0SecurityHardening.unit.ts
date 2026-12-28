@@ -45,7 +45,7 @@ const PVE_WRITE_TARGET: FleetTarget = {
 
 const ADMIN_PRINCIPAL = {
   principalId: 'p0-admin',
-  authMethod: 'static_bearer' as const,
+  authMethod: 'bearer_token' as const,
   role: 'admin' as const,
   scopes: new Set([
     'proxmox:read',

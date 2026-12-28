@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/nodes/localhost/tasks",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "upid": "UPID:localhost:00000100:00000001:694AF600:remote-sync::auditor@pdm:",
+        "status": "OK",
+        "starttime": 1765999000,
+        "endtime": 1765999010
+      }
+    ]
+  }
+}

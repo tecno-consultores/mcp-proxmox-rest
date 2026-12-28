@@ -32,3 +32,4 @@ This directory holds the Spec-Driven Development (SDD/EARS) feature specificatio
 | `SPEC-V230-REAL-WORLD-HARDENING-AND-LXC-CLONE` | [v230-real-world-hardening-and-lxc-clone.spec.md](features/v230-real-world-hardening-and-lxc-clone.spec.md) | `v2.3.0` | `IMPLEMENTED` | `REQ-089..REQ-094` |
 | `SPEC-V231-SAFEMODE-FIREWALL-RULES-FALLBACK` | [v231-safe-mode-firewall-rules-fallback.spec.md](features/v231-safe-mode-firewall-rules-fallback.spec.md) | `v2.3.1` | `IMPLEMENTED` | `REQ-095..REQ-097` |
 | `SPEC-V232-P0-SECURITY-AND-SAFEMODE-HARDENING` | [v232-p0-security-and-safemode-hardening.spec.md](features/v232-p0-security-and-safemode-hardening.spec.md) | `v2.3.2` | `IMPLEMENTED` | `REQ-098..REQ-105` |
+| `SPEC-V300-FAIL-CLOSED-HARDENING-AND-REAL-WORLD-PYRAMID` | [v300-fail-closed-hardening-and-real-world-pyramid.spec.md](features/v300-fail-closed-hardening-and-real-world-pyramid.spec.md) | `v3.0.0` | `IMPLEMENTED` | `REQ-106..REQ-123` |

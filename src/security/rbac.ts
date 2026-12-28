@@ -311,6 +311,13 @@ function buildOidcVerifierOptions(config: HttpAuthConfig) {
   };
 }
 
+export function hasCompleteOidcConfig(auth: HttpAuthConfig): boolean {
+  return (
+    auth.oidcJwksVerifier !== undefined ||
+    (Boolean(auth.oidcJwksUrl) && Boolean(auth.jwtIssuer) && Boolean(auth.jwtAudience))
+  );
+}
+
 export function createOidcVerifierFromConfig(config: HttpAuthConfig): OidcJwksVerifier | undefined {
   if (config.oidcJwksVerifier !== undefined) {
     return config.oidcJwksVerifier;
@@ -463,7 +470,7 @@ function authenticateWithCompiledBearer(
   };
 }
 
-export function authenticateCompiledHttpRequest(
+function authenticateCompiledHttpRequest(
   authHeader: string | undefined,
   compiled: CompiledHttpAuth
 ): ScopedPrincipal | null {
@@ -512,13 +519,6 @@ function hasCompletePemConfig(config: HttpAuthConfig): boolean {
     (config.preloadedJwtPublicKeyPem || config.jwtPubkeyFile) &&
     config.jwtIssuer &&
     config.jwtAudience
-  );
-}
-
-function hasCompleteOidcConfig(config: HttpAuthConfig): boolean {
-  return (
-    config.oidcJwksVerifier !== undefined ||
-    Boolean(config.oidcJwksUrl && config.jwtIssuer && config.jwtAudience)
   );
 }
 

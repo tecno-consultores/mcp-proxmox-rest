@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { FleetTarget } from '../config/inventory.js';
-import type { TargetClientPool } from '../proxmox/liveCollector.js';
+import { collectLiveFleetSnapshot, type TargetClientPool } from '../proxmox/liveCollector.js';
 import { assertTripleLockWriteGate } from '../proxmox/safeMode.js';
 import { pollUpidTask, type UpidPollOptions } from '../proxmox/upidPoller.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
@@ -327,12 +327,53 @@ function buildAuthoritativeBlastInput(
   };
 }
 
-function assertAuthoritativeBlastRadius(
+function buildBlastBaseFromClusterSnap(
+  snap: Awaited<ReturnType<typeof collectLiveFleetSnapshot>>,
+  node: string
+): BlastRadiusInput {
+  const onlineNodes = snap.nodes.filter((n) => n.online);
+  const totalRamGb = onlineNodes.reduce((sum, n) => sum + n.ramTotalGb, 0);
+  const usedRamGb = onlineNodes.reduce((sum, n) => sum + n.ramUsedGb, 0);
+  const sourceNode = snap.nodes.find((n) => n.node === node);
+  return {
+    action: 'live_migrate',
+    totalVotingNodes: snap.nodes.length,
+    onlineVotingNodes: onlineNodes.length,
+    nodesRemovedByAction: 0,
+    clusterRamTotalGb: Math.max(1, totalRamGb),
+    clusterRamUsedGb: usedRamGb,
+    targetNodeRamTotalGb: sourceNode?.ramTotalGb ?? 0,
+    cephDegraded: snap.cephHealth === 'HEALTH_WARN' || snap.cephHealth === 'HEALTH_ERR',
+  };
+}
+
+async function resolveLiveClusterBlastBase(
+  deps: LiveMutationHandlersDeps,
+  target: FleetTarget,
+  node: string
+): Promise<BlastRadiusInput> {
+  try {
+    const snap = await collectLiveFleetSnapshot(
+      deps.clientPool.getClient(target),
+      target,
+      undefined,
+      'cluster'
+    );
+    return snap.nodes.length === 0 ? DEFAULT_BLAST_BASE : buildBlastBaseFromClusterSnap(snap, node);
+  } catch {
+    return DEFAULT_BLAST_BASE;
+  }
+}
+
+async function assertAuthoritativeBlastRadius(
+  deps: LiveMutationHandlersDeps,
+  loc: WorkloadLocator,
   cfg: Record<string, unknown>,
   params: Record<string, unknown>
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const callerBlast = params.blast_radius as BlastRadiusInput | undefined;
-  const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(cfg, callerBlast));
+  const base = callerBlast ?? (await resolveLiveClusterBlastBase(deps, loc.target, loc.node));
+  const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(cfg, base));
   if (blast.riskLevel === 'DESTRUCTIVE' && params.override_destructive !== true) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
@@ -357,20 +398,29 @@ async function handleLiveMigrateWorkload(
   const kind = params.kind === 'lxc' ? 'lxc' : 'qemu';
   const loc: WorkloadLocator = { target, node, kind, vmid };
   const cfg = await assertLiveWorkloadTagsAllowed(deps, loc, params);
-  const blast = assertAuthoritativeBlastRadius(cfg, params);
+  const blast = await assertAuthoritativeBlastRadius(deps, loc, cfg, params);
   const endpoint = `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/migrate`;
+  const migrateBody =
+    kind === 'lxc' ? { target: targetNode, restart: 1 } : { target: targetNode, online: 1 };
   if (isDryRun) {
     return okEnvelope(
       'proxmox_live_migrate_workload',
       `Dry-run migration planned for ${kind}/${vmid} (${node} -> ${targetNode}).`,
-      { dry_run: true, target_id: target.id, endpoint, target_node: targetNode, blast }
+      {
+        dry_run: true,
+        target_id: target.id,
+        endpoint,
+        target_node: targetNode,
+        body: migrateBody,
+        blast,
+      }
     );
   }
   const data = await runUpidTrackedPost(deps, {
     target,
     node,
     endpoint,
-    body: { target: targetNode, online: 1 },
+    body: migrateBody,
   });
   return okEnvelope(
     'proxmox_live_migrate_workload',

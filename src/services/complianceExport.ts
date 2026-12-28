@@ -3,13 +3,25 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
+import { isPathEscapingBase } from '../security/fileGuard.js';
 import { redactUnknown } from '../security/redactor.js';
 import { PACKAGE_VERSION } from '../version.js';
 import type { CisAuditReport, CisDirectiveResult, CisSeverity } from './cisAudit.js';
 
-export const DEFAULT_EXPORT_DIR = '/tmp/mcp-proxmox-exports';
+export function resolveDefaultExportDir(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string {
+  const xdgState = env.XDG_STATE_HOME?.trim();
+  if (xdgState) {
+    return path.join(xdgState, 'mcp-proxmox-rest', 'exports');
+  }
+  return path.join(os.homedir(), '.local', 'state', 'mcp-proxmox-rest', 'exports');
+}
+
+export const DEFAULT_EXPORT_DIR = resolveDefaultExportDir();
 
 export interface ComplianceExportResult {
   readonly sarifPath: string;
@@ -135,12 +147,21 @@ export function writeFileAtomic0600NoFollow(filePath: string, content: string): 
     (fs.constants.O_NOFOLLOW ?? 0);
   const fd = fs.openSync(tmpPath, flags, 0o600);
   try {
-    fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, content, 'utf8');
-  } finally {
-    fs.closeSync(fd);
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, content, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup of temp artifact
+    }
+    throw err;
   }
-  fs.renameSync(tmpPath, filePath);
 }
 
 function assertWithinBase(
@@ -150,8 +171,37 @@ function assertWithinBase(
   message: string
 ): void {
   const rel = path.relative(realBase, targetPath);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (isPathEscapingBase(rel)) {
     throw new ProxmoxSecurityError(code, message, EXIT_GUARDRAIL);
+  }
+}
+
+function ensureSegmentDirNoSymlink(segmentPath: string, requestedDir: string): void {
+  try {
+    if (fs.lstatSync(segmentPath).isSymbolicLink()) {
+      throw new ProxmoxSecurityError(
+        'SYMLINK_FORBIDDEN',
+        `Export output_dir '${requestedDir}' traverses a symlink outside PROXMOX_EXPORT_DIR.`,
+        EXIT_GUARDRAIL
+      );
+    }
+  } catch (err) {
+    if (err instanceof ProxmoxSecurityError) {
+      throw err;
+    }
+    fs.mkdirSync(segmentPath, { mode: 0o700 });
+  }
+}
+
+function createConfinedSubdirs(realBase: string, candidate: string, requestedDir: string): void {
+  const rel = path.relative(realBase, candidate);
+  if (rel === '') {
+    return;
+  }
+  let current = realBase;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    ensureSegmentDirNoSymlink(current, requestedDir);
   }
 }
 
@@ -159,6 +209,7 @@ export function assertConfinedExportDir(
   requestedDir: string | undefined,
   allowedBaseDir = DEFAULT_EXPORT_DIR
 ): string {
+  assertNotSymlinkIfExists(allowedBaseDir);
   fs.mkdirSync(allowedBaseDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(allowedBaseDir, 0o700);
   const realBase = fs.realpathSync(allowedBaseDir);
@@ -174,7 +225,7 @@ export function assertConfinedExportDir(
     'PERMISSION_DENIED',
     `Export output_dir '${requestedDir}' escapes allowed PROXMOX_EXPORT_DIR '${realBase}'.`
   );
-  fs.mkdirSync(candidate, { recursive: true, mode: 0o700 });
+  createConfinedSubdirs(realBase, candidate, requestedDir);
   const realTarget = fs.realpathSync(candidate);
   assertWithinBase(
     realBase,

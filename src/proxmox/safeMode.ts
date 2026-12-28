@@ -80,6 +80,7 @@ export interface SafeModeExecutionRequest {
   readonly approvalCodeVerified?: boolean;
   readonly elicitApproval?: ElicitApprovalFn;
   readonly overrideProtectedTags?: boolean;
+  readonly onApprovedConsume?: () => void;
   readonly nonceStore?: NonceConsumer;
   readonly nowMs?: number;
 }
@@ -87,6 +88,7 @@ export interface SafeModeExecutionRequest {
 export interface SafeModeCallbacks {
   readonly takePreSnapshot: () => Promise<string>;
   readonly getPreSnapshotWarnings?: () => readonly string[];
+  readonly getRollbackWarnings?: () => readonly string[];
   readonly applyMutation: () => Promise<Record<string, unknown>>;
   readonly verifyPostFix: () => Promise<boolean>;
   readonly rollback: (snapshotId: string) => Promise<boolean | void>;
@@ -121,13 +123,20 @@ const CURATED_STATIC_DEFAULTS: Readonly<
   },
 });
 
+function compareCodepoint(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
 function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalizeValue);
   }
   if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>)
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => compareCodepoint(a, b))
       .map(([k, v]) => [k, canonicalizeValue(v)] as const);
     return Object.fromEntries(entries);
   }
@@ -552,17 +561,24 @@ async function assertApprovalAndProtection(
   plan: SignedRemediationPlan,
   req: SafeModeExecutionRequest
 ): Promise<void> {
-  if (req.approvalMode === 'code-only') {
-    assertCodeOnlyApproval(req);
-  } else if (req.approvalMode === 'elicitation-required') {
-    await assertElicitationApproval(plan, req);
-  }
   if (hasProtectedTags(plan.tags) && req.overrideProtectedTags !== true) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `Protected workload tags detected on '${plan.resourceId}'; explicit override_protected_tags=true required.`,
       EXIT_GUARDRAIL
     );
+  }
+  if (req.approvalMode === 'code-only') {
+    assertCodeOnlyApproval(req);
+  } else if (req.approvalMode === 'elicitation-required') {
+    await assertElicitationApproval(plan, req);
+  }
+}
+
+function collectRollbackWarnings(callbacks: SafeModeCallbacks, warnings: string[]): void {
+  const rbWarnings = callbacks.getRollbackWarnings?.();
+  if (rbWarnings !== undefined && rbWarnings.length > 0) {
+    warnings.push(...rbWarnings);
   }
 }
 
@@ -573,8 +589,8 @@ async function performRollback(
   warnings: string[]
 ): Promise<boolean> {
   try {
-    const outcome = await callbacks.rollback(snapshotId);
-    const rolledBack = outcome !== false;
+    const rolledBack = (await callbacks.rollback(snapshotId)) !== false;
+    collectRollbackWarnings(callbacks, warnings);
     warnings.push(
       rolledBack
         ? `${reason}; automatic rollback executed using ${snapshotId}.`
@@ -668,6 +684,7 @@ export async function executeSafeModePlan(
   const nowMs = request.nowMs ?? Date.now();
   assertValidPlanSignatureAndTtl(plan, signingSecret, nowMs);
   await assertApprovalAndProtection(plan, request);
+  request.onApprovedConsume?.();
   request.nonceStore?.consumeOnce({
     planId: plan.planId,
     nonce: plan.nonce,

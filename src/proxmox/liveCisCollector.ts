@@ -18,20 +18,26 @@ import {
 import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
 import type { ProxmoxRestClient } from './restClient.js';
 
-interface SafeGetResult {
+export interface SafeGetResult {
   readonly ok: boolean;
   readonly forbidden: boolean;
-  readonly circuitOpen?: boolean;
+  readonly circuitOpen: boolean;
+  readonly error?: unknown;
   readonly payload: unknown;
 }
 
 const DAY_MS = 86_400_000;
 const SEVEN_DAYS_MS = 7 * DAY_MS;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
-const MAX_GUEST_CONFIG_PROBES = 20;
+const MAX_GUEST_CONFIG_PROBES = 50;
 const MAX_PBS_STORE_PROBES = 5;
+const MAX_NODE_AUDIT_CONCURRENCY = 5;
 
 const HEALTHY_SMART_STATES: ReadonlySet<string> = new Set(['PASSED', 'OK', 'UNKNOWN']);
+const PBS_MANIFEST_SIGN_ONLY_FILES: ReadonlySet<string> = new Set([
+  'index.json.blob',
+  'client.log.blob',
+]);
 const PVE_NA_DIRECTIVES: readonly string[] = Object.freeze([
   'PBS-BAK-02',
   'PBS-BAK-03',
@@ -41,13 +47,20 @@ const PVE_NA_DIRECTIVES: readonly string[] = Object.freeze([
 const PBS_NA_DIRECTIVES: readonly string[] = Object.freeze(
   CIS_30_DIRECTIVES.filter((d) => d.domain !== 'PBS-BAK').map((d) => d.id)
 );
+const ALL_CIS_DIRECTIVES: readonly string[] = Object.freeze(CIS_30_DIRECTIVES.map((d) => d.id));
 
 function classifyProbeError(err: unknown): SafeGetResult {
   if (err instanceof ProxmoxSecurityError && err.code === 'CIRCUIT_OPEN') {
-    return { ok: false, forbidden: true, circuitOpen: true, payload: null };
+    return { ok: false, forbidden: false, circuitOpen: true, error: err, payload: null };
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return { ok: false, forbidden: msg.includes('HTTP 403'), payload: null };
+  return {
+    ok: false,
+    forbidden: msg.includes('HTTP 403'),
+    circuitOpen: false,
+    error: err,
+    payload: null,
+  };
 }
 
 export async function safeProbeJson(
@@ -55,15 +68,50 @@ export async function safeProbeJson(
   apiPath: string
 ): Promise<SafeGetResult> {
   try {
-    return { ok: true, forbidden: false, payload: await client.getJson(apiPath) };
+    return {
+      ok: true,
+      forbidden: false,
+      circuitOpen: false,
+      payload: await client.getJson(apiPath),
+    };
   } catch (err) {
     return classifyProbeError(err);
   }
 }
 
-function markForbidden(res: SafeGetResult, key: string, forbidden: Set<string>): void {
-  if (res.forbidden) {
-    forbidden.add(key);
+async function runBatched<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += concurrency) {
+    const chunk = items.slice(i, i + concurrency);
+    results.push(...(await Promise.all(chunk.map(fn))));
+  }
+  return results;
+}
+
+interface ProbeErrorSets {
+  readonly forbidden: Set<string>;
+  readonly circuitOpen: Set<string>;
+}
+
+function recordProbeIssue(res: SafeGetResult, key: string, sets: ProbeErrorSets): void {
+  if (res.circuitOpen) {
+    sets.circuitOpen.add(key);
+  } else if (res.forbidden) {
+    sets.forbidden.add(key);
+  }
+}
+
+function recordListIssues(
+  results: readonly SafeGetResult[],
+  key: string,
+  sets: ProbeErrorSets
+): void {
+  for (const res of results) {
+    recordProbeIssue(res, key, sets);
   }
 }
 
@@ -123,6 +171,39 @@ function isActiveExpiredUser(user: Record<string, unknown>, nowMs: number): bool
   return exp > 0 && exp * 1000 < nowMs;
 }
 
+function isTfaEntryEnabled(entry: Record<string, unknown>): boolean {
+  return entry.enable !== false && entry.enable !== 0;
+}
+
+function userHasActiveTfa(rawUser: Record<string, unknown>): boolean {
+  if (Array.isArray(rawUser.entries)) {
+    return rawUser.entries.map(asRecord).some(isTfaEntryEnabled);
+  }
+  return isTfaEntryEnabled(rawUser);
+}
+
+function evaluateTfaCoverage(tfaPayload: unknown): boolean {
+  const entries = unwrapArray(tfaPayload);
+  const activeUsers = entries.filter(userHasActiveTfa);
+  if (activeUsers.length === 0) {
+    return false;
+  }
+  const hasRootEntry = entries.some((e) => toStr(e.userid) === 'root@pam');
+  if (hasRootEntry) {
+    return activeUsers.some((e) => toStr(e.userid) === 'root@pam');
+  }
+  return true;
+}
+
+function isExternalNotificationTarget(target: Record<string, unknown>): boolean {
+  if (target.disable === true || target.disable === 1) {
+    return false;
+  }
+  const name = toStr(target.name).trim().toLowerCase();
+  const origin = toStr(target.origin).trim().toLowerCase();
+  return name !== 'mail-to-root' && origin !== 'builtin';
+}
+
 function hasClusterAuditOption(optsRes: SafeGetResult): boolean {
   const o = unwrapObject(optsRes.payload);
   return toStr(o.syslog) !== '' || toStr(o.email_from) !== '';
@@ -132,7 +213,7 @@ function hasActiveNotificationOrSyslog(
   optsRes: SafeGetResult,
   notifRes: SafeGetResult
 ): boolean | undefined {
-  if (notifRes.ok && unwrapArray(notifRes.payload).some((target) => target.disable !== true)) {
+  if (notifRes.ok && unwrapArray(notifRes.payload).some(isExternalNotificationTarget)) {
     return true;
   }
   return optsRes.ok || notifRes.ok ? hasClusterAuditOption(optsRes) : undefined;
@@ -152,7 +233,7 @@ function evaluateSecurityDirectives(
     checks.set('PVE-SEC-11', tok.noExpiring);
     checks.set('PVE-SEC-12', !list.some((u) => isActiveExpiredUser(u, nowMs)));
   }
-  setCheck(checks, 'PVE-SEC-03', res.tfa!, (p) => unwrapArray(p).length > 0);
+  setCheck(checks, 'PVE-SEC-03', res.tfa!, evaluateTfaCoverage);
   setCheck(checks, 'PVE-SEC-04', res.fwOpt!, (p) => {
     const o = unwrapObject(p);
     return o.enable === 1 && toStr(o.policy_in, 'DROP').toUpperCase() === 'DROP';
@@ -178,21 +259,30 @@ interface GuestRef {
   readonly vmid: number;
 }
 
-function extractGuestRefs(resources: readonly Record<string, unknown>[]): readonly GuestRef[] {
+function isTemplateResource(r: Record<string, unknown>): boolean {
+  return r.template === 1 || r.template === '1';
+}
+
+function extractAllGuestRefs(resources: readonly Record<string, unknown>[]): readonly GuestRef[] {
   return resources
-    .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && toNum(r.vmid, 0) > 0)
+    .filter(
+      (r) =>
+        (r.type === 'qemu' || r.type === 'lxc') && !isTemplateResource(r) && toNum(r.vmid, 0) > 0
+    )
     .map((r) => ({
       node: toStr(r.node),
       kind: r.type === 'lxc' ? ('lxc' as const) : ('qemu' as const),
       vmid: toNum(r.vmid, 0),
     }))
-    .filter((g) => g.node !== '')
-    .slice(0, MAX_GUEST_CONFIG_PROBES);
+    .filter((g) => g.node !== '');
 }
 
 interface GuestProbesResult {
+  readonly totalGuests: number;
+  readonly sampledGuests: number;
   readonly lxcConfigs: readonly SafeGetResult[];
   readonly guestFwOptions: readonly SafeGetResult[];
+  readonly guestSnapshots: readonly SafeGetResult[];
 }
 
 async function probeGuestSecurityConfigs(
@@ -200,79 +290,169 @@ async function probeGuestSecurityConfigs(
   resourcesRes: SafeGetResult
 ): Promise<GuestProbesResult> {
   if (!resourcesRes.ok) {
-    return { lxcConfigs: [], guestFwOptions: [] };
+    return {
+      totalGuests: 0,
+      sampledGuests: 0,
+      lxcConfigs: [],
+      guestFwOptions: [],
+      guestSnapshots: [],
+    };
   }
-  const guests = extractGuestRefs(unwrapArray(resourcesRes.payload));
+  const allGuests = extractAllGuestRefs(unwrapArray(resourcesRes.payload));
+  const guests = allGuests.slice(0, MAX_GUEST_CONFIG_PROBES);
   const lxcs = guests.filter((g) => g.kind === 'lxc');
-  const [lxcConfigs, guestFwOptions] = await Promise.all([
-    Promise.all(
-      lxcs.map((g) =>
-        safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.guestConfig(g.node, 'lxc', g.vmid))
-      )
+  const [lxcConfigs, guestFwOptions, guestSnapshots] = await Promise.all([
+    runBatched(lxcs, MAX_NODE_AUDIT_CONCURRENCY, (g) =>
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.guestConfig(g.node, 'lxc', g.vmid))
     ),
-    Promise.all(
-      guests.map((g) =>
-        safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.guestFirewallOptions(g.node, g.kind, g.vmid))
-      )
+    runBatched(guests, MAX_NODE_AUDIT_CONCURRENCY, (g) =>
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.guestFirewallOptions(g.node, g.kind, g.vmid))
+    ),
+    runBatched(guests, MAX_NODE_AUDIT_CONCURRENCY, (g) =>
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.guestSnapshot(g.node, g.kind, g.vmid))
     ),
   ]);
-  return { lxcConfigs, guestFwOptions };
+  return {
+    totalGuests: allGuests.length,
+    sampledGuests: guests.length,
+    lxcConfigs,
+    guestFwOptions,
+    guestSnapshots,
+  };
+}
+
+function evaluateLxcChecks(
+  checks: Map<string, boolean>,
+  lxcConfigs: readonly SafeGetResult[],
+  sets: ProbeErrorSets
+): void {
+  recordListIssues(lxcConfigs, 'workloads_lxc', sets);
+  if (lxcConfigs.some((r) => r.forbidden || r.circuitOpen)) {
+    return;
+  }
+  const okLxcs = lxcConfigs.filter((r) => r.ok).map((r) => unwrapObject(r.payload));
+  if (lxcConfigs.length > 0 && okLxcs.length === 0) {
+    return;
+  }
+  checks.set(
+    'PVE-SEC-08',
+    okLxcs.every((cfg) => cfg.unprivileged === 1 || cfg.unprivileged === '1')
+  );
+  checks.set(
+    'PVE-SEC-09',
+    okLxcs.every((cfg) => !toStr(cfg.features).includes('nesting=1'))
+  );
+}
+
+function evaluateGuestFirewallCheck(
+  checks: Map<string, boolean>,
+  guestFwOptions: readonly SafeGetResult[],
+  sets: ProbeErrorSets
+): void {
+  recordListIssues(guestFwOptions, 'firewall_rules', sets);
+  if (guestFwOptions.some((r) => r.forbidden || r.circuitOpen)) {
+    return;
+  }
+  const okFws = guestFwOptions.filter((r) => r.ok).map((r) => unwrapObject(r.payload));
+  if (guestFwOptions.length > 0 && okFws.length === 0) {
+    return;
+  }
+  checks.set(
+    'PVE-SEC-13',
+    okFws.every((fw) => fw.enable === 1)
+  );
 }
 
 function evaluateGuestSecurityDirectives(
   checks: Map<string, boolean>,
-  res: Readonly<Record<string, SafeGetResult>>,
+  resourcesRes: SafeGetResult,
   guestProbes: GuestProbesResult,
-  forbidden: Set<string>
+  sets: ProbeErrorSets
 ): void {
-  if (!res.resources!.ok) {
+  if (!resourcesRes.ok) {
     return;
   }
-  const anyLxcForbidden = guestProbes.lxcConfigs.some((r) => r.forbidden);
-  if (anyLxcForbidden) {
-    forbidden.add('workloads_lxc');
-  } else {
-    const okLxcs = guestProbes.lxcConfigs.filter((r) => r.ok).map((r) => unwrapObject(r.payload));
-    checks.set(
-      'PVE-SEC-08',
-      okLxcs.every((cfg) => cfg.unprivileged === 1 || cfg.unprivileged === '1')
-    );
-    checks.set(
-      'PVE-SEC-09',
-      okLxcs.every((cfg) => !toStr(cfg.features).includes('nesting=1'))
-    );
+  evaluateLxcChecks(checks, guestProbes.lxcConfigs, sets);
+  evaluateGuestFirewallCheck(checks, guestProbes.guestFwOptions, sets);
+}
+
+interface PerNodeAuditBundle {
+  readonly certs: readonly SafeGetResult[];
+  readonly apt: readonly SafeGetResult[];
+  readonly net: readonly SafeGetResult[];
+  readonly ceph: readonly SafeGetResult[];
+  readonly zfs: readonly SafeGetResult[];
+  readonly disks: readonly SafeGetResult[];
+}
+
+function resolveOnlineNodes(nodesRes: SafeGetResult): readonly string[] {
+  const nodes = unwrapArray(nodesRes.payload);
+  const online = nodes
+    .filter((n) => n.status === 'online')
+    .map((n) => toStr(n.node))
+    .filter((n) => n !== '');
+  if (online.length > 0) {
+    return online;
   }
-  const anyFwForbidden = guestProbes.guestFwOptions.some((r) => r.forbidden);
-  if (anyFwForbidden) {
-    forbidden.add('firewall_rules');
-  } else {
-    const okFws = guestProbes.guestFwOptions
-      .filter((r) => r.ok)
-      .map((r) => unwrapObject(r.payload));
-    checks.set(
-      'PVE-SEC-13',
-      okFws.every((fw) => fw.enable === 1)
-    );
-  }
+  const fallback = toStr(nodes[0]?.node, 'pve1');
+  return [fallback];
+}
+
+async function probeAllNodes(
+  client: ProxmoxRestClient,
+  nodeNames: readonly string[]
+): Promise<PerNodeAuditBundle> {
+  const perNode = await runBatched(nodeNames, MAX_NODE_AUDIT_CONCURRENCY, async (node) => {
+    const [certs, apt, net, ceph, zfs, disks] = await Promise.all([
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCertificatesInfo(node)),
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeAptUpdate(node)),
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeNetwork(node)),
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(node)),
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksZfs(node)),
+      safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(node)),
+    ]);
+    return { certs, apt, net, ceph, zfs, disks };
+  });
+  return {
+    certs: perNode.map((n) => n.certs),
+    apt: perNode.map((n) => n.apt),
+    net: perNode.map((n) => n.net),
+    ceph: perNode.map((n) => n.ceph),
+    zfs: perNode.map((n) => n.zfs),
+    disks: perNode.map((n) => n.disks),
+  };
 }
 
 function evaluateNodeSecurityDirectives(
   checks: Map<string, boolean>,
-  res: Readonly<Record<string, SafeGetResult>>,
+  nodeBundle: PerNodeAuditBundle,
   nowMs: number
 ): void {
-  setCheck(checks, 'PVE-SEC-07', res.certs!, (p) => {
-    const certs = unwrapArray(p);
-    return (
-      certs.length > 0 && certs.every((c) => toNum(c.notafter, 0) * 1000 - nowMs > THIRTY_DAYS_MS)
+  const okCerts = nodeBundle.certs.filter((r) => r.ok);
+  if (okCerts.length > 0 && okCerts.length === nodeBundle.certs.length) {
+    checks.set(
+      'PVE-SEC-07',
+      okCerts.every((r) => {
+        const certs = unwrapArray(r.payload);
+        return (
+          certs.length > 0 &&
+          certs.every((c) => toNum(c.notafter, 0) * 1000 - nowMs > THIRTY_DAYS_MS)
+        );
+      })
     );
-  });
-  setCheck(checks, 'PVE-SEC-14', res.apt!, (p) => unwrapArray(p).length === 0);
+  }
+  const okApt = nodeBundle.apt.filter((r) => r.ok);
+  if (okApt.length > 0 && okApt.length === nodeBundle.apt.length) {
+    checks.set(
+      'PVE-SEC-14',
+      okApt.every((r) => unwrapArray(r.payload).length === 0)
+    );
+  }
 }
 
 function hasRedundantCorosyncRings(
   clusterNodesRes: SafeGetResult,
-  netRes: SafeGetResult
+  netResults: readonly SafeGetResult[]
 ): boolean | undefined {
   if (clusterNodesRes.ok) {
     const corosyncNodes = unwrapArray(clusterNodesRes.payload);
@@ -282,12 +462,17 @@ function hasRedundantCorosyncRings(
       );
     }
   }
-  return netRes.ok ? unwrapArray(netRes.payload).length >= 2 : undefined;
+  const okNet = netResults.filter((r) => r.ok);
+  if (okNet.length > 0) {
+    return okNet.every((r) => unwrapArray(r.payload).length >= 2);
+  }
+  return undefined;
 }
 
 function evaluateHaDirectives(
   checks: Map<string, boolean>,
-  res: Readonly<Record<string, SafeGetResult>>
+  res: Readonly<Record<string, SafeGetResult>>,
+  nodeBundle: PerNodeAuditBundle
 ): void {
   const cluster = res.cluster!;
   if (cluster.ok) {
@@ -304,7 +489,7 @@ function evaluateHaDirectives(
     const maxNode = online.reduce((m, n) => Math.max(m, toNum(n.maxmem, 0)), 0);
     return online.length >= 2 && total - maxNode >= used;
   });
-  const ha04 = hasRedundantCorosyncRings(res.clusterNodes!, res.net!);
+  const ha04 = hasRedundantCorosyncRings(res.clusterNodes!, nodeBundle.net);
   if (ha04 !== undefined) {
     checks.set('PVE-HA-04', ha04);
   }
@@ -313,42 +498,102 @@ function evaluateHaDirectives(
   );
 }
 
+function evaluateCephDirective(
+  checks: Map<string, boolean>,
+  cephResults: readonly SafeGetResult[],
+  naList: string[]
+): void {
+  if (cephResults.some((r) => r.forbidden || r.circuitOpen)) {
+    return;
+  }
+  const statuses = cephResults
+    .filter((r) => r.ok)
+    .map((r) => toStr(asRecord(unwrapObject(r.payload).health).status).trim())
+    .filter((s) => s !== '');
+  if (statuses.length === 0) {
+    naList.push('PVE-STOR-01');
+    return;
+  }
+  checks.set(
+    'PVE-STOR-01',
+    statuses.every((s) => s === 'HEALTH_OK')
+  );
+}
+
+function hasStaleGuestSnapshot(snapResults: readonly SafeGetResult[], nowMs: number): boolean {
+  for (const res of snapResults) {
+    if (!res.ok) continue;
+    const stale = unwrapArray(res.payload).some((s) => {
+      const name = toStr(s.name);
+      const snapMs = toNum(s.snaptime, 0) * 1000;
+      return name !== '' && name !== 'current' && snapMs > 0 && nowMs - snapMs > SEVEN_DAYS_MS;
+    });
+    if (stale) return true;
+  }
+  return false;
+}
+
+function hasOrphanDisks(diskResults: readonly SafeGetResult[]): boolean {
+  return diskResults
+    .filter((r) => r.ok)
+    .flatMap((r) => unwrapArray(r.payload))
+    .some((d) => {
+      const used = toStr(d.used).trim().toLowerCase();
+      return used === '' || used === 'unused';
+    });
+}
+
 function evaluateStorageDirectives(
   checks: Map<string, boolean>,
-  res: Readonly<Record<string, SafeGetResult>>
+  res: Readonly<Record<string, SafeGetResult>>,
+  nodeBundle: PerNodeAuditBundle,
+  extras: {
+    readonly guestProbes: GuestProbesResult;
+    readonly nowMs: number;
+    readonly naList: string[];
+  }
 ): void {
-  setCheck(checks, 'PVE-STOR-01', res.ceph!, (p) => {
-    const status = toStr(asRecord(unwrapObject(p).health).status, 'HEALTH_OK');
-    return status === 'HEALTH_OK';
-  });
-  setCheck(checks, 'PVE-STOR-02', res.zfs!, (p) =>
-    unwrapArray(p).every((z) => toStr(z.health, 'ONLINE').toUpperCase() === 'ONLINE')
-  );
-  setCheck(checks, 'PVE-STOR-03', res.disks!, (p) =>
-    unwrapArray(p).every((d) => HEALTHY_SMART_STATES.has(toStr(d.health, 'PASSED').toUpperCase()))
-  );
+  evaluateCephDirective(checks, nodeBundle.ceph, extras.naList);
+  const okZfs = nodeBundle.zfs.filter((r) => r.ok);
+  if (okZfs.length > 0 && okZfs.length === nodeBundle.zfs.length) {
+    checks.set(
+      'PVE-STOR-02',
+      okZfs.every((r) =>
+        unwrapArray(r.payload).every((z) => toStr(z.health, 'ONLINE').toUpperCase() === 'ONLINE')
+      )
+    );
+  }
+  const okDisks = nodeBundle.disks.filter((r) => r.ok);
+  if (okDisks.length > 0 && okDisks.length === nodeBundle.disks.length) {
+    checks.set(
+      'PVE-STOR-03',
+      okDisks.every((r) =>
+        unwrapArray(r.payload).every((d) =>
+          HEALTHY_SMART_STATES.has(toStr(d.health, 'PASSED').toUpperCase())
+        )
+      )
+    );
+  }
   setCheck(checks, 'PVE-STOR-04', res.resources!, (p) =>
     unwrapArray(p)
       .filter((r) => r.type === 'storage')
       .every((s) => toNum(s.disk, 0) / Math.max(1, toNum(s.maxdisk, 1)) < 0.85)
   );
-  setCheck(checks, 'PVE-STOR-05', res.resources!, (p) =>
-    unwrapArray(p).every((r) => toStr(r.lock) === '')
-  );
+  setCheck(checks, 'PVE-STOR-05', res.resources!, (p) => {
+    const noLocks = unwrapArray(p).every((r) => toStr(r.lock) === '');
+    const noStaleSnaps = !hasStaleGuestSnapshot(extras.guestProbes.guestSnapshots, extras.nowMs);
+    const noOrphans = !hasOrphanDisks(nodeBundle.disks);
+    return noLocks && noStaleSnaps && noOrphans;
+  });
   setCheck(checks, 'PBS-BAK-01', res.notBackedUp!, (p) => unwrapArray(p).length === 0);
 }
 
-function resolveFirstOnlineNode(nodesRes: SafeGetResult): string {
-  const nodes = unwrapArray(nodesRes.payload);
-  const online = nodes.find((n) => n.status === 'online') ?? nodes[0];
-  return toStr(online?.node, 'pve1');
-}
-
-function recordPveForbidden(
+function recordPveIssues(
   res: Readonly<Record<string, SafeGetResult>>,
-  forbidden: Set<string>
+  nodeBundle: PerNodeAuditBundle,
+  sets: ProbeErrorSets
 ): void {
-  const pairs: readonly [string, string][] = [
+  const scalarPairs: readonly [string, string][] = [
     ['users', 'access_tokens'],
     ['users', 'access_users'],
     ['tfa', 'access_tfa'],
@@ -358,21 +603,34 @@ function recordPveForbidden(
     ['opts', 'cluster_options'],
     ['cluster', 'cluster_status'],
     ['ha', 'ha_status'],
-    ['net', 'cluster_network'],
     ['clusterNodes', 'cluster_network'],
-    ['certs', 'node_certs'],
-    ['apt', 'node_apt'],
     ['resources', 'workloads_lxc'],
     ['resources', 'storage_usage'],
     ['resources', 'storage_snapshots'],
-    ['ceph', 'storage_ceph'],
-    ['zfs', 'storage_zfs'],
-    ['disks', 'storage_smart'],
     ['notBackedUp', 'pbs_coverage'],
   ];
-  for (const [resKey, endpointKey] of pairs) {
-    markForbidden(res[resKey]!, endpointKey, forbidden);
+  for (const [resKey, endpointKey] of scalarPairs) {
+    recordProbeIssue(res[resKey]!, endpointKey, sets);
   }
+  recordListIssues(nodeBundle.net, 'cluster_network', sets);
+  recordListIssues(nodeBundle.certs, 'node_certs', sets);
+  recordListIssues(nodeBundle.apt, 'node_apt', sets);
+  recordListIssues(nodeBundle.ceph, 'storage_ceph', sets);
+  recordListIssues(nodeBundle.zfs, 'storage_zfs', sets);
+  recordListIssues(nodeBundle.disks, 'storage_smart', sets);
+}
+
+function buildSamplingMetadata(
+  guestProbes: GuestProbesResult
+): Record<string, unknown> | undefined {
+  if (guestProbes.totalGuests <= MAX_GUEST_CONFIG_PROBES) {
+    return undefined;
+  }
+  return {
+    truncated: true,
+    sampledCount: guestProbes.sampledGuests,
+    totalCount: guestProbes.totalGuests,
+  };
 }
 
 export async function collectPveCisFull(
@@ -408,14 +666,9 @@ export async function collectPveCisFull(
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterNotBackedUp),
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterNotificationTargets),
   ]);
-  const nodeName = resolveFirstOnlineNode(nodes);
-  const [certs, apt, net, ceph, zfs, disks, guestProbes] = await Promise.all([
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCertificatesInfo(nodeName)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeAptUpdate(nodeName)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeNetwork(nodeName)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(nodeName)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksZfs(nodeName)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(nodeName)),
+  const nodeNames = resolveOnlineNodes(nodes);
+  const [nodeBundle, guestProbes] = await Promise.all([
+    probeAllNodes(client, nodeNames),
     probeGuestSecurityConfigs(client, resources),
   ]);
   const all = {
@@ -432,25 +685,23 @@ export async function collectPveCisFull(
     clusterNodes,
     notBackedUp,
     notif,
-    certs,
-    apt,
-    net,
-    ceph,
-    zfs,
-    disks,
   };
   const checks = new Map<string, boolean>();
-  const forbidden = new Set<string>();
-  recordPveForbidden(all, forbidden);
+  const sets: ProbeErrorSets = { forbidden: new Set<string>(), circuitOpen: new Set<string>() };
+  const naList = [...PVE_NA_DIRECTIVES];
+  recordPveIssues(all, nodeBundle, sets);
   evaluateSecurityDirectives(checks, all, nowMs);
-  evaluateGuestSecurityDirectives(checks, all, guestProbes, forbidden);
-  evaluateNodeSecurityDirectives(checks, all, nowMs);
-  evaluateHaDirectives(checks, all);
-  evaluateStorageDirectives(checks, all);
+  evaluateGuestSecurityDirectives(checks, resources, guestProbes, sets);
+  evaluateNodeSecurityDirectives(checks, nodeBundle, nowMs);
+  evaluateHaDirectives(checks, all, nodeBundle);
+  evaluateStorageDirectives(checks, all, nodeBundle, { guestProbes, nowMs, naList });
+  const metadata = buildSamplingMetadata(guestProbes);
   return {
     checks: Object.fromEntries(checks),
-    forbiddenEndpoints: [...forbidden],
-    notApplicableDirectives: PVE_NA_DIRECTIVES,
+    forbiddenEndpoints: [...sets.forbidden],
+    ...(sets.circuitOpen.size > 0 ? { circuitOpenEndpoints: [...sets.circuitOpen] } : {}),
+    notApplicableDirectives: naList,
+    ...(metadata !== undefined ? { metadata } : {}),
   };
 }
 
@@ -460,13 +711,25 @@ function isVerifyJobHealthy(job: Record<string, unknown>, nowMs: number): boolea
     return false;
   }
   const lastEnd = toNum(job['last-run-endtime'], 0);
-  return lastEnd === 0 || nowMs - lastEnd * 1000 <= SEVEN_DAYS_MS;
+  return lastEnd > 0 && nowMs - lastEnd * 1000 <= SEVEN_DAYS_MS;
+}
+
+function isSnapshotDataFileEncrypted(file: Record<string, unknown>): boolean {
+  const mode = toStr(file['crypt-mode']).toLowerCase();
+  const filename = toStr(file.filename).toLowerCase();
+  if (mode === 'sign-only' && PBS_MANIFEST_SIGN_ONLY_FILES.has(filename)) {
+    return true;
+  }
+  return mode === 'encrypt';
 }
 
 function isSnapshotEncrypted(snap: Record<string, unknown>): boolean {
   const files = Array.isArray(snap.files) ? snap.files.map(asRecord) : [];
   if (files.length > 0) {
-    return files.every((f) => toStr(f['crypt-mode']).toLowerCase() === 'encrypt');
+    const hasEncryptedPayload = files.some(
+      (f) => toStr(f['crypt-mode']).toLowerCase() === 'encrypt'
+    );
+    return hasEncryptedPayload && files.every(isSnapshotDataFileEncrypted);
   }
   return toStr(snap['crypt-mode']).toLowerCase() === 'encrypt';
 }
@@ -482,13 +745,35 @@ function pickBestProbe(primary: SafeGetResult, fallback: SafeGetResult): SafeGet
   return primary.ok ? primary : fallback;
 }
 
+async function probeStoreSnapshotsAcrossNamespaces(
+  client: ProxmoxRestClient,
+  store: string
+): Promise<readonly SafeGetResult[]> {
+  const rootPath = PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(store);
+  const nsPath = `/api2/json/admin/datastore/${encodeURIComponent(store)}/namespace`;
+  const [rootRes, nsRes] = await Promise.all([
+    safeProbeJson(client, rootPath),
+    safeProbeJson(client, nsPath),
+  ]);
+  const namespaces = nsRes.ok
+    ? unwrapArray(nsRes.payload)
+        .map((n) => toStr(n.ns).trim())
+        .filter((ns) => ns !== '')
+        .slice(0, 10)
+    : [];
+  const nsSnaps = await Promise.all(
+    namespaces.map((ns) => safeProbeJson(client, `${rootPath}?ns=${encodeURIComponent(ns)}`))
+  );
+  return [rootRes, ...nsSnaps];
+}
+
 function evaluatePbsEncryption(
   checks: Map<string, boolean>,
   snapResults: readonly SafeGetResult[],
-  forbidden: Set<string>
+  sets: ProbeErrorSets
 ): void {
-  if (snapResults.some((r) => r.forbidden)) {
-    forbidden.add('pbs_encryption');
+  recordListIssues(snapResults, 'pbs_encryption', sets);
+  if (snapResults.some((r) => r.forbidden || r.circuitOpen)) {
     return;
   }
   const okSnaps = snapResults.filter((r) => r.ok);
@@ -496,7 +781,7 @@ function evaluatePbsEncryption(
     return;
   }
   const allSnapshots = okSnaps.flatMap((r) => unwrapArray(r.payload));
-  checks.set('PBS-BAK-04', allSnapshots.every(isSnapshotEncrypted));
+  checks.set('PBS-BAK-04', allSnapshots.length > 0 && allSnapshots.every(isSnapshotEncrypted));
 }
 
 export async function collectPbsCisFull(
@@ -512,30 +797,30 @@ export async function collectPbsCisFull(
     safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.configSync),
   ]);
   const storeNames = ds.ok ? extractPbsStoreNames(ds.payload) : [];
-  const snapResults = await Promise.all(
-    storeNames.map((store) =>
-      safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(store))
-    )
+  const snapBatches = await Promise.all(
+    storeNames.map((store) => probeStoreSnapshotsAcrossNamespaces(client, store))
   );
+  const snapResults = snapBatches.flat();
   const verify = pickBestProbe(adminVerify, cfgVerify);
   const prune = pickBestProbe(adminPrune, cfgPrune);
   const checks = new Map<string, boolean>();
-  const forbidden = new Set<string>();
-  markForbidden(ds, 'pbs_coverage', forbidden);
-  markForbidden(verify, 'pbs_verify', forbidden);
-  markForbidden(prune, 'pbs_prune', forbidden);
-  markForbidden(sync, 'pbs_sync', forbidden);
+  const sets: ProbeErrorSets = { forbidden: new Set<string>(), circuitOpen: new Set<string>() };
+  recordProbeIssue(ds, 'pbs_coverage', sets);
+  recordProbeIssue(verify, 'pbs_verify', sets);
+  recordProbeIssue(prune, 'pbs_prune', sets);
+  recordProbeIssue(sync, 'pbs_sync', sets);
   setCheck(checks, 'PBS-BAK-01', ds, (p) => unwrapArray(p).length > 0);
   setCheck(checks, 'PBS-BAK-02', verify, (p) => {
     const jobs = unwrapArray(p);
     return jobs.length > 0 && jobs.every((j) => isVerifyJobHealthy(j, nowMs));
   });
   setCheck(checks, 'PBS-BAK-03', prune, (p) => unwrapArray(p).length > 0);
-  evaluatePbsEncryption(checks, snapResults, forbidden);
+  evaluatePbsEncryption(checks, snapResults, sets);
   setCheck(checks, 'PBS-BAK-05', sync, (p) => unwrapArray(p).length > 0);
   return {
     checks: Object.fromEntries(checks),
-    forbiddenEndpoints: [...forbidden],
+    forbiddenEndpoints: [...sets.forbidden],
+    ...(sets.circuitOpen.size > 0 ? { circuitOpenEndpoints: [...sets.circuitOpen] } : {}),
     notApplicableDirectives: PBS_NA_DIRECTIVES,
   };
 }
@@ -545,6 +830,12 @@ export async function collectLiveCisForTarget(
   target: FleetTarget,
   nowMs = Date.now()
 ): Promise<CisEvaluationInput> {
+  if (target.kind === 'pdm') {
+    return {
+      checks: {},
+      notApplicableDirectives: ALL_CIS_DIRECTIVES,
+    };
+  }
   return target.kind === 'pbs'
     ? collectPbsCisFull(client, nowMs)
     : collectPveCisFull(client, nowMs);

@@ -178,7 +178,11 @@ function createAndStoreProvisionPlan(
     deps.planSigningSecret,
     nowMs
   );
-  const stored = planStore.put(plan, deps.planSigningSecret, nowMs);
+  const principalId = call.ctx.principal?.principalId;
+  const stored = planStore.put(plan, deps.planSigningSecret, nowMs, {
+    domain: 'provision',
+    ...(principalId !== undefined ? { principalId } : {}),
+  });
   const mode = deps.approvalMode ?? 'code-only';
   notifyIfCodeOnly(mode, deps, plan, stored.approvalCode);
   return { plan, endpoint, mode };
@@ -281,6 +285,11 @@ function extractApprovalCodeParam(params: Record<string, unknown>): {
   return typeof params.approval_code === 'string' ? { approvalCode: params.approval_code } : {};
 }
 
+function pickPrincipalFilter(ctx: ProxmoxServerContext): { readonly principalId?: string } {
+  const principalId = ctx.principal?.principalId;
+  return principalId !== undefined ? { principalId } : {};
+}
+
 async function verifyProvisionApproval(
   plan: SignedRemediationPlan,
   call: ProvisionCallContext,
@@ -296,6 +305,8 @@ async function verifyProvisionApproval(
     signingSecret: deps.planSigningSecret,
     nowMs,
     requireCode: mode === 'code-only',
+    domain: 'provision',
+    ...pickPrincipalFilter(call.ctx),
   });
   deps.nonceStore?.consumeOnce({
     planId: plan.planId,
@@ -312,7 +323,17 @@ function formatLiveOutcomeEnvelope(outcome: ProvisionExecutionOutcome): ToolOutp
       tool: 'proxmox_provision_guest',
       status: 'ERROR',
       summary: `Provisioning ${outcome.kind} ${outcome.vmid} on '${outcome.node}' hit UPID timeout (status UNKNOWN; no destructive rollback).`,
-      data: outcome as unknown as Record<string, unknown>,
+      data: { dry_run: false, ...outcome },
+      warnings: [...outcome.warnings],
+    };
+  }
+  if (outcome.applied === false) {
+    return {
+      ok: false,
+      tool: 'proxmox_provision_guest',
+      status: 'ERROR',
+      summary: `Provisioning ${outcome.kind} ${outcome.vmid} on '${outcome.node}' stopped after partial step failure (created=${String(outcome.created)}; no destructive rollback).`,
+      data: { dry_run: false, ...outcome },
       warnings: [...outcome.warnings],
     };
   }
@@ -330,7 +351,8 @@ function formatLiveOutcomeEnvelope(outcome: ProvisionExecutionOutcome): ToolOutp
 function requireSignedPlanFromStore(
   params: Record<string, unknown>,
   planStore: PlanStore,
-  nowMs: number
+  nowMs: number,
+  principalId: string
 ): SignedRemediationPlan {
   const planId = typeof params.plan_id === 'string' ? params.plan_id.trim() : '';
   if (planId === '') {
@@ -340,11 +362,11 @@ function requireSignedPlanFromStore(
       EXIT_CONFIG
     );
   }
-  const plan = planStore.peek(planId, nowMs);
+  const plan = planStore.peek(planId, nowMs, { domain: 'provision', principalId });
   if (plan === null) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      `Provisioning plan '${planId}' was not found, expired, or already consumed.`,
+      `Provisioning plan '${planId}' was not found, expired, or not authorized for this principal/domain.`,
       EXIT_GUARDRAIL
     );
   }
@@ -369,14 +391,15 @@ async function handleLiveProvisionApply(
   deps: ProvisionHandlerDeps,
   planStore: PlanStore
 ): Promise<ToolOutputEnvelope> {
+  const principal = requirePrincipal(call.ctx);
   assertTripleLockWriteGate({
     globalAllowWrites: call.ctx.allowWrites,
     target: call.target,
-    principal: requirePrincipal(call.ctx),
+    principal,
     requiredScope: 'proxmox:mutate',
   });
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
-  const plan = requireSignedPlanFromStore(call.params, planStore, nowMs);
+  const plan = requireSignedPlanFromStore(call.params, planStore, nowMs, principal.principalId);
   const pinnedVmid = call.spec.vmid ?? plan.guest?.vmid;
   if (pinnedVmid === undefined) {
     throw new ProxmoxSecurityError(

@@ -29,8 +29,12 @@ import {
   type SafeExternalFetchOptions,
 } from '../security/externalFetch.js';
 import { redactString } from '../security/redactor.js';
+import { validateCidrEntry } from '../security/ssrfGuard.js';
 import { evaluateCisAudit } from '../services/cisAudit.js';
-import { writeComplianceArtifacts0600 } from '../services/complianceExport.js';
+import {
+  writeComplianceArtifacts0600,
+  writeFileAtomic0600NoFollow,
+} from '../services/complianceExport.js';
 import { PACKAGE_VERSION } from '../version.js';
 
 export const CLI_SUBCOMMANDS: readonly string[] = Object.freeze([
@@ -75,13 +79,72 @@ targets:
 `;
 
 function getFlagValue(args: readonly string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  return idx >= 0 ? args[idx + 1] : undefined;
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === flag) {
+      return args[i + 1];
+    }
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length);
+    }
+  }
+  return undefined;
 }
 
 function getEnvTrimmed(env: CliEnvMap, key: string): string | undefined {
   const raw = new Map(Object.entries(env)).get(key)?.trim();
   return raw !== undefined && raw !== '' ? raw : undefined;
+}
+
+function parseStrictEnvBool(env: CliEnvMap, key: string, defaultValue: boolean): boolean {
+  const raw = getEnvTrimmed(env, key);
+  if (raw === undefined) {
+    return defaultValue;
+  }
+  const lower = raw.toLowerCase();
+  if (lower === 'true') {
+    return true;
+  }
+  if (lower === 'false') {
+    return false;
+  }
+  throw new ProxmoxSecurityError(
+    'INVALID_CONFIG',
+    `Invalid boolean value '${raw}' for ${key}; expected 'true' or 'false'.`,
+    EXIT_CONFIG
+  );
+}
+
+function parseEnvAllowedCidrs(env: CliEnvMap): readonly string[] | undefined {
+  const raw = getEnvTrimmed(env, 'PROXMOX_ALLOWED_CIDRS');
+  if (raw === undefined) {
+    return undefined;
+  }
+  const cidrs = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const cidr of cidrs) {
+    validateCidrEntry(cidr);
+  }
+  return cidrs.length > 0 ? cidrs : undefined;
+}
+
+function buildCliClientOptions(
+  env: CliEnvMap,
+  offline: boolean,
+  override?: ProxmoxRestClientOptions
+): ProxmoxRestClientOptions {
+  const allowedCidrs = parseEnvAllowedCidrs(env);
+  const envPolicy = {
+    offlineMode: offline,
+    ...(allowedCidrs !== undefined ? { allowedCidrs } : {}),
+  };
+  return {
+    ...override,
+    urlPolicy: { ...envPolicy, ...(override?.urlPolicy ?? {}) },
+  };
 }
 
 export function runInitInventory(args: readonly string[], io: SubcommandIo): number {
@@ -98,8 +161,7 @@ export function runInitInventory(args: readonly string[], io: SubcommandIo): num
     return EXIT_CONFIG;
   }
   fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(outPath, INVENTORY_TEMPLATE, { mode: 0o600, flag: force ? 'w' : 'wx' });
-  fs.chmodSync(outPath, 0o600);
+  writeFileAtomic0600NoFollow(outPath, INVENTORY_TEMPLATE);
   io.stdout(`Created 0600 fleet inventory template at ${outPath}\n`);
   return EXIT_SUCCESS;
 }
@@ -439,7 +501,7 @@ export interface DoctorAsyncOptions {
 }
 
 function isDoctorOffline(args: readonly string[], env: CliEnvMap): boolean {
-  return args.includes('--offline') || getEnvTrimmed(env, 'PROXMOX_OFFLINE') === 'true';
+  return args.includes('--offline') || parseStrictEnvBool(env, 'PROXMOX_OFFLINE', false);
 }
 
 function isDoctorAsyncOptions(
@@ -464,18 +526,23 @@ async function executeLiveDoctorProbes(
   resolved: DoctorAsyncOptions
 ): Promise<LiveDoctorChecks> {
   const targets = inv.inventory === undefined ? [] : inv.inventory.targets;
-  const pool = new TargetClientPool({ env, clientOptions: resolved.clientOptions ?? {} });
-  const [probes, docsReachable, updateCheck] = await Promise.all([
-    Promise.all(targets.map((t) => probeTargetVersion(t, pool))),
-    probeDocsReachability(offline, resolved.docsFetchFn, resolved.docsDnsLookupFn),
-    probeNpmUpdateCheck(offline, resolved),
-  ]);
-  return {
-    probes,
-    allReachable: probes.every((p) => p.reachable),
-    docsReachable,
-    updateCheck,
-  };
+  const clientOptions = buildCliClientOptions(env, offline, resolved.clientOptions);
+  const pool = new TargetClientPool({ env, clientOptions });
+  try {
+    const [probes, docsReachable, updateCheck] = await Promise.all([
+      Promise.all(targets.map((t) => probeTargetVersion(t, pool))),
+      probeDocsReachability(offline, resolved.docsFetchFn, resolved.docsDnsLookupFn),
+      probeNpmUpdateCheck(offline, resolved),
+    ]);
+    return {
+      probes,
+      allReachable: probes.every((p) => p.reachable),
+      docsReachable,
+      updateCheck,
+    };
+  } finally {
+    await pool.close();
+  }
 }
 
 export async function runDoctorAsync(
@@ -538,9 +605,15 @@ async function executeLiveComplianceExport(
 ): Promise<ReturnType<typeof writeComplianceArtifacts0600>> {
   const inventory = loadFleetInventoryFile(invPath);
   const target = resolveComplianceTarget(inventory, getFlagValue(args, '--target'));
-  const pool = new TargetClientPool({ env: deps.env, clientOptions: deps.clientOptions });
-  const cis = evaluateCisAudit(await collectLiveCisInput(pool.getClient(target), target));
-  return writeComplianceArtifacts0600(outputDir, target.id, cis, [new URL(target.host).hostname]);
+  const offline = parseStrictEnvBool(deps.env, 'PROXMOX_OFFLINE', false);
+  const clientOptions = buildCliClientOptions(deps.env, offline, deps.clientOptions);
+  const pool = new TargetClientPool({ env: deps.env, clientOptions });
+  try {
+    const cis = evaluateCisAudit(await collectLiveCisInput(pool.getClient(target), target));
+    return writeComplianceArtifacts0600(outputDir, target.id, cis, [new URL(target.host).hostname]);
+  } finally {
+    await pool.close();
+  }
 }
 
 function resolveLiveComplianceInputs(

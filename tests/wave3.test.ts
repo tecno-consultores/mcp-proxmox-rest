@@ -883,33 +883,22 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
         data: {},
         warnings: [],
       });
-      const missingTargetPlan = (
-        await unconfigured.proxmox_plan_remediation!(
-          {
-            params: {
-              targetId: 'missing',
-              action: 'fix',
-              resourceId: 'r',
-              findingIds: [],
-              tags: [],
+      await expect(
+        Promise.resolve().then(() =>
+          unconfigured.proxmox_plan_remediation!(
+            {
+              params: {
+                targetId: 'missing',
+                action: 'fix',
+                resourceId: 'r',
+                findingIds: [],
+                tags: [],
+              },
             },
-          },
-          ctx
+            ctx
+          )
         )
-      ).data;
-      expect(
-        await unconfigured.proxmox_apply_planned_change!(
-          { params: { plan_id: String(missingTargetPlan.plan_id) } },
-          ctx
-        )
-      ).toEqual({
-        ok: false,
-        tool: 'proxmox_apply_planned_change',
-        status: 'ERROR',
-        summary: "Unknown target 'missing'.",
-        data: {},
-        warnings: [],
-      });
+      ).rejects.toThrow(/Unknown target 'missing'/);
       const validPlanUnconf = (
         await unconfigured.proxmox_plan_remediation!(
           {
@@ -1075,7 +1064,7 @@ describe('REQ-017..REQ-020: Safe Mode triple-lock, Semaphore REST, SARIF 2.1.0 &
 
       const defaultSarif = await rbHandlers.proxmox_export_compliance_sarif!({}, ctx);
       expect(defaultSarif.ok).toBe(true);
-      expect(String(defaultSarif.data.sarifPath)).toContain('/tmp/mcp-proxmox-exports/');
+      expect(String(defaultSarif.data.sarifPath)).toContain('/mcp-proxmox-rest/exports/');
     } finally {
       await client.close();
       await server.close();

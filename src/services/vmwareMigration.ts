@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { EXIT_CONFIG, ProxmoxSecurityError } from '../security/errors.js';
 import type { BlastRiskLevel } from './blastRadius.js';
 
 export interface VmwareMigrationInput {
@@ -51,12 +52,43 @@ function collectPostMigrationBlockers(input: VmwareMigrationInput): string[] {
   return blockers;
 }
 
+function isFiniteNumber(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isValidMigrationPhase(phase: unknown): boolean {
+  return phase === 'pre_migration' || phase === 'post_migration';
+}
+
+function hasNonEmptyName(name: unknown): boolean {
+  return typeof name === 'string' && name.trim().length > 0;
+}
+
+function assertRequiredMigrationNumbers(input: VmwareMigrationInput): void {
+  const valid =
+    isValidMigrationPhase(input.phase) &&
+    hasNonEmptyName(input.vmName) &&
+    isFiniteNumber(input.diskSizeGb) &&
+    isFiniteNumber(input.targetStorageFreeGb);
+  if (!valid) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      'VMware migration audit requires valid phase, vmName, diskSizeGb, and targetStorageFreeGb.',
+      EXIT_CONFIG
+    );
+  }
+}
+
+function lowercaseOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value.toLowerCase() : '';
+}
+
 function collectAdvisoryWarnings(input: VmwareMigrationInput): string[] {
   const warnings: string[] = [];
-  if (input.scsiController.toLowerCase() !== 'virtio-scsi-single') {
+  if (lowercaseOrEmpty(input.scsiController) !== 'virtio-scsi-single') {
     warnings.push('Recommend virtio-scsi-single controller for optimal I/O.');
   }
-  if (input.nicModel.toLowerCase() !== 'virtio') {
+  if (lowercaseOrEmpty(input.nicModel) !== 'virtio') {
     warnings.push('Recommend virtio paravirtualized NIC model.');
   }
   if (!input.efiDiskConfigured) {
@@ -73,6 +105,7 @@ function resolveMigrationRisk(blockerCount: number): BlastRiskLevel {
 }
 
 export function auditVmwareMigration(input: VmwareMigrationInput): VmwareMigrationReport {
+  assertRequiredMigrationNumbers(input);
   const blockers =
     input.phase === 'pre_migration'
       ? collectPreMigrationBlockers(input)
@@ -80,7 +113,7 @@ export function auditVmwareMigration(input: VmwareMigrationInput): VmwareMigrati
   const warnings = collectAdvisoryWarnings(input);
   return {
     phase: input.phase,
-    vmName: input.vmName,
+    vmName: input.vmName.trim(),
     ready: blockers.length === 0,
     riskLevel: resolveMigrationRisk(blockers.length),
     blockers,

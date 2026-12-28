@@ -1,0 +1,38 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "packageManager": "pnpm",
+  "plugins": ["./node_modules/@stryker-mutator/vitest-runner/dist/src/index.js"],
+  "testRunner": "vitest",
+  "coverageAnalysis": "perTest",
+  "vitest": {
+    "configFile": "vitest.stryker.config.ts"
+  },
+  "mutate": [
+    "src/security/errors.ts",
+    "src/security/externalFetch.ts",
+    "src/security/fileGuard.ts",
+    "src/security/httpSecurity.ts",
+    "src/security/ipv6Canonical.ts",
+    "src/security/jwtVerifier.ts",
+    "src/security/oidcJwks.ts",
+    "src/security/pagination.ts",
+    "src/security/policy.ts",
+    "src/security/rbac.ts",
+    "src/security/redactor.ts",
+    "src/security/ssrfGuard.ts"
+  ],
+  "incremental": true,
+  "incrementalFile": ".agents/.cache/stryker/incremental-security.json",
+  "ignoreStatic": true,
+  "reporters": ["clear-text", "progress", "json"],
+  "jsonReporter": {
+    "fileName": ".agents/.cache/stryker/mutation-security.json"
+  },
+  "concurrency": 3,
+  "timeoutMS": 10000,
+  "thresholds": {
+    "high": 85,
+    "low": 80,
+    "break": 80
+  }
+}

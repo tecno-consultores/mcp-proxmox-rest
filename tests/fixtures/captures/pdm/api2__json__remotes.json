@@ -1,0 +1,18 @@
+{
+  "path": "/api2/json/remotes",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "dc-east-pve",
+        "type": "pve",
+        "nodes": [{ "hostname": "pve-east-01.example.invalid" }]
+      },
+      {
+        "id": "dc-west-pbs",
+        "type": "pbs",
+        "nodes": [{ "hostname": "pbs-west-01.example.invalid" }]
+      }
+    ]
+  }
+}

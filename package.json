@@ -1,6 +1,6 @@
 {
   "name": "@sinfallas/mcp-proxmox-rest",
-  "version": "2.3.2",
+  "version": "3.0.0",
   "mcpName": "io.github.tecno-consultores/mcp-proxmox-rest",
   "description": "Zero-trust standalone MCP server for Proxmox VE and Proxmox Backup Server (PBS) fleets over native HTTPS REST APIs with zero SSH, 30-directive CIS audit, Safe Mode, and opt-in Semaphore REST connector.",
   "keywords": [
@@ -69,6 +69,9 @@
     "test": "pnpm run build && vitest run",
     "test:unit": "pnpm run build && vitest run --coverage",
     "test:mutation": "pnpm run build && stryker run",
+    "test:mutation:security": "pnpm run build && stryker run stryker.security.config.json",
+    "test:mutation:proxmox": "pnpm run build && stryker run stryker.proxmox.config.json",
+    "test:mutation:mcp-runtime": "pnpm run build && stryker run stryker.mcp-runtime.config.json",
     "pack:check": "pnpm pack --dry-run"
   },
   "dependencies": {

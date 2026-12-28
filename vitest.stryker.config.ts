@@ -14,7 +14,7 @@ export default defineConfig({
     },
     isolate: false,
     include: ['tests/**/*.test.ts', 'tests/**/*.unit.ts'],
-    exclude: ['tests/integration/**', 'tests/chaos/**'],
+    exclude: ['tests/integration/**', 'tests/chaos/**', 'tests/docsDrift.unit.ts'],
     testTimeout: 15000,
     hookTimeout: 15000,
   },

@@ -973,10 +973,9 @@ describe('REQ-092 (GAP-04): Curated LXC template_vmid cloning, Docker features i
       )
     ).toBe(true);
 
-    // 4. Explicit shrink (16G < 32G) fails closed
+    // 4. Explicit shrink (16G < 32G) fails closed immediately in preflight (REQ-118)
     const shrinkSpec = validateProvisionSpec(baseLxcCloneParams({ disk_gb: 16, start: false }));
-    const shrinkPre = await runProvisionPreflight(client, shrinkSpec);
-    await expect(executeGuestProvision(client, shrinkSpec, shrinkPre)).rejects.toThrow(
+    await expect(runProvisionPreflight(client, shrinkSpec)).rejects.toThrow(
       /LXC disk resize is strictly grow-only/i
     );
   });

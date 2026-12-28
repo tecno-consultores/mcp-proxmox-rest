@@ -21,7 +21,6 @@ export interface ToolDescriptor {
   readonly requiredScope: McpScope;
   readonly isMutation: boolean;
   readonly profiles: readonly ToolsetProfileName[];
-  readonly inputSchema?: z.ZodType;
 }
 
 const RO_LOCAL: ToolAnnotations = Object.freeze({
@@ -36,13 +35,6 @@ const RO_OPEN_WORLD: ToolAnnotations = Object.freeze({
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: true,
-});
-
-const CONDITIONAL_LOCAL: ToolAnnotations = Object.freeze({
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: false,
 });
 
 const MUTATE_NON_DESTRUCTIVE: ToolAnnotations = Object.freeze({
@@ -227,7 +219,7 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     name: 'proxmox_export_compliance_sarif',
     title: 'Export Local 0600 SARIF 2.1.0 & Federation Bundle',
     description: 'Write local 0600 SARIF 2.1.0 (SEC-06) + Ops/HostGrid bundle with .sha256 digest.',
-    annotations: CONDITIONAL_LOCAL,
+    annotations: MUTATE_NON_DESTRUCTIVE,
     requiredScope: 'proxmox:audit',
     isMutation: false,
     profiles: ['full', 'secops-audit'],
@@ -237,8 +229,8 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     title: 'Plan Guardrailed Remediation',
     description:
       'Build deterministic remediation plan, blast radius, rollback, and signed plan_id.',
-    annotations: RO_LOCAL,
-    requiredScope: 'proxmox:read',
+    annotations: MUTATE_NON_DESTRUCTIVE,
+    requiredScope: 'proxmox:mutate',
     isMutation: false,
     profiles: ['full', 'secops-audit', 'pbs-backup', 'vmware-migration'],
   },

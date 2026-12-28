@@ -3,8 +3,8 @@
   "metadata": [
     {
       "qa-11x": {
-        "standard": "QA-11X v3.24",
-        "version": "2.3.2",
+        "standard": "QA-11X v3.26",
+        "version": "3.0.0",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-rest-architecture",
   "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
-  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v2.3.2 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with curated Safe Mode v2 LXC/QEMU guest provisioning & template cloning, firewall config-only rollback, unpinned TLS hostname verification, zero SSH, zero external databases, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v3.0.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with fail-closed PlanStore domain/principal binding, 128-bit approval codes + 3-attempt lockout, 3-level firewall rollback, curated Safe Mode v2 LXC/QEMU provisioning, strict Origin & loopback /healthz guards, private CA tls_ca_file support, DNS-pinned undici connectors, zero SSH, zero external DB, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
   "nodes": [
     {
       "unique-id": "mcp-ai-client",
@@ -86,6 +86,12 @@
       "node-type": "system",
       "name": "Official Proxmox VE & PBS Docs Portal (Air-Gap & Local-Node Bypassable)",
       "description": "Optional read-only HTTPS access to pve.proxmox.com/pve-docs/ and pbs.proxmox.com/docs/ (apidoc.js JSON schema and HTML chapters) protected by strict DNS/SSRF guards and bypassed via local PVE node or offline index when PROXMOX_OFFLINE=true."
+    },
+    {
+      "unique-id": "npm-registry",
+      "node-type": "system",
+      "name": "Public npm Registry (CLI Version Check)",
+      "description": "Opt-in read-only HTTPS lookup against registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest used by CLI check-update/upgrade via safeExternalFetch and strictly blocked when PROXMOX_OFFLINE=true."
     }
   ],
   "relationships": [
@@ -198,6 +204,16 @@
           "destination": { "node": "proxmox-docs-portal" }
         }
       }
+    },
+    {
+      "unique-id": "rel-mcp-to-npm-registry",
+      "description": "Opt-in CLI HTTPS GET to registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest guarded by safeExternalFetch DNS pinning and disabled when PROXMOX_OFFLINE=true.",
+      "relationship-type": {
+        "connects": {
+          "source": { "node": "mcp-proxmox-rest-server" },
+          "destination": { "node": "npm-registry" }
+        }
+      }
     }
   ],
   "controls": {
@@ -273,7 +289,8 @@
         "proxmox-pdm",
         "oidc-idp",
         "nvd-cve-feed",
-        "proxmox-docs-portal"
+        "proxmox-docs-portal",
+        "npm-registry"
       ],
       "relationships": [
         "rel-client-to-mcp",
@@ -283,7 +300,8 @@
         "rel-mcp-to-pdm",
         "rel-mcp-to-oidc-idp",
         "rel-mcp-to-nvd",
-        "rel-mcp-to-proxmox-docs"
+        "rel-mcp-to-proxmox-docs",
+        "rel-mcp-to-npm-registry"
       ]
     }
   }

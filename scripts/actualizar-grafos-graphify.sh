@@ -29,6 +29,7 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${MCP_PROXMOX_REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 GRAPHIFY_IMAGE="sinfallas/remote-graphify@sha256:25519c837d7a772de97928565ea9765ad3b87230a7c2d5160dc3f87e6065692c"
+NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
@@ -43,4 +44,12 @@ docker run --rm --restart=no --network none \
   -v "${REPO_ROOT}:/app" -w /app \
   "${GRAPHIFY_IMAGE}" sh -c 'graphify update /app --force && rm -rf /app/src/graphify-out'
 
-echo "✅ [QA-11X] Graphify AST graph updated."
+echo "▶ [QA-11X] Verifying architectural layer boundaries & zero circular imports..."
+docker run --rm --restart=no --network none \
+  --security-opt=no-new-privileges:true --cap-drop=ALL \
+  -u "${QA_UID}:${QA_GID}" \
+  -e HOME=/tmp \
+  -v "${REPO_ROOT}:/app:ro" -w /app \
+  "${NODE_IMAGE}" node /app/scripts/verificar-arquitectura.mjs
+
+echo "✅ [QA-11X] Graphify AST graph & topological boundaries verified."

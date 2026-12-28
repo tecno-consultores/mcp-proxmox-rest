@@ -18,6 +18,7 @@ export interface FleetTarget {
   readonly tokenId: string;
   readonly tokenSecretEnv: string;
   readonly tlsFingerprintSha256?: string;
+  readonly tlsCaFile?: string;
   readonly allowWrites: boolean;
   readonly tags: readonly string[];
 }
@@ -49,6 +50,7 @@ const RawTargetSchema = z
     token_id: z.string().min(3).max(128),
     token_secret_env: z.string().regex(ENV_VAR_RE, 'Must be an uppercase ENV variable name'),
     tls_fingerprint_sha256: z.string().optional(),
+    tls_ca_file: z.string().min(1).optional(),
     allow_writes: z.boolean().optional(),
     tags: z.array(z.string().min(1).max(64)).optional(),
   })
@@ -121,27 +123,43 @@ function assertPdmReadOnly(kind: ProxmoxTargetKind, allowWrites: boolean): void 
   }
 }
 
+const EXPLICIT_URL_PORT_RE = /^https:\/\/(?:\[[^\]]+\]|[^/:]+):(\d+)(?:\/|$)/i;
+
+function extractRawUrlPort(rawHost: string, parsedPort: string): string {
+  if (parsedPort !== '') {
+    return parsedPort;
+  }
+  const match = EXPLICIT_URL_PORT_RE.exec(rawHost.trim());
+  return match?.[1] ?? '';
+}
+
+function pickOptionalTargetTls(
+  raw: z.infer<typeof RawTargetSchema>
+): Pick<FleetTarget, 'tlsFingerprintSha256' | 'tlsCaFile'> {
+  return {
+    ...(raw.tls_fingerprint_sha256 !== undefined
+      ? { tlsFingerprintSha256: normalizeTlsFingerprint(raw.tls_fingerprint_sha256) }
+      : {}),
+    ...(raw.tls_ca_file !== undefined ? { tlsCaFile: raw.tls_ca_file.trim() } : {}),
+  };
+}
+
 function buildFleetTarget(raw: z.infer<typeof RawTargetSchema>): FleetTarget {
   const allowWrites = raw.allow_writes ?? false;
   assertPdmReadOnly(raw.kind, allowWrites);
   const parsedUrl = validateTargetUrl(raw.host);
-  const base: FleetTarget = {
+  const rawUrlPort = extractRawUrlPort(raw.host, parsedUrl.port);
+  return {
     id: raw.id,
     name: raw.name ?? raw.id,
     kind: raw.kind,
     host: parsedUrl.origin,
-    port: resolveTargetPort(raw.kind, raw.port, parsedUrl.port),
+    port: resolveTargetPort(raw.kind, raw.port, rawUrlPort),
     tokenId: raw.token_id,
     tokenSecretEnv: raw.token_secret_env,
+    ...pickOptionalTargetTls(raw),
     allowWrites,
     tags: Object.freeze([...(raw.tags ?? [])]),
-  };
-  if (raw.tls_fingerprint_sha256 === undefined) {
-    return base;
-  }
-  return {
-    ...base,
-    tlsFingerprintSha256: normalizeTlsFingerprint(raw.tls_fingerprint_sha256),
   };
 }
 

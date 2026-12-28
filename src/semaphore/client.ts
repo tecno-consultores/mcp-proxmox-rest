@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { fetch as undiciFetch } from 'undici';
+import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { readStreamBounded } from '../security/externalFetch.js';
+import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import { redactString } from '../security/redactor.js';
-import { validateTargetUrl, type TargetUrlPolicy } from '../security/ssrfGuard.js';
+import {
+  assertTargetDnsAllowed,
+  validateTargetUrl,
+  type TargetDnsLookupFn,
+  type TargetUrlPolicy,
+} from '../security/ssrfGuard.js';
 
 export interface SemaphoreTemplate {
   readonly id: number;
@@ -42,6 +48,7 @@ export type SemaphoreFetchFn = (
     readonly redirect?: 'error';
     readonly body?: string;
     readonly signal: AbortSignal;
+    readonly dispatcher?: Dispatcher;
   }
 ) => Promise<SemaphoreFetchResponse>;
 
@@ -51,17 +58,46 @@ export interface SemaphoreClientConfig {
   readonly projectId: number;
   readonly allowedTemplateIds: readonly number[];
   readonly urlPolicy?: TargetUrlPolicy;
+  readonly tlsCaFile?: string;
   readonly timeoutMs?: number;
   readonly nowMs?: () => number;
   readonly fetchFn?: SemaphoreFetchFn;
+  readonly dnsLookupFn?: TargetDnsLookupFn;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_SEMAPHORE_BYTES = 4 * 1024 * 1024;
 const DRY_RUN_MAX_AGE_MS = 15 * 60_000;
+const MAX_CONSUMED_DRY_RUN_TASKS = 1024;
 
-/* v8 ignore next */
-const DEFAULT_SEM_FETCH: SemaphoreFetchFn = (url, init) => undiciFetch(url, init);
+function defaultSemaphoreFetch(
+  url: string,
+  init: Parameters<SemaphoreFetchFn>[1]
+): Promise<SemaphoreFetchResponse> {
+  return undiciFetch(url, init);
+}
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function buildSemaphoreDispatcher(tlsCaFile?: string): Agent | undefined {
+  if (tlsCaFile === undefined || tlsCaFile.trim() === '') {
+    return undefined;
+  }
+  const ca = readSecureFileUtf8Sync(tlsCaFile);
+  return new Agent({
+    connect: {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+      ca,
+    },
+  });
+}
 
 async function readSemaphoreBodyBounded(
   res: SemaphoreFetchResponse,
@@ -136,30 +172,59 @@ function assertValidDryRunTaskId(dryRunTaskId: number): void {
   }
 }
 
+function hasNonEmptyStrings(values?: readonly string[]): values is readonly string[] {
+  return values !== undefined && values.length > 0;
+}
+
+function buildSyncSemaphorePolicy(urlPolicy?: TargetUrlPolicy): TargetUrlPolicy | undefined {
+  if (urlPolicy === undefined || !hasNonEmptyStrings(urlPolicy.allowedCidrs)) {
+    return urlPolicy;
+  }
+  return {
+    offlineMode: Boolean(urlPolicy.offlineMode),
+    isExternalFeed: Boolean(urlPolicy.isExternalFeed),
+    ...(hasNonEmptyStrings(urlPolicy.allowedHosts) ? { allowedHosts: urlPolicy.allowedHosts } : {}),
+  };
+}
+
 export class SemaphoreRestClient {
-  private readonly origin: string;
+  private readonly baseUrl: string;
+  private readonly parsedUrl: URL;
+  private readonly urlPolicy: TargetUrlPolicy | undefined;
   private readonly apiToken: string;
   private readonly projectId: number;
   private readonly allowedIds: ReadonlySet<number>;
   private readonly timeoutMs: number;
   private readonly nowMs: () => number;
   private readonly fetchFn: SemaphoreFetchFn;
+  private readonly dnsLookupFn: TargetDnsLookupFn | undefined;
+  private readonly dispatcher: Agent | undefined;
   private readonly consumedDryRunTasks = new Map<number, number>();
   private readonly inFlightDryRunTasks = new Set<number>();
 
   public constructor(config: SemaphoreClientConfig) {
-    const parsed = validateTargetUrl(config.baseUrl, config.urlPolicy);
-    this.origin = parsed.origin;
+    const parsed = validateTargetUrl(config.baseUrl, buildSyncSemaphorePolicy(config.urlPolicy));
+    this.baseUrl = `${parsed.origin}${stripTrailingSlashes(parsed.pathname)}`;
+    this.parsedUrl = parsed;
+    this.urlPolicy = config.urlPolicy;
     this.apiToken = config.apiToken;
     this.projectId = config.projectId;
     this.allowedIds = new Set(config.allowedTemplateIds);
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.nowMs = config.nowMs ?? (() => Date.now());
-    this.fetchFn = config.fetchFn ?? DEFAULT_SEM_FETCH;
+    this.fetchFn = config.fetchFn ?? defaultSemaphoreFetch;
+    this.dnsLookupFn = config.dnsLookupFn;
+    this.dispatcher = buildSemaphoreDispatcher(config.tlsCaFile);
+  }
+
+  public async close(): Promise<void> {
+    if (this.dispatcher !== undefined) {
+      await this.dispatcher.close();
+    }
   }
 
   public async listAllowlistedTemplates(): Promise<readonly SemaphoreTemplate[]> {
-    const url = `${this.origin}/api/project/${this.projectId}/templates`;
+    const url = `${this.baseUrl}/api/project/${this.projectId}/templates`;
     const data = await this.requestJson('GET', url);
     const list = Array.isArray(data) ? (data as SemaphoreTemplate[]) : [];
     return list.filter((tpl) => this.allowedIds.has(tpl.id));
@@ -198,12 +263,22 @@ export class SemaphoreRestClient {
     }
   }
 
+  private recordConsumedDryRun(dryRunTaskId: number, expiresAtMs: number): void {
+    if (this.consumedDryRunTasks.size >= MAX_CONSUMED_DRY_RUN_TASKS) {
+      const oldest = this.consumedDryRunTasks.keys().next().value;
+      if (oldest !== undefined) {
+        this.consumedDryRunTasks.delete(oldest);
+      }
+    }
+    this.consumedDryRunTasks.set(dryRunTaskId, expiresAtMs);
+  }
+
   private async assertVerifiedDryRunTask(templateId: number, dryRunTaskId: number): Promise<void> {
     assertValidDryRunTaskId(dryRunTaskId);
     this.assertDryRunUnused(dryRunTaskId);
     this.inFlightDryRunTasks.add(dryRunTaskId);
     try {
-      const url = `${this.origin}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
+      const url = `${this.baseUrl}/api/project/${this.projectId}/tasks/${dryRunTaskId}`;
       const task = (await this.requestJson('GET', url)) as {
         id?: number;
         template_id?: number;
@@ -225,7 +300,7 @@ export class SemaphoreRestClient {
           EXIT_GUARDRAIL
         );
       }
-      this.consumedDryRunTasks.set(dryRunTaskId, this.nowMs() + DRY_RUN_MAX_AGE_MS);
+      this.recordConsumedDryRun(dryRunTaskId, this.nowMs() + DRY_RUN_MAX_AGE_MS);
     } finally {
       this.inFlightDryRunTasks.delete(dryRunTaskId);
     }
@@ -240,7 +315,7 @@ export class SemaphoreRestClient {
   public async dispatchTemplate(req: SemaphoreDispatchRequest): Promise<SemaphoreTaskReceipt> {
     this.assertDispatchAllowed(req);
     await this.maybeVerifyDryRun(req);
-    const url = `${this.origin}/api/project/${this.projectId}/tasks`;
+    const url = `${this.baseUrl}/api/project/${this.projectId}/tasks`;
     const isDryRun = req.mode === 'check';
     const body = JSON.stringify({
       template_id: req.templateId,
@@ -257,25 +332,37 @@ export class SemaphoreRestClient {
     };
   }
 
-  private async requestJson(method: string, url: string, body?: string): Promise<unknown> {
+  private buildRequestInit(
+    method: string,
+    signal: AbortSignal,
+    body?: string
+  ): Parameters<SemaphoreFetchFn>[1] {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiToken}`,
       Accept: 'application/json',
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     };
+    return {
+      method,
+      headers,
+      redirect: 'error',
+      ...(body !== undefined ? { body } : {}),
+      ...(this.dispatcher !== undefined ? { dispatcher: this.dispatcher } : {}),
+      signal,
+    };
+  }
+
+  private async requestJson(method: string, url: string, body?: string): Promise<unknown> {
+    if (this.urlPolicy !== undefined) {
+      await assertTargetDnsAllowed(this.parsedUrl, this.urlPolicy, this.dnsLookupFn);
+    }
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(new Error('Semaphore request timed out')),
       this.timeoutMs
     );
     try {
-      const res = await this.fetchFn(url, {
-        method,
-        headers,
-        redirect: 'error',
-        ...(body !== undefined ? { body } : {}),
-        signal: controller.signal,
-      });
+      const res = await this.fetchFn(url, this.buildRequestInit(method, controller.signal, body));
       const text = await readSemaphoreBodyBounded(res, controller);
       if (!res.ok) {
         throw new ProxmoxSecurityError(

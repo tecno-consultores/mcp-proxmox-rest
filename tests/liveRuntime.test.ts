@@ -199,6 +199,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
       planSigningSecret: 'signing-secret-0123456789abcdef',
       httpHost: '127.0.0.1',
       httpPort: 0,
+      baselineDir: dir,
     };
     const handlers = createFullRuntimeHandlers(config, {
       env: { PVE_01_SECRET: 'pve-tok', PBS_01_SECRET: 'pbs-tok' },
@@ -574,11 +575,11 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
       PROXMOX_INVENTORY_FILE: invPath,
       PROXMOX_TOOLSET_PROFILE: 'secops-audit',
       PROXMOX_ALLOW_WRITES: 'false',
-      PROXMOX_APPROVAL_MODE: 'elicitation-required',
+      PROXMOX_APPROVAL_MODE: 'code-only',
       PROXMOX_OFFLINE: 'true',
       PROXMOX_ALLOWED_CIDRS: '10.10.0.0/24',
       PROXMOX_HTTP_HOST: '127.0.0.1',
-      PROXMOX_HTTP_PORT: '99999',
+      PROXMOX_HTTP_PORT: '8787',
       PROXMOX_HTTP_TOKEN: bearer,
       PROXMOX_RBAC_TOKENS_FILE: rbacPath,
       PROXMOX_JWT_PUBLIC_KEY_FILE: jwtPemPath,
@@ -595,21 +596,33 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
     expect(loaded.inventory.targets).toHaveLength(1);
     expect(loaded.toolsetProfile).toBe('secops-audit');
     expect(loaded.allowWrites).toBe(false);
-    expect(loaded.approvalMode).toBe('elicitation-required');
+    expect(loaded.approvalMode).toBe('code-only');
     expect(loaded.offline).toBe(true);
-    expect(loaded.httpPort).toBe(8787); // out-of-range port falls back safely
+    expect(loaded.httpPort).toBe(8787);
     expect(loaded.semaphoreClient).toBeDefined();
     expect(loaded.httpAuth?.bearerToken).toBe(bearer);
     expect(loaded.httpAuth?.scopedTokensFile).toBe(rbacPath);
     expect(loaded.httpAuth?.jwtPubkeyFile).toBe(jwtPemPath);
 
-    // Exercise comma-only CSV, invalid semaphore project id, and full-handlers with semaphore + allowlists
+    // Out-of-range HTTP port and invalid SEMAPHORE_PROJECT_ID fail closed (REQ-110)
+    expect(() => loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '99999' })).toThrow(
+      /PROXMOX_HTTP_PORT/
+    );
+    expect(() =>
+      loadRuntimeConfigFromEnv({
+        SEMAPHORE_URL: 'https://semaphore.corp.local',
+        SEMAPHORE_API_TOKEN: 'sem-tok',
+        SEMAPHORE_PROJECT_ID: 'invalid',
+      })
+    ).toThrow(/SEMAPHORE_PROJECT_ID/);
+
+    // Exercise comma-only CSV and full-handlers with semaphore + allowlists
     const edgeCfg = loadRuntimeConfigFromEnv({
       PROXMOX_ALLOWED_CIDRS: ' , , ',
       PROXMOX_APPROVAL_MODE: 'auto',
       SEMAPHORE_URL: 'https://semaphore.corp.local',
       SEMAPHORE_API_TOKEN: 'sem-tok',
-      SEMAPHORE_PROJECT_ID: 'invalid',
+      SEMAPHORE_PROJECT_ID: '1',
     });
     expect(edgeCfg.allowedCidrs).toBeUndefined();
     expect(edgeCfg.approvalMode).toBe('auto');

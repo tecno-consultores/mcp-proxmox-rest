@@ -67,13 +67,35 @@ describe('Wave C (REQ-070..REQ-072): Real PVE 8.3 / PBS 3.2 API Parity & Strict 
     const pveClient = new ProxmoxRestClient(PVE_TARGET, 'tok', {
       fetchFn: createPveReplayFetch(nowMs),
     });
+    const pveCleanClient = new ProxmoxRestClient(PVE_TARGET, 'tok', {
+      fetchFn: createPveReplayFetch(nowMs, {
+        '/api2/json/nodes/pve-node-1/qemu/101/snapshot': {
+          status: 200,
+          body: { data: [{ name: 'current' }] },
+        },
+        '/api2/json/nodes/pve-node-1/disks/list': {
+          status: 200,
+          body: {
+            data: [{ devpath: '/dev/nvme0n1', health: 'PASSED', wearout: 12, used: 'ZFS' }],
+          },
+        },
+      }),
+    });
     const pbsClient = new ProxmoxRestClient(PBS_TARGET, 'tok', {
       fetchFn: createPbsReplayFetch(nowMs),
     });
 
-    const pveCisInput = await collectLiveCisInput(pveClient, PVE_TARGET, nowMs);
+    // Default capture has a 10d stale snapshot + orphan /dev/sdb -> PVE-STOR-05 honestly reports FAIL (REQ-116)
+    const pveDefaultReport = evaluateCisAudit(
+      await collectLiveCisInput(pveClient, PVE_TARGET, nowMs)
+    );
+    expect(pveDefaultReport.failed).toBe(1);
+    expect(pveDefaultReport.results.find((r) => r.status === 'FAIL')?.id).toBe('PVE-STOR-05');
+    expect(pveDefaultReport.failClosed).toBe(0);
+
+    // Clean hardened PVE applies 26 directives (25 PVE-* + PBS-BAK-01 via /cluster/backup-info/not-backed-up); PBS-BAK-02..05 are NOT_APPLICABLE
+    const pveCisInput = await collectLiveCisInput(pveCleanClient, PVE_TARGET, nowMs);
     const pveReport = evaluateCisAudit(pveCisInput);
-    // PVE applies 26 directives (25 PVE-* + PBS-BAK-01 via /cluster/backup-info/not-backed-up); PBS-BAK-02..05 are NOT_APPLICABLE
     expect(pveReport.failed).toBe(0);
     expect(pveReport.failClosed).toBe(0);
     expect(pveReport.scorePercent).toBe(100);
@@ -263,9 +285,9 @@ describe('Wave C (REQ-070..REQ-072): Real PVE 8.3 / PBS 3.2 API Parity & Strict 
     expect(bundle.ansibleInventoryYaml).not.toContain('[fd00::10]');
   });
 
-  it('REQ-071: emits truncation warnings (>20 workloads, >5 PBS stores), preserves distinct PBS namespaces, parses numeric agent & string wearout', async () => {
+  it('REQ-071: emits truncation warnings (>50 workloads, >5 PBS stores), preserves distinct PBS namespaces, parses numeric agent & string wearout', async () => {
     const nowMs = 1_766_000_000_000;
-    const manyWorkloads = Array.from({ length: 22 }, (_, i) => ({
+    const manyWorkloads = Array.from({ length: 52 }, (_, i) => ({
       type: 'qemu',
       vmid: 100 + i,
       name: `vm-${100 + i}`,

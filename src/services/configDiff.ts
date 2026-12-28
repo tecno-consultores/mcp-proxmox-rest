@@ -41,9 +41,16 @@ const VOLATILE_KEYS: ReadonlySet<string> = new Set([
   'loadavg',
 ]);
 
+function compareCodepoint(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
 function normalizeObject(record: Record<string, unknown>): Record<string, unknown> {
   const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort((a, b) => a.localeCompare(b))) {
+  for (const key of Object.keys(record).sort(compareCodepoint)) {
     if (!VOLATILE_KEYS.has(key.toLowerCase())) {
       sorted[key] = normalizeNode(record[key]);
     }
@@ -113,23 +120,48 @@ function assertSha256Integrity(
   return actual;
 }
 
-function verifyOptionalEd25519(baselineContent: string, options: ConfigDiffOptions): boolean {
-  if (!options.ed25519PublicKeyPath) {
-    return false;
-  }
-  if (!options.signatureFilePath) {
+function loadEd25519PublicKey(pem: string): crypto.KeyObject {
+  const key = crypto.createPublicKey(pem);
+  if (key.asymmetricKeyType !== 'ed25519') {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'Ed25519 public key configured but signature file path is missing.',
+      `Expected Ed25519 public key, got '${String(key.asymmetricKeyType)}'.`,
       EXIT_GUARDRAIL
     );
   }
-  const pubPem = readSecureFileUtf8Sync(options.ed25519PublicKeyPath, options.fileOptions);
-  const sigB64 = readSecureFileUtf8Sync(options.signatureFilePath, options.fileOptions).trim();
+  return key;
+}
+
+function resolveEd25519Paths(
+  options: ConfigDiffOptions
+): { readonly pubPath: string; readonly sigPath: string } | null {
+  const pubPath = options.ed25519PublicKeyPath;
+  const sigPath = options.signatureFilePath;
+  if (!pubPath && !sigPath) {
+    return null;
+  }
+  if (!pubPath || !sigPath) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      'Both ed25519_public_key_path and signature_file_path are required for detached Ed25519 verification.',
+      EXIT_GUARDRAIL
+    );
+  }
+  return { pubPath, sigPath };
+}
+
+function verifyOptionalEd25519(baselineContent: string, options: ConfigDiffOptions): boolean {
+  const paths = resolveEd25519Paths(options);
+  if (paths === null) {
+    return false;
+  }
+  const pubPem = readSecureFileUtf8Sync(paths.pubPath, options.fileOptions);
+  const sigB64 = readSecureFileUtf8Sync(paths.sigPath, options.fileOptions).trim();
+  const key = loadEd25519PublicKey(pubPem);
   const ok = crypto.verify(
     null,
     Buffer.from(baselineContent, 'utf8'),
-    crypto.createPublicKey(pubPem),
+    key,
     Buffer.from(sigB64, 'base64')
   );
   if (!ok) {
@@ -165,8 +197,8 @@ function collectKeyDiffs(
   baseObj: Record<string, unknown>,
   liveObj: Record<string, unknown>
 ): readonly ConfigDriftEntry[] {
-  const keys = [...new Set([...Object.keys(baseObj), ...Object.keys(liveObj)])].sort((a, b) =>
-    a.localeCompare(b)
+  const keys = [...new Set([...Object.keys(baseObj), ...Object.keys(liveObj)])].sort(
+    compareCodepoint
   );
   return keys
     .map((key) => diffSingleKey(key, baseObj, liveObj))

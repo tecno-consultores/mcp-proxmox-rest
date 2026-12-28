@@ -163,9 +163,13 @@ async function runFeature(featureFile) {
           `[${scenario}] response body missing '${expected}'`
         );
         checks += 1;
+        continue;
       }
+      throw new Error(`BDD UNRECOGNIZED MATCH STEP: ${line}`);
     }
+    throw new Error(`BDD UNRECOGNIZED STEP: ${line}`);
   }
+  assert(checks > 0, `BDD feature '${featureFile}' executed 0 assertions`);
   console.log(
     `✅ [BDD] Executed ${featureFile} (${checks} assertions passed against ${BASE_URL}).`
   );

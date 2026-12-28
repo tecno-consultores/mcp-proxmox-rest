@@ -40,12 +40,14 @@ export interface PbsBackupCoverageReport {
 }
 
 export interface ProvisionExecutionOutcome {
-  readonly applied: true | 'unknown';
+  readonly applied: boolean | 'unknown';
+  readonly created?: boolean;
   readonly vmid: number;
   readonly node: string;
   readonly kind: 'lxc' | 'qemu';
   readonly upids: readonly string[];
   readonly timeout_upid?: string;
+  readonly error?: string;
   readonly rolled_back: false;
   readonly guest_status?: Record<string, unknown>;
   readonly guest_config?: Record<string, unknown>;
@@ -57,6 +59,7 @@ export interface ProvisionExecutionOutcome {
 interface UpidTracker {
   readonly upids: string[];
   lastUpid: string;
+  created: boolean;
 }
 
 interface ProvisionExecCtx {
@@ -69,7 +72,7 @@ interface ProvisionExecCtx {
 
 const BYTES_PER_MB = 1024 * 1024;
 const BYTES_PER_GB = 1024 * 1024 * 1024;
-const DISK_SIZE_GB_RE = /size=(\d+)([GMKT])/;
+const DISK_SIZE_GB_RE = /size=([\d.]{1,14})([GMKT])/i;
 
 function asArray(payload: unknown): readonly Record<string, unknown>[] {
   const data = asRecord(payload).data;
@@ -157,6 +160,25 @@ function resolveRequiredStorageGb(spec: GuestProvisionSpec): number {
   return skipFixedDiskMin ? 1 : spec.diskGb;
 }
 
+function assertStorageContentCompatible(
+  entry: Record<string, unknown>,
+  spec: GuestProvisionSpec
+): void {
+  const rawContent = typeof entry.content === 'string' ? entry.content.trim() : '';
+  if (rawContent === '') {
+    return;
+  }
+  const allowed = new Set(rawContent.split(',').map((s) => s.trim().toLowerCase()));
+  const required = spec.kind === 'lxc' ? 'rootdir' : 'images';
+  if (!allowed.has(required)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Storage '${spec.storage}' on node '${spec.node}' does not support '${required}' content (supports: ${rawContent}).`,
+      EXIT_CONFIG
+    );
+  }
+}
+
 async function checkStorageAvailability(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec
@@ -169,6 +191,7 @@ async function checkStorageAvailability(
     spec.storage,
     spec.node
   );
+  assertStorageContentCompatible(entry, spec);
   if (typeof entry.avail !== 'number') {
     return null;
   }
@@ -351,6 +374,22 @@ function assertValidLxcTemplateConfig(
   assertLxcTemplatePrivilegeAllowed(data, spec);
 }
 
+function assertPreflightGrowOnlyDisk(
+  diskConfig: unknown,
+  requestedGb: number,
+  diskLabel: string,
+  kindLabel: string
+): void {
+  const currentGb = parseCurrentDiskGb(diskConfig);
+  if (currentGb !== null && requestedGb < currentGb) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `${kindLabel} disk resize is strictly grow-only: requested ${requestedGb}G < current ${currentGb}G on ${diskLabel}.`,
+      EXIT_CONFIG
+    );
+  }
+}
+
 async function checkLxcTemplateVmidAvailability(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec
@@ -358,6 +397,9 @@ async function checkLxcTemplateVmidAvailability(
   const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/lxc/${spec.templateVmid!}/config`;
   const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
   assertValidLxcTemplateConfig(data, spec);
+  if (spec.diskGbExplicit) {
+    assertPreflightGrowOnlyDisk(data.rootfs, spec.diskGb, 'rootfs', 'LXC');
+  }
   return {
     templatePresent: true,
     templateHasDockerFeatures: hasLxcDockerFeatures(data.features),
@@ -408,12 +450,24 @@ async function assertQemuTemplateAvailable(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec
 ): Promise<void> {
-  if (spec.configureExistingVm || spec.templateVmid === undefined) {
+  if (spec.configureExistingVm && spec.vmid !== undefined) {
+    const existingPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/qemu/${spec.vmid}/config`;
+    const existingData = asRecord(asRecord(await client.getJson(existingPath)).data);
+    assertPreflightGrowOnlyDisk(
+      existingData[spec.resizeDisk],
+      spec.diskGb,
+      spec.resizeDisk,
+      'QEMU'
+    );
+    return;
+  }
+  if (spec.templateVmid === undefined) {
     return;
   }
   const cfgPath = `/api2/json/nodes/${encodeURIComponent(spec.node)}/qemu/${spec.templateVmid}/config`;
   const data = asRecord(asRecord(await client.getJson(cfgPath)).data);
   assertValidQemuTemplateConfig(data, spec);
+  assertPreflightGrowOnlyDisk(data[spec.resizeDisk], spec.diskGb, spec.resizeDisk, 'QEMU');
 }
 
 export async function runProvisionPreflight(
@@ -509,9 +563,10 @@ async function pollTrackedUpid(ctx: ProvisionExecCtx, payload: unknown): Promise
 }
 
 const SIZE_UNIT_TO_GB: Readonly<Record<string, (val: number) => number>> = Object.freeze({
-  G: (val) => val,
-  T: (val) => val * 1024,
+  G: (val) => Math.ceil(val),
+  T: (val) => Math.ceil(val * 1024),
   M: (val) => Math.ceil(val / 1024),
+  K: (val) => Math.ceil(val / (1024 * 1024)),
 });
 
 function parseCurrentDiskGb(diskConfig: unknown): number | null {
@@ -519,7 +574,7 @@ function parseCurrentDiskGb(diskConfig: unknown): number | null {
     return null;
   }
   const match = DISK_SIZE_GB_RE.exec(diskConfig);
-  const converter = match ? SIZE_UNIT_TO_GB[match[2]!] : undefined;
+  const converter = match ? SIZE_UNIT_TO_GB[match[2]!.toUpperCase()] : undefined;
   return match && converter ? converter(Number(match[1])) : null;
 }
 
@@ -604,6 +659,7 @@ async function runLxcCloneSteps(ctx: ProvisionExecCtx, encodedNode: string): Pro
     buildLxcClonePayload(ctx.spec, vmid)
   );
   await pollTrackedUpid(ctx, cloned);
+  ctx.tracker.created = true;
   const configured = await ctx.client.putJson(
     `/api2/json/nodes/${encodedNode}/lxc/${vmid}/config`,
     buildLxcCloneConfigPayload(ctx.spec)
@@ -611,6 +667,16 @@ async function runLxcCloneSteps(ctx: ProvisionExecCtx, encodedNode: string): Pro
   await pollTrackedUpid(ctx, configured);
   await applyLxcGrowOnlyResize(ctx, encodedNode);
   await ensureLxcStartedIfRequested(ctx, encodedNode);
+}
+
+function resolveEffectiveLxcSpec(ctx: ProvisionExecCtx): GuestProvisionSpec {
+  if (ctx.preflight.templateToDownload && ctx.preflight.templateStorage) {
+    return {
+      ...ctx.spec,
+      ostemplate: `${ctx.preflight.templateStorage}:vztmpl/${ctx.preflight.templateToDownload}`,
+    };
+  }
+  return ctx.spec;
 }
 
 async function runLxcProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
@@ -626,12 +692,38 @@ async function runLxcProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
     });
     await pollTrackedUpid(ctx, dl);
   }
+  const effectiveSpec = resolveEffectiveLxcSpec(ctx);
   const created = await ctx.client.postJson(
     `/api2/json/nodes/${encodedNode}/lxc`,
-    buildLxcCreatePayload(ctx.spec, ctx.preflight.vmid)
+    buildLxcCreatePayload(effectiveSpec, ctx.preflight.vmid)
   );
   await pollTrackedUpid(ctx, created);
+  ctx.tracker.created = true;
   await ensureLxcStartedIfRequested(ctx, encodedNode);
+}
+
+async function ensureQemuStartedIfRequested(
+  ctx: ProvisionExecCtx,
+  encodedNode: string
+): Promise<void> {
+  if (!ctx.spec.start) {
+    return;
+  }
+  const vmid = ctx.preflight.vmid;
+  if (ctx.spec.configureExistingVm) {
+    const status = asRecord(
+      asRecord(
+        await ctx.client.getJson(`/api2/json/nodes/${encodedNode}/qemu/${vmid}/status/current`)
+      ).data
+    );
+    if (status.status === 'running') {
+      return;
+    }
+  }
+  const started = await ctx.client.postJson(
+    `/api2/json/nodes/${encodedNode}/qemu/${vmid}/status/start`
+  );
+  await pollTrackedUpid(ctx, started);
 }
 
 async function runQemuProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
@@ -643,6 +735,7 @@ async function runQemuProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
       { newid: vmid, name: ctx.spec.hostname, full: 1, storage: ctx.spec.storage }
     );
     await pollTrackedUpid(ctx, cloned);
+    ctx.tracker.created = true;
   }
   const configured = await ctx.client.putJson(
     `/api2/json/nodes/${encodedNode}/qemu/${vmid}/config`,
@@ -650,12 +743,7 @@ async function runQemuProvisionSteps(ctx: ProvisionExecCtx): Promise<void> {
   );
   await pollTrackedUpid(ctx, configured);
   await applyQemuGrowOnlyResize(ctx);
-  if (ctx.spec.start) {
-    const started = await ctx.client.postJson(
-      `/api2/json/nodes/${encodedNode}/qemu/${vmid}/status/start`
-    );
-    await pollTrackedUpid(ctx, started);
-  }
+  await ensureQemuStartedIfRequested(ctx, encodedNode);
 }
 
 async function verifyPostProvisionState(
@@ -726,6 +814,36 @@ function buildSuccessOutcome(
   };
 }
 
+function buildPartialFailureOutcome(
+  ctx: ProvisionExecCtx,
+  err: unknown
+): ProvisionExecutionOutcome {
+  const detail = err instanceof Error ? err.message : String(err);
+  return {
+    applied: false,
+    created: true,
+    vmid: ctx.preflight.vmid,
+    node: ctx.spec.node,
+    kind: ctx.spec.kind,
+    upids: ctx.tracker.upids,
+    error: detail,
+    rolled_back: false,
+    warnings: [
+      `Guest ${ctx.spec.kind}/${ctx.preflight.vmid} was created on '${ctx.spec.node}' before a post-create step failed (${detail}); automatic DELETE is forbidden (inspect manually).`,
+    ],
+  };
+}
+
+function handleProvisionFailure(ctx: ProvisionExecCtx, err: unknown): ProvisionExecutionOutcome {
+  if (err instanceof ProxmoxSecurityError && err.code === 'UPID_TIMEOUT') {
+    return buildTimeoutOutcome(ctx, err);
+  }
+  if (ctx.tracker.created) {
+    return buildPartialFailureOutcome(ctx, err);
+  }
+  throw err;
+}
+
 export async function executeGuestProvision(
   client: ProxmoxRestClient,
   spec: GuestProvisionSpec,
@@ -736,16 +854,13 @@ export async function executeGuestProvision(
     client,
     spec,
     preflight,
-    tracker: { upids: [], lastUpid: '' },
+    tracker: { upids: [], lastUpid: '', created: false },
     ...(pollOptions ? { pollOptions } : {}),
   };
   try {
     await runKindProvisionWorkflow(ctx);
   } catch (err) {
-    if (err instanceof ProxmoxSecurityError && err.code === 'UPID_TIMEOUT') {
-      return buildTimeoutOutcome(ctx, err);
-    }
-    throw err;
+    return handleProvisionFailure(ctx, err);
   }
   const verified = await verifyPostProvisionState(client, spec, preflight.vmid);
   return buildSuccessOutcome(ctx, verified);

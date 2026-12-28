@@ -10,7 +10,11 @@ import {
   type RateLimitOptions,
 } from '../security/httpSecurity.js';
 import type { OidcJwksVerifier } from '../security/oidcJwks.js';
-import { createOidcVerifierFromConfig, type HttpAuthConfig } from '../security/rbac.js';
+import {
+  createOidcVerifierFromConfig,
+  hasCompleteOidcConfig,
+  type HttpAuthConfig,
+} from '../security/rbac.js';
 
 export interface RuntimeSecurityState {
   readonly nonceStore: SingleUseNonceStore;
@@ -24,13 +28,6 @@ export interface SecurityStateBuildOptions {
   readonly httpAuth?: HttpAuthConfig;
   readonly rateLimit?: RateLimitOptions;
   readonly auditLogFile?: string;
-}
-
-function hasCompleteOidcConfig(auth: HttpAuthConfig): boolean {
-  return (
-    auth.oidcJwksVerifier !== undefined ||
-    (Boolean(auth.oidcJwksUrl) && Boolean(auth.jwtIssuer) && Boolean(auth.jwtAudience))
-  );
 }
 
 function buildOptionalOidcVerifier(auth?: HttpAuthConfig): OidcJwksVerifier | undefined {

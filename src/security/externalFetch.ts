@@ -92,6 +92,7 @@ export interface SafeExternalFetchOptions {
   readonly allowedRedirectValidator?: (nextUrl: string) => URL;
   readonly maxRedirects?: number;
   readonly offlineMode?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export interface SafeExternalFetchResult {
@@ -325,7 +326,6 @@ export function assertAllowedNpmRegistryUrl(rawUrl: string = NPM_PACKAGE_LATEST_
   return parsed;
 }
 
-/* v8 ignore next 5 */
 async function defaultDnsLookupAll(
   hostname: string
 ): Promise<readonly { readonly address: string }[]> {
@@ -365,13 +365,17 @@ async function assertResolvedDnsPublic(
   return records;
 }
 
-/* v8 ignore start */
 export function createPinnedIpAgent(pinnedAddress: string): Agent {
   const family = net.isIPv6(pinnedAddress) ? 6 : 4;
   return new Agent({
     connect: {
-      lookup: (_hostname, _opts, cb) => {
-        cb(null, [{ address: pinnedAddress, family }]);
+      lookup: (_hostname, opts, cb) => {
+        const callback = cb as (...args: unknown[]) => void;
+        if (opts?.all === true) {
+          callback(null, [{ address: pinnedAddress, family }]);
+          return;
+        }
+        callback(null, pinnedAddress, family);
       },
     },
   });
@@ -395,7 +399,6 @@ async function fetchWithPinnedIp(
     void dispatcher.close();
   }
 }
-/* v8 ignore stop */
 
 function stripSensitiveRedirectHeaders(
   headers: Readonly<Record<string, string>> | undefined
@@ -425,6 +428,16 @@ export function assertAllowedNvdUrl(rawUrl: string): URL {
     throw new ProxmoxSecurityError(
       'SSRF_BLOCKED',
       `NVD feed URL host '${parsed.hostname}' is not allowlisted; only services.nvd.nist.gov is allowed.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  if (
+    parsed.pathname !== '/rest/json/cves/2.0' &&
+    !parsed.pathname.startsWith('/rest/json/cves/2.0/')
+  ) {
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `NVD feed URL path '${parsed.pathname}' is not allowlisted; must target /rest/json/cves/2.0.`,
       EXIT_GUARDRAIL
     );
   }
@@ -567,6 +580,29 @@ function resolveMaxRedirects(options: SafeExternalFetchOptions): number {
   return options.allowedRedirectValidator !== undefined ? 1 : 0;
 }
 
+function createLinkedAbortController(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { readonly controller: AbortController; readonly cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = (): void => controller.abort();
+  if (externalSignal !== undefined) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
 export async function safeExternalFetch(
   url: URL,
   options: SafeExternalFetchOptions = {}
@@ -579,11 +615,15 @@ export async function safeExternalFetch(
     );
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_EXTERNAL_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const linked = createLinkedAbortController(timeoutMs, options.signal);
   try {
-    return await executeExternalRequest(url, options, controller, resolveMaxRedirects(options));
+    return await executeExternalRequest(
+      url,
+      options,
+      linked.controller,
+      resolveMaxRedirects(options)
+    );
   } finally {
-    clearTimeout(timer);
+    linked.cleanup();
   }
 }

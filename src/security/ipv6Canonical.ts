@@ -75,6 +75,7 @@ const BLOCKED_V6_RANGES: readonly (readonly [bigint, number])[] = Object.freeze(
   [0n, 8], // 0000::/8 IANA reserved (::, ::1, non-mapped ::ffff:1:2:3, etc.)
   [0xfc00n << 112n, 7], // fc00::/7 ULA
   [0xfe80n << 112n, 10], // fe80::/10 link-local
+  [0xfec0n << 112n, 10], // fec0::/10 deprecated site-local
   [0xff00n << 112n, 8], // ff00::/8 multicast
   [0x20010db8n << 96n, 32], // 2001:db8::/32 documentation
   [0x20010000n << 96n, 32], // 2001::/32 Teredo tunneling

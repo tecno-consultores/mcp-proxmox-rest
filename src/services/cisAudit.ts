@@ -15,7 +15,9 @@ export interface CisDirective {
 export interface CisEvaluationInput {
   readonly checks: Readonly<Record<string, boolean>>;
   readonly forbiddenEndpoints?: readonly string[];
+  readonly circuitOpenEndpoints?: readonly string[];
   readonly notApplicableDirectives?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface CisDirectiveResult {
@@ -34,6 +36,7 @@ export interface CisAuditReport {
   readonly failClosed: number;
   readonly notApplicable?: number;
   readonly scorePercent: number;
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly results: readonly CisDirectiveResult[];
 }
 
@@ -265,27 +268,16 @@ function buildDirectiveResult(
   };
 }
 
-function evaluateSingleDirective(
+interface CisLookupSets {
+  readonly forbidden: ReadonlySet<string>;
+  readonly circuitOpen: ReadonlySet<string>;
+  readonly notApplicable: ReadonlySet<string>;
+}
+
+function evaluateDirectiveValue(
   directive: CisDirective,
-  input: CisEvaluationInput,
-  forbiddenSet: ReadonlySet<string>,
-  naSet: ReadonlySet<string>
+  value: boolean | undefined
 ): CisDirectiveResult {
-  if (naSet.has(directive.id)) {
-    return buildDirectiveResult(
-      directive,
-      'NOT_APPLICABLE',
-      'Directive does not apply to this Proxmox product kind.'
-    );
-  }
-  if (forbiddenSet.has(directive.endpointKey)) {
-    return buildDirectiveResult(
-      directive,
-      'FAIL_CLOSED',
-      `HTTP 403 on endpoint '${directive.endpointKey}'; marked FAIL_CLOSED per REQ-013.`
-    );
-  }
-  const value = input.checks[directive.id];
   if (value === true) {
     return buildDirectiveResult(directive, 'PASS', 'Directive satisfied.');
   }
@@ -298,25 +290,65 @@ function evaluateSingleDirective(
     : buildDirectiveResult(directive, 'FAIL', 'Hardening gap detected.');
 }
 
-export function evaluateCisAudit(input: CisEvaluationInput): CisAuditReport {
-  const forbiddenSet = new Set(input.forbiddenEndpoints ?? []);
-  const naSet = new Set(input.notApplicableDirectives ?? []);
-  const results = CIS_30_DIRECTIVES.map((dir) =>
-    evaluateSingleDirective(dir, input, forbiddenSet, naSet)
-  );
+function evaluateSingleDirective(
+  directive: CisDirective,
+  input: CisEvaluationInput,
+  sets: CisLookupSets
+): CisDirectiveResult {
+  if (sets.notApplicable.has(directive.id)) {
+    return buildDirectiveResult(
+      directive,
+      'NOT_APPLICABLE',
+      'Directive does not apply to this Proxmox product kind.'
+    );
+  }
+  if (sets.circuitOpen.has(directive.endpointKey)) {
+    return buildDirectiveResult(
+      directive,
+      'FAIL_CLOSED',
+      `Circuit breaker OPEN for endpoint '${directive.endpointKey}'; marked FAIL_CLOSED.`
+    );
+  }
+  if (sets.forbidden.has(directive.endpointKey)) {
+    return buildDirectiveResult(
+      directive,
+      'FAIL_CLOSED',
+      `HTTP 403 on endpoint '${directive.endpointKey}'; marked FAIL_CLOSED per REQ-013.`
+    );
+  }
+  return evaluateDirectiveValue(directive, input.checks[directive.id]);
+}
+
+function summarizeCisCounts(results: readonly CisDirectiveResult[]) {
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
   const failClosed = results.filter((r) => r.status === 'FAIL_CLOSED').length;
   const notApplicable = results.filter((r) => r.status === 'NOT_APPLICABLE').length;
   const applicable = results.length - notApplicable;
   const scorePercent = applicable === 0 ? 100 : Math.round((passed / applicable) * 100);
+  return { passed, failed, failClosed, notApplicable, scorePercent };
+}
+
+function buildCisLookupSets(input: CisEvaluationInput): CisLookupSets {
+  return {
+    forbidden: new Set(input.forbiddenEndpoints ?? []),
+    circuitOpen: new Set(input.circuitOpenEndpoints ?? []),
+    notApplicable: new Set(input.notApplicableDirectives ?? []),
+  };
+}
+
+export function evaluateCisAudit(input: CisEvaluationInput): CisAuditReport {
+  const sets = buildCisLookupSets(input);
+  const results = CIS_30_DIRECTIVES.map((dir) => evaluateSingleDirective(dir, input, sets));
+  const counts = summarizeCisCounts(results);
   return {
     totalDirectives: results.length,
-    passed,
-    failed,
-    failClosed,
-    ...(notApplicable > 0 ? { notApplicable } : {}),
-    scorePercent,
+    passed: counts.passed,
+    failed: counts.failed,
+    failClosed: counts.failClosed,
+    ...(counts.notApplicable > 0 ? { notApplicable: counts.notApplicable } : {}),
+    scorePercent: counts.scorePercent,
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
     results,
   };
 }

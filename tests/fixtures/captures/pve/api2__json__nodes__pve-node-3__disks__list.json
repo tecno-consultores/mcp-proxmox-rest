@@ -1,0 +1,16 @@
+{
+  "path": "/api2/json/nodes/pve-node-3/disks/list",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "devpath": "/dev/nvme0n1",
+        "health": "PASSED",
+        "wearout": 14,
+        "used": "ZFS",
+        "type": "nvme",
+        "size": 500000000000
+      }
+    ]
+  }
+}

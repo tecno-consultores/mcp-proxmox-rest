@@ -329,7 +329,7 @@ describe('v2.0.0 Mutation Kill Pass 2 — Fast In-Memory Core (RO, Mutations, Wa
           c.url.endsWith('/lxc/105/migrate') &&
           c.body !== undefined &&
           JSON.parse(c.body).target === 'pve2' &&
-          JSON.parse(c.body).online === 1
+          JSON.parse(c.body).restart === 1
       )
     ).toBe(true);
 
@@ -436,7 +436,10 @@ describe('v2.0.0 Mutation Kill Pass 2 — Fast In-Memory Core (RO, Mutations, Wa
     expect(planned.data.target_id).toBe('pve-mk2');
     expect(planned.data.resource_id).toBe('cluster');
     expect(planned.data.finding_ids).toEqual(['PVE-SEC-04']);
-    const peeked = store.peek(String(planned.data.plan_id), nowMs);
+    const peeked = store.peek(String(planned.data.plan_id), nowMs, {
+      domain: 'remediation',
+      principalId: ctx.principal!.principalId,
+    });
     expect(peeked?.method).toBe('POST');
     expect(peeked?.expiresAtMs).toBe(nowMs + 30_000);
 

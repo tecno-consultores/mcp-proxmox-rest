@@ -133,4 +133,68 @@ describe('REQ-069: Offline deterministic Proxmox capture sanitizer', () => {
       )
     ).toThrow();
   });
+
+  it('REQ-121: sanitizes PBS & PDM captures, preserves apidoc.js, and blocks leaked bare JWTs & private PEMs', () => {
+    const base = makeTempDir();
+    const rawDir = path.join(base, 'raw');
+    const outDir = path.join(base, 'out');
+    fs.mkdirSync(path.join(rawDir, 'pbs'), { recursive: true });
+    fs.mkdirSync(path.join(rawDir, 'pdm'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(rawDir, 'pbs', 'api2__json__admin__datastore.json'),
+      JSON.stringify({
+        path: '/api2/json/admin/datastore',
+        status: 200,
+        body: { data: [{ name: 'pbs-corp', comment: 'Owner ops@corp.real.tld at 203.0.113.10' }] },
+      })
+    );
+    fs.writeFileSync(
+      path.join(rawDir, 'pbs', 'apidoc.js'),
+      'const apiSchema = [{"path":"/version","info":{"GET":{"description":"PBS version"}}}];'
+    );
+    fs.writeFileSync(
+      path.join(rawDir, 'pdm', 'api2__json__remotes.json'),
+      JSON.stringify({
+        path: '/api2/json/remotes',
+        status: 200,
+        body: { data: [{ id: 'dc-real', nodes: [{ hostname: 'pve-real.corp.local' }] }] },
+      })
+    );
+
+    const out = execFileSync(
+      process.execPath,
+      [path.resolve('scripts/sanear-capturas.mjs'), rawDir, outDir],
+      { encoding: 'utf8' }
+    );
+    const parsed = JSON.parse(out) as { kinds: string[]; filesSanitized: number };
+    expect(parsed.kinds).toEqual(['pbs', 'pdm']);
+    expect(parsed.filesSanitized).toBeGreaterThanOrEqual(2);
+    const pbsSan = fs.readFileSync(
+      path.join(outDir, 'pbs', 'api2__json__admin__datastore.json'),
+      'utf8'
+    );
+    expect(pbsSan).not.toContain('ops@corp.real.tld');
+    expect(pbsSan).not.toContain('203.0.113.10');
+
+    // Raw JWT leak fails closed
+    const jwtRaw = path.join(base, 'raw-jwt');
+    const jwtOut = path.join(base, 'out-jwt');
+    fs.mkdirSync(path.join(jwtRaw, 'pbs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(jwtRaw, 'pbs', 'leak.json'),
+      JSON.stringify({
+        path: '/api2/json/version',
+        status: 200,
+        body: { data: { raw: 'eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.abcdef1234567890' } },
+      })
+    );
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [path.resolve('scripts/sanear-capturas.mjs'), jwtRaw, jwtOut],
+        { encoding: 'utf8', stdio: 'pipe' }
+      )
+    ).toThrow();
+  });
 });

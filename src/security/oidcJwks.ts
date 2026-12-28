@@ -18,7 +18,7 @@ import {
   type JwtSupportedAlg,
   type VerifiedJwtClaims,
 } from './jwtVerifier.js';
-import { validateTargetUrl, type TargetUrlPolicy } from './ssrfGuard.js';
+import { assertTargetDnsAllowed, validateTargetUrl, type TargetUrlPolicy } from './ssrfGuard.js';
 
 export interface JwksFetchResponse {
   readonly ok: boolean;
@@ -71,8 +71,8 @@ const DEFAULT_REFRESH_COOLDOWN_MS = 30_000;
 const DEFAULT_STALE_IF_ERROR_MS = 15 * 60_000;
 const DEFAULT_MAX_JWKS_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_UNKNOWN_KID_ENTRIES = 64;
 
-/* v8 ignore start */
 function defaultJwksFetch(
   url: string,
   init: {
@@ -92,14 +92,26 @@ function defaultJwksFetch(
 function defaultDnsLookup(hostname: string): Promise<readonly { readonly address: string }[]> {
   return dns.promises.lookup(hostname, { all: true, verbatim: true });
 }
-/* v8 ignore stop */
 
 function clampCacheTtlMs(rawSeconds?: number): number {
   const sec = rawSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
   return Math.min(Math.max(1, sec), MAX_CACHE_TTL_SECONDS) * 1000;
 }
 
+function isJwkMetadataCompatible(jwk: JwkEntry, expectedAlg: JwtSupportedAlg): boolean {
+  if (jwk.use !== undefined && jwk.use !== 'sig') {
+    return false;
+  }
+  if (jwk.alg !== undefined && jwk.alg !== expectedAlg) {
+    return false;
+  }
+  return true;
+}
+
 function parseJwkKeyObject(jwk: JwkEntry, expectedAlg: JwtSupportedAlg): crypto.KeyObject | null {
+  if (!isJwkMetadataCompatible(jwk, expectedAlg)) {
+    return null;
+  }
   try {
     const key = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
     return isStrongJwtPublicKey(key, expectedAlg) ? key : null;
@@ -152,14 +164,9 @@ function hasExplicitAllowlist(policy: TargetUrlPolicy): boolean {
 }
 
 async function resolvePublicJwksAddress(
-  parsedUrl: URL,
-  policy: TargetUrlPolicy,
+  host: string,
   dnsLookup: DnsLookupAllFn
 ): Promise<string | undefined> {
-  if (hasExplicitAllowlist(policy)) {
-    return undefined;
-  }
-  const host = parsedUrl.hostname.replace(/^\[|\]$/g, '');
   const records = await dnsLookup(host);
   if (records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address))) {
     throw new ProxmoxSecurityError(
@@ -169,6 +176,20 @@ async function resolvePublicJwksAddress(
     );
   }
   return records[0]?.address;
+}
+
+async function resolveJwksPinnedAddress(
+  parsedUrl: URL,
+  policy: TargetUrlPolicy,
+  dnsLookup: DnsLookupAllFn
+): Promise<string | undefined> {
+  if (hasNonEmptyList(policy.allowedCidrs)) {
+    return assertTargetDnsAllowed(parsedUrl, policy, dnsLookup);
+  }
+  if (hasExplicitAllowlist(policy)) {
+    return undefined;
+  }
+  return resolvePublicJwksAddress(parsedUrl.hostname.replace(/^\[|\]$/g, ''), dnsLookup);
 }
 
 function resolveVerifierLimits(config: OidcJwksConfig) {
@@ -194,8 +215,9 @@ export class OidcJwksVerifier {
   private readonly dnsLookupFn: DnsLookupAllFn;
   private readonly usesDefaultFetch: boolean;
   private cache: CachedJwks | null = null;
-  private lastRefreshMs = -Infinity;
+  private inFlightFetch: Promise<readonly JwkEntry[]> | null = null;
   private lastFailureMs = -Infinity;
+  private readonly unknownKidCooldown = new Map<string, number>();
 
   public constructor(config: OidcJwksConfig) {
     const limits = resolveVerifierLimits(config);
@@ -223,16 +245,43 @@ export class OidcJwksVerifier {
     return this.nowMs() - this.lastFailureMs < this.refreshCooldownMs;
   }
 
+  private isKidInCooldown(kid: string): boolean {
+    const failedAt = this.unknownKidCooldown.get(kid);
+    if (failedAt === undefined) {
+      return false;
+    }
+    if (this.nowMs() - failedAt < this.refreshCooldownMs) {
+      return true;
+    }
+    this.unknownKidCooldown.delete(kid);
+    return false;
+  }
+
+  private recordUnknownKid(kid: string): void {
+    if (this.unknownKidCooldown.size >= MAX_UNKNOWN_KID_ENTRIES) {
+      const oldest = this.unknownKidCooldown.keys().next().value;
+      if (oldest !== undefined) {
+        this.unknownKidCooldown.delete(oldest);
+      }
+    }
+    this.unknownKidCooldown.set(kid, this.nowMs());
+  }
+
   private async fetchRemoteKeys(): Promise<readonly JwkEntry[]> {
+    if (this.inFlightFetch !== null) {
+      return this.inFlightFetch;
+    }
     const policy: TargetUrlPolicy = {
       ...this.config.urlPolicy,
       offlineMode: this.config.offlineMode ?? false,
       isExternalFeed: true,
     };
     const parsedUrl = validateTargetUrl(this.config.jwksUrl, policy);
-    const pinnedIp = await resolvePublicJwksAddress(parsedUrl, policy, this.dnsLookupFn);
-    this.lastRefreshMs = this.nowMs();
-    return this.downloadJwks(parsedUrl.toString(), pinnedIp);
+    const task = this.downloadJwksWithDns(parsedUrl, policy).finally(() => {
+      this.inFlightFetch = null;
+    });
+    this.inFlightFetch = task;
+    return task;
   }
 
   private async invokeFetch(
@@ -243,7 +292,6 @@ export class OidcJwksVerifier {
     if (!this.usesDefaultFetch || pinnedIp === undefined) {
       return this.fetchFn(safeUrl, { signal, redirect: 'error' });
     }
-    /* v8 ignore next 6 */
     const dispatcher = createPinnedIpAgent(pinnedIp);
     try {
       return await this.fetchFn(safeUrl, { signal, redirect: 'error', dispatcher });
@@ -252,66 +300,93 @@ export class OidcJwksVerifier {
     }
   }
 
-  private async downloadJwks(safeUrl: string, pinnedIp?: string): Promise<readonly JwkEntry[]> {
+  private handleRemoteFailure(err: unknown): readonly JwkEntry[] {
+    this.lastFailureMs = this.nowMs();
+    const stale = this.getUsableStaleKeys();
+    if (stale.length > 0 && !(err instanceof ProxmoxSecurityError)) {
+      return stale;
+    }
+    throw err;
+  }
+
+  private commitParsedKeys(keys: readonly JwkEntry[]): readonly JwkEntry[] {
+    const usable = keys.filter((k) => isJwkMetadataCompatible(k, this.expectedAlg));
+    if (usable.length === 0) {
+      this.lastFailureMs = this.nowMs();
+      return this.getUsableStaleKeys();
+    }
+    const now = this.nowMs();
+    this.cache = {
+      expiresAtMs: now + this.cacheTtlMs,
+      staleUntilMs: now + this.cacheTtlMs + this.staleIfErrorMs,
+      keys: usable,
+    };
+    return usable;
+  }
+
+  private async downloadJwksWithDns(
+    parsedUrl: URL,
+    policy: TargetUrlPolicy
+  ): Promise<readonly JwkEntry[]> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const res = await this.invokeFetch(safeUrl, controller.signal, pinnedIp);
+      const pinnedIp = await resolveJwksPinnedAddress(parsedUrl, policy, this.dnsLookupFn);
+      const res = await this.invokeFetch(parsedUrl.toString(), controller.signal, pinnedIp);
       if (!res.ok) {
         this.lastFailureMs = this.nowMs();
         return this.getUsableStaleKeys();
       }
       const rawJson = await readJwksBounded(res, this.maxResponseBytes, controller);
-      const keys = parseJwksDocument(rawJson);
-      const now = this.nowMs();
-      this.cache = {
-        expiresAtMs: now + this.cacheTtlMs,
-        staleUntilMs: now + this.cacheTtlMs + this.staleIfErrorMs,
-        keys,
-      };
-      return keys;
+      return this.commitParsedKeys(parseJwksDocument(rawJson));
     } catch (err) {
-      this.lastFailureMs = this.nowMs();
-      const stale = this.getUsableStaleKeys();
-      if (stale.length > 0 && !(err instanceof ProxmoxSecurityError)) {
-        return stale;
-      }
-      throw err;
+      return this.handleRemoteFailure(err);
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  private canForceRefresh(): boolean {
-    return (
-      this.nowMs() - this.lastRefreshMs >= this.refreshCooldownMs && !this.isInFailureCooldown()
-    );
   }
 
   private hasFreshCache(): boolean {
     return this.cache !== null && this.nowMs() < this.cache.expiresAtMs;
   }
 
-  private async loadCachedOrFetchKeys(): Promise<readonly JwkEntry[]> {
+  private async loadCachedOrFetchKeys(): Promise<{
+    readonly keys: readonly JwkEntry[];
+    readonly fromCache: boolean;
+  }> {
     if (this.hasFreshCache()) {
-      return this.cache!.keys;
+      return { keys: this.cache!.keys, fromCache: true };
     }
     if (this.isInFailureCooldown()) {
-      return this.getUsableStaleKeys();
+      return { keys: this.getUsableStaleKeys(), fromCache: true };
     }
-    return this.fetchRemoteKeys();
+    return { keys: await this.fetchRemoteKeys(), fromCache: false };
   }
 
-  private async refreshKeysWithCooldown(): Promise<readonly JwkEntry[]> {
-    return this.canForceRefresh() ? this.fetchRemoteKeys() : this.getUsableStaleKeys();
+  private async refreshForUnknownKid(kid: string): Promise<readonly JwkEntry[]> {
+    if (this.isInFailureCooldown() || this.isKidInCooldown(kid)) {
+      return this.getUsableStaleKeys();
+    }
+    const keys = await this.fetchRemoteKeys();
+    if (selectMatchingJwk(keys, kid) === null) {
+      this.recordUnknownKid(kid);
+    }
+    return keys;
+  }
+
+  private async resolveMissingKid(kid: string, fromCache: boolean): Promise<JwkEntry | null> {
+    if (!fromCache) {
+      this.recordUnknownKid(kid);
+      return null;
+    }
+    return selectMatchingJwk(await this.refreshForUnknownKid(kid), kid);
   }
 
   private async findKeyObject(kid?: string): Promise<crypto.KeyObject | null> {
-    let keys = await this.loadCachedOrFetchKeys();
-    let match = selectMatchingJwk(keys, kid);
+    const loaded = await this.loadCachedOrFetchKeys();
+    let match = selectMatchingJwk(loaded.keys, kid);
     if (match === null && kid !== undefined) {
-      keys = await this.refreshKeysWithCooldown();
-      match = selectMatchingJwk(keys, kid);
+      match = await this.resolveMissingKid(kid, loaded.fromCache);
     }
     return match === null ? null : parseJwkKeyObject(match, this.expectedAlg);
   }

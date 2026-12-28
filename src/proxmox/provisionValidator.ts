@@ -199,7 +199,11 @@ export function validateOpenSshPublicKeys(raw: unknown): readonly string[] {
   return Object.freeze(lines.map(assertSingleOpenSshKey));
 }
 
-function isValidPrefix(prefix: number, maxPrefix: number): boolean {
+function isValidPrefix(rawPrefix: string, maxPrefix: number): boolean {
+  if (!/^\d+$/.test(rawPrefix)) {
+    return false;
+  }
+  const prefix = Number(rawPrefix);
   return Number.isInteger(prefix) && prefix >= 0 && prefix <= maxPrefix;
 }
 
@@ -209,29 +213,36 @@ function assertIpCidr(raw: string, family: 4 | 6, field: string): string {
     throw configError(`Network '${field}' must be 'dhcp' or CIDR notation (received '${raw}').`);
   }
   const addr = raw.slice(0, slash);
-  const prefix = Number(raw.slice(slash + 1));
+  const rawPrefix = raw.slice(slash + 1);
   const maxPrefix = family === 4 ? 32 : 128;
-  if (net.isIP(addr) !== family || !isValidPrefix(prefix, maxPrefix)) {
+  if (net.isIP(addr) !== family || !isValidPrefix(rawPrefix, maxPrefix)) {
     throw configError(`Invalid IPv${family} CIDR in network '${field}': '${raw}'.`);
   }
   return raw;
 }
 
-function assertIpOrDhcp(raw: string, field: string): string {
+function assertIpv4OrDhcp(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === 'dhcp') {
+    return trimmed;
+  }
+  return assertIpCidr(trimmed, 4, 'ip');
+}
+
+function assertIpv6OrDhcpAuto(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === 'dhcp' || trimmed === 'auto') {
     return trimmed;
   }
-  const family: 4 | 6 = trimmed.includes(':') ? 6 : 4;
-  return assertIpCidr(trimmed, family, field);
+  return assertIpCidr(trimmed, 6, 'ip6');
 }
 
-function assertOptionalGateway(raw: unknown, field: string): string | undefined {
+function assertOptionalGateway(raw: unknown, family: 4 | 6, field: string): string | undefined {
   if (raw === undefined || raw === '') {
     return undefined;
   }
-  if (typeof raw !== 'string' || net.isIP(raw.trim()) === 0) {
-    throw configError(`Invalid gateway IP in network '${field}'.`);
+  if (typeof raw !== 'string' || net.isIP(raw.trim()) !== family) {
+    throw configError(`Invalid IPv${family} gateway in network '${field}'.`);
   }
   return raw.trim();
 }
@@ -271,17 +282,32 @@ function nonEmptyString(raw: unknown): string | undefined {
 
 function parseOptionalIp6Field(raw: unknown): { readonly ip6?: string } {
   const rawIp6 = nonEmptyString(raw);
-  return rawIp6 !== undefined ? { ip6: assertIpOrDhcp(rawIp6, 'ip6') } : {};
+  return rawIp6 !== undefined ? { ip6: assertIpv6OrDhcpAuto(rawIp6) } : {};
 }
 
-function parseOptionalNetworkExtras(rec: Record<string, unknown>) {
-  const gw = assertOptionalGateway(rec.gw, 'gw');
-  const gw6 = assertOptionalGateway(rec.gw6, 'gw6');
+function assertGatewayMatchesIpMode(ip: string, gw: string | undefined, field: string): void {
+  if (gw !== undefined && (ip === 'dhcp' || ip === 'auto')) {
+    throw configError(`Network '${field}' cannot be combined with dynamic addressing ('${ip}').`);
+  }
+}
+
+function parseOptionalIp6WithGw(rec: Record<string, unknown>) {
+  const ip6Obj = parseOptionalIp6Field(rec.ip6);
+  const gw6 = assertOptionalGateway(rec.gw6, 6, 'gw6');
+  assertGatewayMatchesIpMode(ip6Obj.ip6 ?? 'dhcp', gw6, 'gw6');
+  return {
+    ...ip6Obj,
+    ...(gw6 ? { gw6 } : {}),
+  };
+}
+
+function parseOptionalNetworkExtras(rec: Record<string, unknown>, ip: string) {
+  const gw = assertOptionalGateway(rec.gw, 4, 'gw');
+  assertGatewayMatchesIpMode(ip, gw, 'gw');
   const vlanTag = parseOptionalVlanTag(rec.vlan_tag);
   return {
     ...(gw ? { gw } : {}),
-    ...parseOptionalIp6Field(rec.ip6),
-    ...(gw6 ? { gw6 } : {}),
+    ...parseOptionalIp6WithGw(rec),
     ...(vlanTag !== undefined ? { vlanTag } : {}),
   };
 }
@@ -289,14 +315,14 @@ function parseOptionalNetworkExtras(rec: Record<string, unknown>) {
 export function validateProvisionNetwork(raw: unknown): ProvisionNetworkSpec {
   const rec = asRecord(raw);
   const bridge = assertPatternString(rec.bridge, BRIDGE_RE, 'network.bridge');
-  const ip = assertIpOrDhcp(nonEmptyString(rec.ip) ?? 'dhcp', 'ip');
+  const ip = assertIpv4OrDhcp(nonEmptyString(rec.ip) ?? 'dhcp');
   const rawName = nonEmptyString(rec.name);
   const name =
     rawName !== undefined ? assertPatternString(rawName, IFACE_NAME_RE, 'network.name') : 'eth0';
   return {
     bridge,
     ip,
-    ...parseOptionalNetworkExtras(rec),
+    ...parseOptionalNetworkExtras(rec, ip),
     firewall: rec.firewall !== false,
     name,
   };
@@ -724,11 +750,21 @@ export function buildLxcCloneConfigPayload(spec: GuestProvisionSpec): Record<str
   return payload;
 }
 
+export function buildQemuNet0(netSpec: ProvisionNetworkSpec): string {
+  const parts = [`virtio,bridge=${netSpec.bridge}`];
+  appendOptionalParts(parts, [
+    ['tag', netSpec.vlanTag],
+    ['firewall', netSpec.firewall ? 1 : undefined],
+  ]);
+  return parts.join(',');
+}
+
 export function buildQemuCloudInitConfigPayload(spec: GuestProvisionSpec): Record<string, unknown> {
   // REQ-086: Proxmox Cloud-Init requires strictly URL-encoded sshkeys.
   const payload: Record<string, unknown> = {
     ciuser: spec.ciuser,
     sshkeys: encodeURIComponent(spec.sshPublicKeys.join('\n')),
+    net0: buildQemuNet0(spec.network),
     ipconfig0: buildQemuIpConfig0(spec.network),
     cores: spec.cores,
     memory: spec.memoryMb,
@@ -743,6 +779,7 @@ function buildOptionalPlanBodyFields(spec: GuestProvisionSpec): Record<string, u
     onboot: spec.onboot ?? null,
     nameserver: spec.nameserver ?? null,
     description: spec.description ?? null,
+    approve_privileged_lxc: spec.approvePrivilegedLxc,
   };
 }
 

@@ -37,7 +37,7 @@ import {
   type ToolsetProfileName,
 } from '../security/rbac.js';
 import { validateCidrEntry } from '../security/ssrfGuard.js';
-import { SemaphoreRestClient, type SemaphoreFetchFn } from '../semaphore/client.js';
+import { SemaphoreRestClient } from '../semaphore/client.js';
 import { DEFAULT_EXPORT_DIR } from '../services/complianceExport.js';
 import { createSafeNvdFetchFn, type CveCheckOptions } from '../services/cveMatcher.js';
 import { ProxmoxDocsCache } from '../services/docsGrounding.js';
@@ -54,9 +54,11 @@ export interface RuntimeConfig {
   readonly approvalMode: ApprovalMode;
   readonly offline: boolean;
   readonly nvdEnabled?: boolean;
+  readonly nvdApiKey?: string;
   readonly taskTimeoutMs?: number;
   readonly stdioScopes?: ReadonlySet<McpScope>;
   readonly exportDir?: string;
+  readonly baselineDir?: string;
   readonly allowedCidrs?: readonly string[];
   readonly planSigningSecret: string;
   readonly semaphoreClient?: SemaphoreRestClient;
@@ -111,18 +113,78 @@ function parseCsvEnv(raw: string | undefined): readonly string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
-function parseApprovalMode(raw: string | undefined): ApprovalMode {
-  return raw === 'auto' || raw === 'elicitation-required' ? raw : 'code-only';
+function parseStrictBoolean(env: EnvMap, key: string, defaultValue: boolean): boolean {
+  const raw = nonEmptyEnv(env, key);
+  if (raw === undefined) {
+    return defaultValue;
+  }
+  const lower = raw.toLowerCase();
+  if (lower === 'true') {
+    return true;
+  }
+  if (lower === 'false') {
+    return false;
+  }
+  throw new ProxmoxSecurityError(
+    'INVALID_CONFIG',
+    `Invalid boolean value '${raw}' for ${key}; expected 'true' or 'false'.`,
+    EXIT_CONFIG
+  );
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number): number {
-  const n = Number(raw ?? String(fallback));
-  return Number.isInteger(n) && n > 0 ? n : fallback;
+function parseApprovalMode(raw: string | undefined): ApprovalMode {
+  if (raw === undefined) {
+    return 'code-only';
+  }
+  if (raw === 'code-only' || raw === 'auto' || raw === 'elicitation-required') {
+    return raw;
+  }
+  throw new ProxmoxSecurityError(
+    'INVALID_CONFIG',
+    `Invalid PROXMOX_APPROVAL_MODE '${raw}'; expected 'code-only', 'elicitation-required', or 'auto'.`,
+    EXIT_CONFIG
+  );
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number, key: string): number {
+  if (raw === undefined) {
+    return fallback;
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid positive integer '${raw}' for ${key}.`,
+      EXIT_CONFIG
+    );
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid positive integer '${raw}' for ${key}.`,
+      EXIT_CONFIG
+    );
+  }
+  return n;
+}
+
+function isValidPortNumber(n: number): boolean {
+  return Number.isInteger(n) && n >= 0 && n <= 65_535;
 }
 
 function parseHttpPort(raw: string | undefined): number {
-  const n = Number(raw ?? '8787');
-  return Number.isInteger(n) && n >= 0 && n <= 65_535 ? n : 8787;
+  if (raw === undefined) {
+    return 8787;
+  }
+  const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!isValidPortNumber(n)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid PROXMOX_HTTP_PORT '${raw}'; expected integer 0..65535.`,
+      EXIT_CONFIG
+    );
+  }
+  return n;
 }
 
 function loadOptionalInventory(env: EnvMap): FleetInventory {
@@ -130,24 +192,41 @@ function loadOptionalInventory(env: EnvMap): FleetInventory {
   return filePath !== undefined ? loadFleetInventoryFile(filePath) : { targets: Object.freeze([]) };
 }
 
+function parsePositiveIntCsv(raw: string | undefined, key: string): readonly number[] {
+  const items = parseCsvEnv(raw) ?? [];
+  return items.map((item) => parsePositiveInt(item, 1, key));
+}
+
 function loadOptionalSemaphore(
   env: EnvMap,
-  fetchFn?: SemaphoreFetchFn
+  offline: boolean,
+  allowedCidrs?: readonly string[]
 ): SemaphoreRestClient | undefined {
   const baseUrl = nonEmptyEnv(env, 'SEMAPHORE_URL');
   const apiToken = nonEmptyEnv(env, 'SEMAPHORE_API_TOKEN');
   if (baseUrl === undefined || apiToken === undefined) {
     return undefined;
   }
-  const allowedIds = (parseCsvEnv(nonEmptyEnv(env, 'SEMAPHORE_ALLOWED_TEMPLATE_IDS')) ?? [])
-    .map((v) => Number(v))
-    .filter((n) => Number.isInteger(n) && n > 0);
+  const allowedIds = parsePositiveIntCsv(
+    nonEmptyEnv(env, 'SEMAPHORE_ALLOWED_TEMPLATE_IDS'),
+    'SEMAPHORE_ALLOWED_TEMPLATE_IDS'
+  );
+  const tlsCaFile = nonEmptyEnv(env, 'SEMAPHORE_TLS_CA_FILE');
+  const urlPolicy = {
+    offlineMode: offline,
+    ...(allowedCidrs !== undefined ? { allowedCidrs } : {}),
+  };
   return new SemaphoreRestClient({
     baseUrl,
     apiToken,
-    projectId: parsePositiveInt(nonEmptyEnv(env, 'SEMAPHORE_PROJECT_ID'), 1),
+    projectId: parsePositiveInt(
+      nonEmptyEnv(env, 'SEMAPHORE_PROJECT_ID'),
+      1,
+      'SEMAPHORE_PROJECT_ID'
+    ),
     allowedTemplateIds: allowedIds,
-    ...(fetchFn ? { fetchFn } : {}),
+    urlPolicy,
+    ...(tlsCaFile !== undefined ? { tlsCaFile } : {}),
   });
 }
 
@@ -176,25 +255,43 @@ function loadJwtIdentityFields(env: EnvMap): Partial<HttpAuthConfig> {
   };
 }
 
-function loadJwtAndOidcFields(env: EnvMap, offline: boolean): Partial<HttpAuthConfig> {
+function loadJwtAndOidcFields(
+  env: EnvMap,
+  offline: boolean,
+  allowedCidrs?: readonly string[]
+): Partial<HttpAuthConfig> {
   const jwtPubkeyFile = nonEmptyEnv(env, 'PROXMOX_JWT_PUBLIC_KEY_FILE');
   const oidcJwksUrl = nonEmptyEnv(env, 'PROXMOX_OIDC_JWKS_URL');
+  const oidcPolicy = allowedCidrs !== undefined ? { oidcUrlPolicy: { allowedCidrs } } : {};
   return {
     ...(jwtPubkeyFile !== undefined ? { jwtPubkeyFile } : {}),
-    ...(oidcJwksUrl !== undefined ? { oidcJwksUrl, oidcOfflineMode: offline } : {}),
+    ...(oidcJwksUrl !== undefined ? { oidcJwksUrl, oidcOfflineMode: offline, ...oidcPolicy } : {}),
     ...loadJwtIdentityFields(env),
   };
 }
 
-function loadOptionalHttpAuth(env: EnvMap, offline: boolean): HttpAuthConfig | undefined {
+function loadOptionalHttpAuth(
+  env: EnvMap,
+  offline: boolean,
+  allowedCidrs?: readonly string[]
+): HttpAuthConfig | undefined {
   const bearerToken = nonEmptyEnv(env, 'PROXMOX_HTTP_TOKEN');
   const scopedTokensFile = nonEmptyEnv(env, 'PROXMOX_RBAC_TOKENS_FILE');
   const auth: HttpAuthConfig = {
     ...(bearerToken !== undefined ? { bearerToken } : {}),
     ...(scopedTokensFile !== undefined ? { scopedTokensFile } : {}),
-    ...loadJwtAndOidcFields(env, offline),
+    ...loadJwtAndOidcFields(env, offline, allowedCidrs),
   };
   return Object.keys(auth).length > 0 ? auth : undefined;
+}
+
+function pickOptionalEnvStrings(env: EnvMap): Pick<RuntimeConfig, 'baselineDir' | 'nvdApiKey'> {
+  const baselineDir = nonEmptyEnv(env, 'PROXMOX_BASELINE_DIR');
+  const nvdApiKey = nonEmptyEnv(env, 'PROXMOX_NVD_API_KEY');
+  return {
+    ...(baselineDir !== undefined ? { baselineDir } : {}),
+    ...(nvdApiKey !== undefined ? { nvdApiKey } : {}),
+  };
 }
 
 function pickOptionalRuntimeExtras(
@@ -203,6 +300,8 @@ function pickOptionalRuntimeExtras(
 ): Pick<
   RuntimeConfig,
   | 'allowedCidrs'
+  | 'baselineDir'
+  | 'nvdApiKey'
   | 'semaphoreClient'
   | 'httpAuth'
   | 'httpAllowedHosts'
@@ -210,24 +309,17 @@ function pickOptionalRuntimeExtras(
   | 'httpTrustedProxies'
   | 'httpPublicOrigin'
 > {
-  const extras: {
-    allowedCidrs?: readonly string[];
-    semaphoreClient?: SemaphoreRestClient;
-    httpAuth?: HttpAuthConfig;
-  } = {};
   const allowedCidrs = parseCsvEnv(nonEmptyEnv(env, 'PROXMOX_ALLOWED_CIDRS'));
-  if (allowedCidrs !== undefined) {
-    extras.allowedCidrs = allowedCidrs;
-  }
-  const semaphoreClient = loadOptionalSemaphore(env);
-  if (semaphoreClient !== undefined) {
-    extras.semaphoreClient = semaphoreClient;
-  }
-  const httpAuth = loadOptionalHttpAuth(env, offline);
-  if (httpAuth !== undefined) {
-    extras.httpAuth = httpAuth;
-  }
-  return { ...extras, ...pickOptionalHttpAllowlists(env) };
+  validateOptionalCidrs(allowedCidrs);
+  const semaphoreClient = loadOptionalSemaphore(env, offline, allowedCidrs);
+  const httpAuth = loadOptionalHttpAuth(env, offline, allowedCidrs);
+  return {
+    ...(allowedCidrs !== undefined ? { allowedCidrs } : {}),
+    ...pickOptionalEnvStrings(env),
+    ...(semaphoreClient !== undefined ? { semaphoreClient } : {}),
+    ...(httpAuth !== undefined ? { httpAuth } : {}),
+    ...pickOptionalHttpAllowlists(env),
+  };
 }
 
 function pickOptionalHttpAllowlists(
@@ -293,8 +385,9 @@ function resolveEnvString(env: EnvMap, key: string, fallback: string): string {
 }
 
 export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConfig {
-  const offline = nonEmptyEnv(env, 'PROXMOX_OFFLINE') === 'true';
-  const allowWrites = nonEmptyEnv(env, 'PROXMOX_ALLOW_WRITES') === 'true';
+  const offline = parseStrictBoolean(env, 'PROXMOX_OFFLINE', false);
+  const allowWrites = parseStrictBoolean(env, 'PROXMOX_ALLOW_WRITES', false);
+  const nvdEnabled = parseStrictBoolean(env, 'PROXMOX_NVD_ENABLED', false);
   const httpAuditLogFile = nonEmptyEnv(env, 'PROXMOX_HTTP_AUDIT_LOG_FILE');
   const extras = pickOptionalRuntimeExtras(env, offline);
   validateRuntimeCidrExtras(extras);
@@ -304,7 +397,7 @@ export function loadRuntimeConfigFromEnv(env: EnvMap = process.env): RuntimeConf
     allowWrites,
     approvalMode: parseApprovalMode(nonEmptyEnv(env, 'PROXMOX_APPROVAL_MODE')),
     offline,
-    nvdEnabled: nonEmptyEnv(env, 'PROXMOX_NVD_ENABLED') === 'true',
+    nvdEnabled,
     taskTimeoutMs: resolveTaskTimeoutMs(nonEmptyEnv(env, 'PROXMOX_TASK_TIMEOUT_MS')),
     stdioScopes: parseMcpScopesCsv(nonEmptyEnv(env, 'PROXMOX_STDIO_SCOPES')),
     exportDir: resolveEnvString(env, 'PROXMOX_EXPORT_DIR', DEFAULT_EXPORT_DIR),
@@ -398,7 +491,19 @@ function buildCveOptions(config: RuntimeConfig): CveCheckOptions {
   }
   return {
     offlineMode: false,
-    fetchNvdFn: createSafeNvdFetchFn({ offlineMode: false }),
+    ...(config.nvdApiKey ? { nvdApiKey: config.nvdApiKey } : {}),
+    fetchNvdFn: createSafeNvdFetchFn({
+      offlineMode: false,
+      ...(config.nvdApiKey ? { nvdApiKey: config.nvdApiKey } : {}),
+    }),
+  };
+}
+
+function pickOptionalDocsDeps(deps: FullRuntimeHandlersDeps) {
+  return {
+    ...(deps.docsFetchFn ? { docsFetchFn: deps.docsFetchFn } : {}),
+    ...(deps.docsDnsLookupFn ? { docsDnsLookupFn: deps.docsDnsLookupFn } : {}),
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   };
 }
 
@@ -410,11 +515,12 @@ function buildLiveRoDeps(
   return {
     clientPool,
     cveOptions: buildCveOptions(config),
+    ...(config.baselineDir
+      ? { diffOptions: { fileOptions: { allowedBaseDir: config.baselineDir } } }
+      : {}),
     docsCache: deps.docsCache ?? new ProxmoxDocsCache(),
     docsOffline: config.offline,
-    ...(deps.docsFetchFn ? { docsFetchFn: deps.docsFetchFn } : {}),
-    ...(deps.docsDnsLookupFn ? { docsDnsLookupFn: deps.docsDnsLookupFn } : {}),
-    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+    ...pickOptionalDocsDeps(deps),
   };
 }
 
@@ -431,11 +537,11 @@ function resolveOrCreateSecurityState(
   });
 }
 
-export function createFullRuntimeHandlers(
+function createHandlersWithPool(
   config: RuntimeConfig,
-  deps: FullRuntimeHandlersDeps = {}
-): Record<string, ToolHandlerFn> {
-  const securityState = resolveOrCreateSecurityState(config, deps.securityState);
+  deps: FullRuntimeHandlersDeps,
+  securityState: RuntimeSecurityState
+): { readonly handlers: Record<string, ToolHandlerFn>; readonly clientPool: TargetClientPool } {
   const clientPool = buildClientPool(config, deps);
   const liveRo = createLiveRoHandlers(buildLiveRoDeps(config, clientPool, deps));
   const pollOptions = resolveDefaultPollOptions(config, deps.pollOptions);
@@ -453,12 +559,23 @@ export function createFullRuntimeHandlers(
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   });
   return {
-    proxmox_list_targets: buildListTargetsHandler(clientPool),
-    ...liveRo,
-    ...buildWave3RuntimeHandlers(config, clientPool, deps, securityState),
-    ...liveMutations,
-    proxmox_provision_guest: provisionGuest,
+    clientPool,
+    handlers: {
+      proxmox_list_targets: buildListTargetsHandler(clientPool),
+      ...liveRo,
+      ...buildWave3RuntimeHandlers(config, clientPool, deps, securityState),
+      ...liveMutations,
+      proxmox_provision_guest: provisionGuest,
+    },
   };
+}
+
+export function createFullRuntimeHandlers(
+  config: RuntimeConfig,
+  deps: FullRuntimeHandlersDeps = {}
+): Record<string, ToolHandlerFn> {
+  const securityState = resolveOrCreateSecurityState(config, deps.securityState);
+  return createHandlersWithPool(config, deps, securityState).handlers;
 }
 
 function buildStdioPrincipal(config: RuntimeConfig): ScopedPrincipal {
@@ -472,9 +589,20 @@ function buildStdioPrincipal(config: RuntimeConfig): ScopedPrincipal {
   };
 }
 
+async function closeSharedPools(
+  clientPool: TargetClientPool,
+  semaphoreClient?: SemaphoreRestClient
+): Promise<void> {
+  await Promise.allSettled([
+    clientPool.close(),
+    semaphoreClient !== undefined ? semaphoreClient.close() : Promise.resolve(),
+  ]);
+}
+
 async function startStdioRuntime(
   config: RuntimeConfig,
   handlers: Record<string, ToolHandlerFn>,
+  clientPool: TargetClientPool,
   transportOverride?: Transport
 ): Promise<RunningMcpRuntime> {
   const server = createProxmoxMcpServer({
@@ -490,6 +618,7 @@ async function startStdioRuntime(
     mode: 'stdio',
     close: async () => {
       await server.close();
+      await closeSharedPools(clientPool, config.semaphoreClient);
     },
   };
 }
@@ -567,13 +696,14 @@ function buildStreamableHttpOptions(
 async function startHttpRuntime(
   config: RuntimeConfig,
   handlers: Record<string, ToolHandlerFn>,
-  securityState: RuntimeSecurityState
+  securityState: RuntimeSecurityState,
+  clientPool: TargetClientPool
 ): Promise<RunningMcpRuntime> {
-  if (config.approvalMode === 'auto') {
+  if (config.approvalMode !== 'code-only') {
     throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      "PROXMOX_APPROVAL_MODE='auto' is forbidden on Streamable HTTP transport; use 'code-only' or 'elicitation-required'.",
-      EXIT_GUARDRAIL
+      'INVALID_CONFIG',
+      `PROXMOX_APPROVAL_MODE='${config.approvalMode}' is forbidden on stateless Streamable HTTP; only 'code-only' is permitted on HTTP ('elicitation-required' is stdio-only).`,
+      EXIT_CONFIG
     );
   }
   if (config.httpAuth === undefined) {
@@ -597,22 +727,25 @@ async function startHttpRuntime(
   return {
     mode: 'http',
     port: addr.port,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
         httpServer.closeAllConnections();
         httpServer.close((err) => (err ? reject(err) : resolve()));
-      }),
+      });
+      await closeSharedPools(clientPool, config.semaphoreClient);
+    },
   };
 }
 
 export async function startMcpRuntime(options: StartRuntimeOptions): Promise<RunningMcpRuntime> {
   const securityState = resolveOrCreateSecurityState(options.config, options.deps?.securityState);
-  const handlers = createFullRuntimeHandlers(options.config, {
-    ...options.deps,
-    securityState,
-  });
+  const { handlers, clientPool } = createHandlersWithPool(
+    options.config,
+    { ...options.deps, securityState },
+    securityState
+  );
   if (options.mode === 'http') {
-    return startHttpRuntime(options.config, handlers, securityState);
+    return startHttpRuntime(options.config, handlers, securityState, clientPool);
   }
-  return startStdioRuntime(options.config, handlers, options.stdioTransport);
+  return startStdioRuntime(options.config, handlers, clientPool, options.stdioTransport);
 }

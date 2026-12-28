@@ -93,21 +93,35 @@ function buildNotConfiguredEnvelope(toolName: string): ToolOutputEnvelope {
 function buildRedactedErrorEnvelope(toolName: string, err: unknown): ToolOutputEnvelope {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const code = err instanceof ProxmoxSecurityError ? err.code : 'INTERNAL_ERROR';
+  const redacted = redactString(rawMessage).slice(0, 300).trim();
+  const summary = redacted !== '' ? redacted : `Tool '${toolName}' failed (${code}).`;
   return {
     ok: false,
     tool: toolName,
     status: 'ERROR',
-    summary: redactString(rawMessage).slice(0, 300),
+    summary,
     data: { code },
     warnings: [],
   };
 }
 
+const DEFAULT_DRY_RUN_TOOLS: ReadonlySet<string> = new Set([
+  'proxmox_provision_guest',
+  'proxmox_manage_snapshot',
+  'proxmox_trigger_backup_or_verify',
+  'proxmox_live_migrate_workload',
+]);
+
 function isExplicitOrDefaultDryRun(toolName: string, args: Record<string, unknown>): boolean {
   if (args.dry_run === true) {
     return true;
   }
-  return toolName === 'proxmox_provision_guest' && args.dry_run !== false;
+  return DEFAULT_DRY_RUN_TOOLS.has(toolName) && args.dry_run !== false;
+}
+
+function isSemaphoreCheckMode(args: Record<string, unknown>): boolean {
+  const params = args.params as Record<string, unknown> | undefined;
+  return args.dry_run !== false && params?.mode !== 'apply';
 }
 
 function isDryRunPreviewAllowed(tool: ToolDescriptor, args: Record<string, unknown>): boolean {
@@ -117,11 +131,7 @@ function isDryRunPreviewAllowed(tool: ToolDescriptor, args: Record<string, unkno
   if (isExplicitOrDefaultDryRun(tool.name, args)) {
     return true;
   }
-  if (tool.name === 'proxmox_semaphore_run_template') {
-    const params = args.params as Record<string, unknown> | undefined;
-    return params?.mode === 'check';
-  }
-  return false;
+  return tool.name === 'proxmox_semaphore_run_template' && isSemaphoreCheckMode(args);
 }
 
 async function executeToolHandler(
@@ -154,7 +164,6 @@ async function invokeToolSafely(
   }
 }
 
-/* v8 ignore start */
 function createSdkElicitAdapter(server: McpServer): ElicitApprovalFn | undefined {
   const capabilities = server.server.getClientCapabilities();
   if (capabilities?.elicitation === undefined) {
@@ -178,7 +187,6 @@ function createSdkElicitAdapter(server: McpServer): ElicitApprovalFn | undefined
     return response.action === 'accept' && response.content?.confirm === true;
   };
 }
-/* v8 ignore stop */
 
 function attachElicitCapability(
   base: ProxmoxServerContext,

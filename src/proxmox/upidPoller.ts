@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
+import { EXIT_CONFIG, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
 import { redactString } from '../security/redactor.js';
 import { asRecord } from '../util/coerce.js';
 import type { ProxmoxRestClient } from './restClient.js';
@@ -38,11 +38,9 @@ const DEFAULT_LOG_LIMIT = 50;
 const UPID_NODE_RE = /^UPID:([^:\s]+):/;
 const WARNINGS_EXIT_RE = /^WARNINGS:\s*\d+$/;
 
-/* v8 ignore next 2 */
 const DEFAULT_SLEEP: (ms: number) => Promise<void> = (ms) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-/* v8 ignore next */
 const DEFAULT_NOW: () => number = () => Date.now();
 
 export function extractNodeFromUpid(upid: string): string | null {
@@ -55,15 +53,24 @@ export function isWarningExitStatus(exitstatus: string): boolean {
   return WARNINGS_EXIT_RE.test(exitstatus.trim());
 }
 
+function parseStrictPositiveTimeout(trimmed: string): number {
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      `Invalid PROXMOX_TASK_TIMEOUT_MS '${trimmed}'; expected positive integer milliseconds.`,
+      EXIT_CONFIG
+    );
+  }
+  return parsed;
+}
+
 export function resolveTaskTimeoutMs(rawEnvValue: string | undefined): number {
-  if (rawEnvValue === undefined || rawEnvValue.trim() === '') {
+  const trimmed = rawEnvValue?.trim() ?? '';
+  if (trimmed === '') {
     return DEFAULT_TASK_TIMEOUT_MS;
   }
-  const parsed = Number(rawEnvValue);
-  if (!Number.isFinite(parsed) || parsed < MIN_TASK_TIMEOUT_MS) {
-    return MIN_TASK_TIMEOUT_MS;
-  }
-  return Math.floor(parsed);
+  return Math.max(MIN_TASK_TIMEOUT_MS, parseStrictPositiveTimeout(trimmed));
 }
 
 function extractLogLines(payload: unknown): readonly string[] {
@@ -119,11 +126,19 @@ function resolveFixedInterval(pollIntervalMs: number | undefined): Partial<Resol
   return pollIntervalMs !== undefined ? { fixedIntervalMs: Math.max(0, pollIntervalMs) } : {};
 }
 
+function deriveDefaultMaxPolls(timeoutMs: number): number {
+  const needed = Math.ceil(timeoutMs / MAX_BACKOFF_MS) + 10;
+  return Math.max(DEFAULT_MAX_POLLS, needed);
+}
+
 function resolvePollSettings(options: UpidPollOptions): ResolvedPollSettings {
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS);
+  const dynamicDefault = deriveDefaultMaxPolls(timeoutMs);
+  const pollCap = Math.max(MAX_UPID_POLLS, dynamicDefault);
   return {
-    maxPolls: clampBound(options.maxPolls, DEFAULT_MAX_POLLS, MAX_UPID_POLLS),
+    maxPolls: clampBound(options.maxPolls, dynamicDefault, pollCap),
     ...resolveFixedInterval(options.pollIntervalMs),
-    timeoutMs: Math.max(1, options.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS),
+    timeoutMs,
     logLimit: clampBound(options.logLimit, DEFAULT_LOG_LIMIT, 100),
     nowMs: options.nowMs ?? DEFAULT_NOW,
     sleepFn: options.sleepFn ?? DEFAULT_SLEEP,
@@ -138,6 +153,14 @@ function computePollDelayMs(settings: ResolvedPollSettings, attempt: number): nu
   return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** shift);
 }
 
+function formatFailureTail(logs: readonly string[]): string {
+  if (logs.length === 0) {
+    return '';
+  }
+  const tail = logs.slice(-3).join(' | ').slice(0, 300);
+  return ` [logs: ${tail}]`;
+}
+
 function classifyStoppedExit(
   spec: UpidAttemptSpec,
   exitstatus: string,
@@ -147,7 +170,7 @@ function classifyStoppedExit(
   if (exitstatus !== 'OK' && !isWarning) {
     throw new ProxmoxSecurityError(
       'TRANSPORT_ERROR',
-      `UPID task '${spec.upid}' failed with exitstatus '${redactString(exitstatus)}'.`,
+      `UPID task '${spec.upid}' failed with exitstatus '${redactString(exitstatus)}'${formatFailureTail(logs)}.`,
       EXIT_TRANSPORT
     );
   }

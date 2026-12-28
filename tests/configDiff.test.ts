@@ -85,10 +85,14 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
       'removed:removedKey',
     ]);
 
-    // Handler invocation via unified live RO handlers
+    // Handler invocation via unified live RO handlers (with confined PROXMOX_BASELINE_DIR)
     const handlers = createLiveRoHandlers({
       clientPool: new TargetClientPool(),
-      diffOptions: { ed25519PublicKeyPath: pubPath, signatureFilePath: sigPath },
+      diffOptions: {
+        ed25519PublicKeyPath: pubPath,
+        signatureFilePath: sigPath,
+        fileOptions: { allowedBaseDir: dir },
+      },
     });
     const handlerOut = await handlers.proxmox_diff_config!(
       {
@@ -138,7 +142,17 @@ describe('REQ-015: normalized config drift with SHA-256 & detached Ed25519 signa
       diffConfigAgainstBaseline({ firewall: { enable: 1 } }, baselineFile, {
         ed25519PublicKeyPath: pubPath,
       })
-    ).toThrowError(/signature file path is missing/);
+    ).toThrowError(/Both ed25519_public_key_path and signature_file_path are required/);
+
+    // Missing pubkey path when signatureFilePath is set (REQ-109 symmetric fail-closed)
+    const orphanSig = path.join(dir, 'orphan.sig');
+    fs.writeFileSync(orphanSig, Buffer.alloc(64, 2).toString('base64'));
+    fs.chmodSync(orphanSig, 0o600);
+    expect(() =>
+      diffConfigAgainstBaseline({ firewall: { enable: 1 } }, baselineFile, {
+        signatureFilePath: orphanSig,
+      })
+    ).toThrowError(/Both ed25519_public_key_path and signature_file_path are required/);
 
     // Forged signature
     const badSig = path.join(dir, 'bad.sig');

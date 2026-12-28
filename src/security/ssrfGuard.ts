@@ -128,7 +128,6 @@ export type TargetDnsLookupFn = (
   hostname: string
 ) => Promise<readonly { readonly address: string }[]>;
 
-/* v8 ignore next 5 */
 async function defaultTargetDnsLookup(
   hostname: string
 ): Promise<readonly { readonly address: string }[]> {
@@ -223,22 +222,30 @@ function assertAllRecordsAllowed(
   }
 }
 
+async function resolveAndCheckHostCidrs(
+  cleanHost: string,
+  cidrs: readonly string[],
+  dnsLookup: TargetDnsLookupFn
+): Promise<string | undefined> {
+  if (net.isIP(cleanHost) !== 0) {
+    assertIpInAllowedCidrs(cleanHost, cidrs, cleanHost);
+    return cleanHost;
+  }
+  const records = await resolveHostnameOrThrow(cleanHost, dnsLookup);
+  assertAllRecordsAllowed(records, cidrs, cleanHost);
+  return records[0]?.address;
+}
+
 export async function assertTargetDnsAllowed(
   parsedUrl: URL,
   policy: TargetUrlPolicy = {},
   dnsLookup: TargetDnsLookupFn = defaultTargetDnsLookup
-): Promise<void> {
+): Promise<string | undefined> {
   const cidrs = policy.allowedCidrs;
   if (!hasEntries(cidrs)) {
-    return;
+    return undefined;
   }
-  const cleanHost = stripHostBrackets(parsedUrl.hostname);
-  if (net.isIP(cleanHost) !== 0) {
-    assertIpInAllowedCidrs(cleanHost, cidrs!, cleanHost);
-    return;
-  }
-  const records = await resolveHostnameOrThrow(cleanHost, dnsLookup);
-  assertAllRecordsAllowed(records, cidrs!, cleanHost);
+  return resolveAndCheckHostCidrs(stripHostBrackets(parsedUrl.hostname), cidrs!, dnsLookup);
 }
 
 function hasEntries(list: readonly string[] | undefined): boolean {

@@ -117,8 +117,10 @@ describe('v2.0.0 Mutation Kill Suite — PlanStore, Pagination, HttpSecurity & S
   it('kills PlanStore Base32 formatting, normalization, expiry boundary & capacity eviction mutants', () => {
     const code1 = generateIndependentApprovalCode();
     const code2 = generateIndependentApprovalCode();
-    expect(code1).toMatch(/^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
-    expect(code1).toHaveLength(9);
+    expect(code1).toMatch(
+      /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{2}$/
+    );
+    expect(code1).toHaveLength(32);
     expect(code1).not.toBe(code2);
 
     const store = new PlanStore(2);
@@ -222,7 +224,9 @@ describe('v2.0.0 Mutation Kill Suite — PlanStore, Pagination, HttpSecurity & S
       requireCode: false,
     });
     expect(consumed4.planId).toBe(p4.planId);
-    expect(r1.approvalCode).toMatch(/^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
+    expect(r1.approvalCode).toMatch(
+      /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{2}$/
+    );
     expect(r2.approvalCode).not.toBe(r4.approvalCode);
   });
 
@@ -667,7 +671,7 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
     const cfg = loadRuntimeConfigFromEnv({
       PROXMOX_TOOLSET_PROFILE: 'full',
       PROXMOX_ALLOW_WRITES: 'false',
-      PROXMOX_APPROVAL_MODE: 'bogus',
+      PROXMOX_APPROVAL_MODE: 'code-only',
       PROXMOX_OFFLINE: 'false',
       PROXMOX_NVD_ENABLED: 'true',
       PROXMOX_ALLOWED_CIDRS: '10.0.0.0/24, ,192.168.1.0/24',
@@ -682,7 +686,7 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
       SEMAPHORE_URL: 'https://sem.internal',
       SEMAPHORE_API_TOKEN: 'sem-tok-123',
       SEMAPHORE_PROJECT_ID: '7',
-      SEMAPHORE_ALLOWED_TEMPLATE_IDS: '10, 0, -2, 3.5, 22, nope',
+      SEMAPHORE_ALLOWED_TEMPLATE_IDS: '10, 22',
     });
     expect(cfg.approvalMode).toBe('code-only');
     expect(cfg.httpPort).toBe(0);
@@ -696,11 +700,27 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
     expect(cfg.httpAuditLogFile).toBe(auditLog);
     expect(cfg.semaphoreClient).toBeDefined();
 
-    // Boundary ports and invalid numbers fall back to defaults
+    // Boundary ports and strict fail-closed invalid env values (REQ-110)
     expect(loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '65535' }).httpPort).toBe(65_535);
-    expect(loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '65536' }).httpPort).toBe(8787);
-    expect(loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '-1' }).httpPort).toBe(8787);
-    expect(loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '80.5' }).httpPort).toBe(8787);
+    expect(() => loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '65536' })).toThrow(
+      ProxmoxSecurityError
+    );
+    expect(() => loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '-1' })).toThrow(
+      ProxmoxSecurityError
+    );
+    expect(() => loadRuntimeConfigFromEnv({ PROXMOX_HTTP_PORT: '80.5' })).toThrow(
+      ProxmoxSecurityError
+    );
+    expect(() => loadRuntimeConfigFromEnv({ PROXMOX_APPROVAL_MODE: 'bogus' })).toThrow(
+      ProxmoxSecurityError
+    );
+    expect(() =>
+      loadRuntimeConfigFromEnv({
+        SEMAPHORE_URL: 'https://sem.internal',
+        SEMAPHORE_API_TOKEN: 'sem-tok-123',
+        SEMAPHORE_ALLOWED_TEMPLATE_IDS: '0',
+      })
+    ).toThrow(ProxmoxSecurityError);
     expect(loadRuntimeConfigFromEnv({ PROXMOX_APPROVAL_MODE: 'auto' }).approvalMode).toBe('auto');
     expect(
       loadRuntimeConfigFromEnv({ PROXMOX_APPROVAL_MODE: 'elicitation-required' }).approvalMode
@@ -1171,7 +1191,10 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
     );
     expect(semRes.ok).toBe(true);
     const semApply = await w3.proxmox_semaphore_run_template!(
-      { params: { template_id: 10, mode: 'apply', dry_run_task_id: 55, message: 'apply fix' } },
+      {
+        target_id: 'pve-mk',
+        params: { template_id: 10, mode: 'apply', dry_run_task_id: 55, message: 'apply fix' },
+      },
       ctx
     );
     expect(semApply.ok).toBe(true);
@@ -1236,7 +1259,7 @@ describe('v2.0.0 Mutation Kill Suite — Bootstrap, Live RO/Mutation/Wave3 Handl
       '/api2/json/nodes/pve1/ceph/status': { data: { health: { status: 'HEALTH_WARN' } } },
     });
     const pveCis = await collectPveCisFull(pveClient, nowMs);
-    expect(pveCis.forbiddenEndpoints).toContain('access_tfa');
+    expect(pveCis.circuitOpenEndpoints).toContain('access_tfa');
     expect(pveCis.forbiddenEndpoints).toContain('workloads_lxc');
     expect(pveCis.forbiddenEndpoints).toContain('firewall_rules');
     expect(pveCis.checks['PVE-SEC-10']).toBe(false);

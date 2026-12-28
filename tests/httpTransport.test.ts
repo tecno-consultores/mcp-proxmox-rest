@@ -159,11 +159,16 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
     expect(listText).toContain('proxmox_run_cis_audit');
     expect(listText).not.toContain('proxmox_apply_planned_change');
 
-    // Disallowed client CIDR returns 403
+    // Disallowed client CIDR returns 403 on /mcp while direct loopback /healthz remains reachable (REQ-112)
     const { baseUrl: blockedUrl } = await startServer({
       allowedClientCidrs: ['10.99.0.0/16'],
     });
-    const forbidden = await fetch(`${blockedUrl}/healthz`);
+    expect((await fetch(`${blockedUrl}/healthz`)).status).toBe(200);
+    const forbidden = await fetch(`${blockedUrl}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    });
     expect(forbidden.status).toBe(403);
   });
 
@@ -241,11 +246,16 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
     expect(tooLarge.status).toBe(413);
     expect(JSON.parse(tooLarge.body)).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
 
-    // Disallowed Host header returns 403
+    // Disallowed Host header returns 403 on /mcp (direct loopback /healthz stays 200 per REQ-112)
     const { baseUrl: hostStrictUrl } = await startServer({
       allowedHosts: ['only-internal.corp'],
     });
-    const badHost = await fetch(`${hostStrictUrl}/healthz`);
+    expect((await fetch(`${hostStrictUrl}/healthz`)).status).toBe(200);
+    const badHost = await fetch(`${hostStrictUrl}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    });
     expect(badHost.status).toBe(403);
   });
 
@@ -323,7 +333,16 @@ describe('REQ-009 & REQ-075: Stateless Streamable HTTP transport, RFC 9728, real
       },
       '::1'
     );
-    expect((await fetch(`${ipv6DenyUrl}/healthz`)).status).toBe(403);
+    expect((await fetch(`${ipv6DenyUrl}/healthz`)).status).toBe(200);
+    expect(
+      (
+        await fetch(`${ipv6DenyUrl}/mcp`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+        })
+      ).status
+    ).toBe(403);
 
     // 2. Real HTTP POST /mcp tools/call with signed RS256 JWT principal + write-gate denial + redacted handler error
     const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });

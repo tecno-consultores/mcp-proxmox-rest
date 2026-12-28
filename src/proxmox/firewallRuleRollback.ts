@@ -5,11 +5,11 @@ import { asRecord, unwrapDataArray } from '../util/coerce.js';
 import type { ProxmoxRestClient } from './restClient.js';
 
 const CONFIG_OR_FW_OPTIONS_RE =
-  /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/(?:config|firewall\/options)$/;
+  /^\/api2\/json\/(?:cluster\/firewall\/options|nodes\/[^/]+\/(?:firewall\/options|(?:qemu|lxc)\/\d+\/(?:config|firewall\/options)))$/;
 const FIREWALL_RULES_COLLECTION_RE =
-  /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/firewall\/rules$/;
+  /^\/api2\/json\/(?:cluster|nodes\/[^/]+|nodes\/[^/]+\/(?:qemu|lxc)\/\d+)\/firewall\/rules$/;
 const FIREWALL_RULE_ITEM_RE =
-  /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/firewall\/rules\/\d+$/;
+  /^\/api2\/json\/(?:cluster|nodes\/[^/]+|nodes\/[^/]+\/(?:qemu|lxc)\/\d+)\/firewall\/rules\/\d+$/;
 const SAFE_DIGEST_RE = /^[a-f0-9]{40,64}$/i;
 
 export const VOLATILE_RULE_KEYS: ReadonlySet<string> = new Set(['pos', 'digest', 'ipversion']);
@@ -18,6 +18,13 @@ const IGNORED_RULE_DIFF_KEYS: ReadonlySet<string> = new Set([
   'digest',
   'ipversion',
   'moveto',
+]);
+const CASE_INSENSITIVE_RULE_KEYS: ReadonlySet<string> = new Set([
+  'action',
+  'type',
+  'proto',
+  'macro',
+  'log',
 ]);
 
 export interface FallbackActionLike {
@@ -55,14 +62,22 @@ export function isFallbackEligibleAction(action: FallbackActionLike): boolean {
   return isPutFallbackEligible(action) || isFirewallRulesPost(action.method, action.endpoint);
 }
 
-function normalizeRuleScalar(value: unknown): string {
+function compareCodepoint(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+function normalizeRuleScalar(key: string, value: unknown): string {
   if (typeof value === 'boolean') {
     return String(Number(value));
   }
   if (typeof value === 'number') {
     return String(value);
   }
-  return typeof value === 'string' ? value.trim() : '';
+  const text = typeof value === 'string' ? value.trim() : '';
+  return CASE_INSENSITIVE_RULE_KEYS.has(key.toLowerCase()) ? text.toLowerCase() : text;
 }
 
 function isComparableRuleEntry(entry: readonly [string, unknown]): boolean {
@@ -73,8 +88,8 @@ function isComparableRuleEntry(entry: readonly [string, unknown]): boolean {
 function canonicalizeRule(rule: Readonly<Record<string, unknown>>): string {
   const entries = Object.entries(rule)
     .filter(isComparableRuleEntry)
-    .map(([key, value]) => [key, normalizeRuleScalar(value)] as const)
-    .sort(([a], [b]) => a.localeCompare(b));
+    .map(([key, value]) => [key, normalizeRuleScalar(key, value)] as const)
+    .sort(([a], [b]) => compareCodepoint(a, b));
   return JSON.stringify(entries);
 }
 
@@ -86,7 +101,7 @@ function ruleMatchesMutationBody(
     ([key, value]) => !IGNORED_RULE_DIFF_KEYS.has(key) && value !== undefined
   );
   return expectedEntries.every(
-    ([key, expected]) => normalizeRuleScalar(rule[key]) === normalizeRuleScalar(expected)
+    ([key, expected]) => normalizeRuleScalar(key, rule[key]) === normalizeRuleScalar(key, expected)
   );
 }
 
@@ -106,14 +121,17 @@ function isNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
-function resolveCandidateInsertPos(
+function candidatePositionsForPost(
   body: Readonly<Record<string, unknown>>,
   afterLen: number
-): number | null {
+): readonly number[] {
   if (body.pos === undefined) {
-    return 0;
+    return [0];
   }
-  return isNonNegativeInt(body.pos) ? Math.min(body.pos, afterLen - 1) : null;
+  if (!isNonNegativeInt(body.pos) || body.pos >= afterLen) {
+    return [];
+  }
+  return body.pos === 0 ? [0] : [0, body.pos];
 }
 
 function hasMatchingPosField(
@@ -150,11 +168,13 @@ function findValidatedInsertedRule(
   if (afterRules.length !== previousRules.length + 1) {
     return null;
   }
-  const pos = resolveCandidateInsertPos(mutationBody, afterRules.length);
-  if (pos === null) {
-    return null;
+  for (const pos of candidatePositionsForPost(mutationBody, afterRules.length)) {
+    const match = verifyCandidateAtPos(afterRules, previousRules, mutationBody, pos);
+    if (match !== null) {
+      return match;
+    }
   }
-  return verifyCandidateAtPos(afterRules, previousRules, mutationBody, pos);
+  return null;
 }
 
 function buildRuleDeleteEndpoint(
@@ -212,4 +232,24 @@ export async function executeFirewallRulePostRollback(
     return false;
   }
   return deleteAndVerifyRule(spec, match);
+}
+
+export function extractValidRuleDigest(
+  rule: Readonly<Record<string, unknown>>
+): string | undefined {
+  const digest = typeof rule.digest === 'string' ? rule.digest.trim() : '';
+  return SAFE_DIGEST_RE.test(digest) ? digest : undefined;
+}
+
+export function extractDeletedMutationKeys(
+  body: Readonly<Record<string, unknown>>
+): readonly string[] {
+  const raw = body.delete;
+  if (typeof raw !== 'string') {
+    return [];
+  }
+  return raw
+    .split(/[,\s]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0 && !VOLATILE_RULE_KEYS.has(k));
 }

@@ -184,6 +184,12 @@ function createMockProxmoxFetch(
           { template: 'ubuntu-24.04-standard_24.04-2_amd64.tar.zst' },
         ],
       },
+      'GET /api2/json/nodes/pve1/qemu/100/config': {
+        data: {
+          name: 'existing-vm-100',
+          scsi0: 'local-lvm:vm-100-disk-0,size=10G',
+        },
+      },
       'GET /api2/json/nodes/pve1/qemu/9000/config': {
         data: {
           name: 'ubuntu-2604-cloudinit',
@@ -659,7 +665,9 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     });
     const dryRes = await handler({ target_id: 'pve-01', params: dockerParams }, ctx);
     expect(dryRes.ok).toBe(true);
-    expect(emittedCode).toMatch(/^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
+    expect(emittedCode).toMatch(
+      /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{2}$/
+    );
     const planId = String(dryRes.data.plan_id);
 
     // Tampered params on apply MUST be rejected
@@ -722,7 +730,7 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
         },
         ctx
       )
-    ).rejects.toThrow(/not found, expired, or already consumed/i);
+    ).rejects.toThrow(/not found, expired, or not authorized/i);
 
     // 2. Non-Docker LXC with require_docker_features=false and start=true starts container via /status/start
     const { fetchFn: f2, calls: calls2 } = createMockProxmoxFetch({
@@ -828,19 +836,11 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     expect(resizeCall?.body).toEqual({ disk: 'scsi0', size: '40G' });
     expect(startCall).toBeDefined();
 
-    // Shrink attempt (disk_gb: 5 < current 10G) MUST fail closed
+    // Shrink attempt (disk_gb: 5 < current 10G) MUST fail closed immediately in preflight (REQ-118)
     const shrinkParams = baseQemuParams({ disk_gb: 5 });
-    const shrinkPreview = await handler({ target_id: 'pve-01', params: shrinkParams }, ctx);
-    await expect(
-      handler(
-        {
-          target_id: 'pve-01',
-          dry_run: false,
-          params: { ...shrinkParams, plan_id: shrinkPreview.data.plan_id },
-        },
-        ctx
-      )
-    ).rejects.toThrow(/strictly grow-only/i);
+    await expect(handler({ target_id: 'pve-01', params: shrinkParams }, ctx)).rejects.toThrow(
+      /strictly grow-only/i
+    );
 
     // Configure existing VM path + missing principal + missing plan_id
     const existingParams = baseQemuParams({
@@ -1005,6 +1005,18 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     expect(minimalLxc.diskGb).toBe(20);
     expect(buildLxcCreatePayload(minimalLxc, 210).tags).toBeUndefined();
 
+    expect(() =>
+      validateProvisionSpec({
+        kind: 'qemu',
+        node: 'pve1',
+        hostname: 'bad-ip4-auto',
+        storage: 'local-lvm',
+        template_vmid: 9000,
+        network: { bridge: 'vmbr0', ip: 'auto' },
+        ssh_public_keys: VALID_ED25519_KEY,
+      })
+    ).toThrow(/dhcp.*CIDR/i);
+
     const minimalQemu = validateProvisionSpec({
       kind: 'qemu',
       node: 'pve1',
@@ -1013,7 +1025,7 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
       template_vmid: 9000,
       resize_disk: 'virtio0',
       ciuser: 'opsadmin',
-      network: { bridge: 'vmbr0', ip: 'auto' },
+      network: { bridge: 'vmbr0', ip: 'dhcp', ip6: 'auto' },
       ssh_public_keys: VALID_ED25519_KEY,
     });
     expect(minimalQemu.resizeDisk).toBe('virtio0');
@@ -1093,13 +1105,15 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
       const qSpec = validateProvisionSpec(baseQemuParams({ disk_gb: reqGb, start: false }));
       const qPref = await runProvisionPreflight(qClient, qSpec);
       if (expectShrinkErr) {
-        await expect(
-          executeGuestProvision(qClient, qSpec, qPref, {
-            maxPolls: 2,
-            pollIntervalMs: 0,
-            sleepFn: async () => undefined,
-          })
-        ).rejects.toThrow(/strictly grow-only/i);
+        const partial = await executeGuestProvision(qClient, qSpec, qPref, {
+          maxPolls: 2,
+          pollIntervalMs: 0,
+          sleepFn: async () => undefined,
+        });
+        expect(partial.applied).toBe(false);
+        expect(partial.created).toBe(true);
+        expect(partial.rolled_back).toBe(false);
+        expect(partial.error).toMatch(/strictly grow-only/i);
       } else {
         const res = await executeGuestProvision(qClient, qSpec, qPref, {
           maxPolls: 2,
@@ -1258,9 +1272,12 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     const lxcExecPreview = lxcDockerPrev.data.execution_preview as Record<string, unknown>;
     expect(lxcExecPreview.endpoint).toBe('/api2/json/nodes/pve1/lxc');
     expect((lxcExecPreview.payload as Record<string, unknown>).start).toBe(0);
-    expect(planStore.peek(String(lxcDockerPrev.data.plan_id), 1_766_000_000_000)?.method).toBe(
-      'POST'
-    );
+    expect(
+      planStore.peek(String(lxcDockerPrev.data.plan_id), 1_766_000_000_000, {
+        domain: 'provision',
+        principalId: ADMIN_PRINCIPAL.principalId,
+      })?.method
+    ).toBe('POST');
     expect(notified[0]?.action).toBe('provision_lxc');
 
     const qemuClonePrev = await handler({ target_id: 'pve-01', params: baseQemuParams() }, ctx);
@@ -1273,9 +1290,12 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     expect(qemuPayload.resize_disk).toBe('scsi0');
     expect(qemuPayload.target_disk_gb).toBe(40);
     expect(qemuPayload.start).toBe(true);
-    expect(planStore.peek(String(qemuClonePrev.data.plan_id), 1_766_000_000_000)?.method).toBe(
-      'POST'
-    );
+    expect(
+      planStore.peek(String(qemuClonePrev.data.plan_id), 1_766_000_000_000, {
+        domain: 'provision',
+        principalId: ADMIN_PRINCIPAL.principalId,
+      })?.method
+    ).toBe('POST');
 
     const qemuExistPrev = await handler(
       {
@@ -1291,8 +1311,11 @@ describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', (
     const existPreview = qemuExistPrev.data.execution_preview as Record<string, unknown>;
     expect(existPreview.endpoint).toBe('/api2/json/nodes/pve1/qemu/100/config');
     expect((existPreview.payload as Record<string, unknown>).clone).toBeNull();
-    expect(planStore.peek(String(qemuExistPrev.data.plan_id), 1_766_000_000_000)?.method).toBe(
-      'PUT'
-    );
+    expect(
+      planStore.peek(String(qemuExistPrev.data.plan_id), 1_766_000_000_000, {
+        domain: 'provision',
+        principalId: ADMIN_PRINCIPAL.principalId,
+      })?.method
+    ).toBe('PUT');
   });
 });

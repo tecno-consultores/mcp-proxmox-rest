@@ -31,6 +31,7 @@ import {
 import { loadRuntimeConfigFromEnv } from '../src/runtime/bootstrap.js';
 import { EXIT_CONFIG, EXIT_SUCCESS, ProxmoxSecurityError } from '../src/security/errors.js';
 import { assertAllowedNvdUrl } from '../src/security/externalFetch.js';
+import { evaluateCisAudit } from '../src/services/cisAudit.js';
 import { createSafeNvdFetchFn, parseNvdV2Payload } from '../src/services/cveMatcher.js';
 import { PACKAGE_VERSION } from '../src/version.js';
 
@@ -379,7 +380,13 @@ targets:
       clientOptions: { circuitBreaker: openBreaker },
     });
     const cisInput = await collectLiveCisInput(pool.getClient(target), target);
-    expect(cisInput.forbiddenEndpoints?.length ?? 0).toBeGreaterThan(0);
+    expect(cisInput.circuitOpenEndpoints?.length ?? 0).toBeGreaterThan(0);
+    const evaluated = evaluateCisAudit(cisInput);
+    expect(
+      evaluated.results.some(
+        (r) => r.status === 'FAIL_CLOSED' && r.reason.includes('Circuit breaker OPEN')
+      )
+    ).toBe(true);
   });
 
   it('REQ-056: ProxmoxRestClient enforces streaming response cap incrementally via ReadableStream', async () => {
@@ -421,7 +428,7 @@ targets:
   it('REQ-053 & REQ-055: tests NVD opt-in allowlist/parser, task timeout clamping, exponential backoff, 24h failed tasks & UPID node discovery', async () => {
     expect(resolveTaskTimeoutMs(undefined)).toBe(DEFAULT_TASK_TIMEOUT_MS);
     expect(resolveTaskTimeoutMs('5000')).toBe(MIN_TASK_TIMEOUT_MS);
-    expect(resolveTaskTimeoutMs('not-a-number')).toBe(MIN_TASK_TIMEOUT_MS);
+    expect(() => resolveTaskTimeoutMs('not-a-number')).toThrow(ProxmoxSecurityError);
     expect(resolveTaskTimeoutMs('240000')).toBe(240_000);
     expect(extractNodeFromUpid('not-a-upid')).toBeNull();
     expect(isWarningExitStatus('WARNINGS: 3')).toBe(true);
@@ -450,7 +457,22 @@ targets:
         {
           cve: {
             id: 'CVE-2026-1001',
-            severity: 'CRITICAL',
+            metrics: { cvssMetricV31: [{ cvssData: { baseSeverity: 'CRITICAL' } }] },
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:a:proxmox:proxmox_backup_server:*:*:*:*:*:*:*:*',
+                        versionEndExcluding: '3.3.0',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
             descriptions: [{ lang: 'en', value: 'Proxmox Backup Server issue' }],
           },
         },
@@ -458,21 +480,72 @@ targets:
           cve: {
             id: 'CVE-2026-1002',
             severity: 'UNKNOWN',
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:a:proxmox:proxmox_ve:*:*:*:*:*:*:*:*',
+                        versionEndExcluding: '8.4.0',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
             descriptions: [{ lang: 'en', value: 'Proxmox VE API flaw' }],
           },
         },
         {
           cve: {
             id: 'CVE-2026-1003',
-            severity: 'HIGH',
+            metrics: { cvssMetricV31: [{ cvssData: { baseSeverity: 'HIGH' } }] },
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:a:qemu:qemu:*:*:*:*:*:*:*:*',
+                        versionEndExcluding: '9.2.0',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
             descriptions: [{ lang: 'en', value: 'QEMU device bug' }],
           },
         },
         {
           cve: {
             id: 'CVE-2026-1004',
-            severity: 'LOW',
+            metrics: { cvssMetricV30: [{ cvssData: { baseSeverity: 'LOW' } }] },
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:a:ceph:ceph:*:*:*:*:*:*:*:*',
+                        versionEndIncluding: '19.1.0',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
             descriptions: [{ lang: 'en', value: 'Ceph monitor bug' }],
+          },
+        },
+        {
+          cve: {
+            id: 'CVE-2026-9997',
+            descriptions: [{ lang: 'en', value: 'Proxmox advisory lacking version range' }],
           },
         },
         {

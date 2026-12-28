@@ -47,9 +47,9 @@ import {
 } from '../src/services/remediationExport.js';
 import { PACKAGE_VERSION } from '../src/version.js';
 import {
-  createSanitizedPbs32Fetch,
-  createSanitizedPve83Fetch,
-} from './fixtures/proxmoxFleetFixtures.js';
+  createPbsReplayFetch as createSanitizedPbs32Fetch,
+  createPveReplayFetch as createSanitizedPve83Fetch,
+} from './fixtures/replayFetch.js';
 
 const RSA_PAIR = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const EC_PAIR = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -477,7 +477,8 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
     const pveClient = new ProxmoxRestClient(PVE_TARGET, 'pve-sec', { fetchFn: pveFetch });
     const pbsClient = new ProxmoxRestClient(PBS_TARGET, 'pbs-sec', { fetchFn: pbsFetch });
 
-    // Full 25 PVE CIS directives + 5 PBS CIS directives = 30/30 PASS on hardened parity fixtures
+    // Full 25 PVE CIS directives + 5 PBS CIS directives on parity fixtures:
+    // Shared capture intentionally includes a 10d snapshot + orphan disk /dev/sdb -> PVE-STOR-05 honestly reports FAIL (REQ-116)
     const pveCis = await collectLiveCisInput(pveClient, PVE_TARGET, nowMs);
     const pbsCis = await collectLiveCisInput(pbsClient, PBS_TARGET, nowMs);
     const combinedReport = evaluateCisAudit({
@@ -488,8 +489,9 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       ],
     });
     expect(combinedReport.totalDirectives).toBe(30);
-    expect(combinedReport.passed).toBe(30);
-    expect(combinedReport.failed).toBe(0);
+    expect(combinedReport.passed).toBe(29);
+    expect(combinedReport.failed).toBe(1);
+    expect(combinedReport.results.find((r) => r.status === 'FAIL')?.id).toBe('PVE-STOR-05');
     expect(combinedReport.failClosed).toBe(0);
 
     // Deep PVE snapshot collects disks (PASSED/OK/UNKNOWN + 'N/A' wearout), Ceph HEALTH_OK, and VM snapshots
@@ -1068,7 +1070,8 @@ targets:
     ).toBe(EXIT_SUCCESS);
     const expParsed = JSON.parse(expLive.out()) as { sarifPath: string; findingCount: number };
     expect(fs.existsSync(expParsed.sarifPath)).toBe(true);
-    expect(expParsed.findingCount).toBe(0); // 26 applicable PVE directives PASS; 4 PBS-only directives NOT_APPLICABLE
+    // 25 applicable PVE directives PASS + PVE-STOR-05 honestly detects stale 10d snapshot & orphan disk /dev/sdb; 4 PBS-only NOT_APPLICABLE
+    expect(expParsed.findingCount).toBe(1);
 
     const expUnknown = makeIo();
     await expect(

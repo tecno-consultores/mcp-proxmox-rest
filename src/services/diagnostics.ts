@@ -14,7 +14,7 @@ export interface NodeTelemetry {
   readonly memRatio: number;
   readonly ramTotalGb: number;
   readonly ramUsedGb: number;
-  readonly certNotAfterEpochMs: number;
+  readonly certNotAfterEpochMs?: number;
 }
 
 export interface StoragePoolStatus {
@@ -152,7 +152,11 @@ export function analyzeClusterHealth(
     .filter((n) => n.cpuRatio >= 0.85 || n.memRatio >= 0.85)
     .map((n) => n.node);
   const expiringCerts = nodes
-    .map((n) => ({ node: n.node, daysLeft: classifyCertExpiryDays(n.certNotAfterEpochMs, nowMs) }))
+    .filter((n) => n.online && n.certNotAfterEpochMs !== undefined && n.certNotAfterEpochMs > 0)
+    .map((n) => ({
+      node: n.node,
+      daysLeft: classifyCertExpiryDays(n.certNotAfterEpochMs!, nowMs),
+    }))
     .filter((c) => c.daysLeft <= 30);
   if (offlineNodes.length > 0) {
     alerts.push(`OFFLINE_NODES:${offlineNodes.join(',')}`);
@@ -251,18 +255,29 @@ function portMatchesToken(port: number, token: string): boolean {
   return Number.parseInt(trimmed, 10) === port;
 }
 
-export function firewallSpecMatchesPort(
-  dport: string,
-  macro: string | undefined,
-  port: number
-): boolean {
-  if (macro !== undefined && macro.trim() !== '') {
-    const macroPorts = FIREWALL_MACRO_PORTS[macro.trim().toUpperCase()] ?? [];
-    if (macroPorts.includes(port)) {
-      return true;
-    }
+function matchesMacroPort(macro: string, port: number): boolean {
+  if (macro === '') {
+    return false;
   }
-  return dport.split(',').some((tok) => portMatchesToken(port, tok));
+  const macroPorts = FIREWALL_MACRO_PORTS[macro.toUpperCase()] ?? [];
+  return macroPorts.includes(port);
+}
+
+function matchesDportList(cleanDport: string, port: number): boolean {
+  return cleanDport !== '' && cleanDport.split(',').some((tok) => portMatchesToken(port, tok));
+}
+
+function trimOptional(value: string | undefined): string {
+  return value === undefined ? '' : value.trim();
+}
+
+function firewallSpecMatchesPort(dport: string, macro: string | undefined, port: number): boolean {
+  const cleanMacro = trimOptional(macro);
+  const cleanDport = dport.trim();
+  if (cleanMacro === '' && cleanDport === '') {
+    return true;
+  }
+  return matchesMacroPort(cleanMacro, port) || matchesDportList(cleanDport, port);
 }
 
 export function isOpenIngressFirewallRuleForPort(rule: FirewallRuleSummary, port: number): boolean {

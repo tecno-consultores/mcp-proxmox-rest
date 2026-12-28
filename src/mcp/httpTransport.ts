@@ -43,7 +43,7 @@ const HTTP_HEADERS_TIMEOUT_MS = 10_000;
 const HTTP_REQUEST_TIMEOUT_MS = 30_000;
 const HTTP_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
-export const OSHP_BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+const OSHP_BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -234,29 +234,112 @@ function parseBufferedJson(chunks: readonly Buffer[]): unknown {
   return text === '' ? {} : (JSON.parse(text) as unknown);
 }
 
+function formatOriginHost(hostname: string): string {
+  const lower = hostname.toLowerCase();
+  return lower.includes(':') && !lower.startsWith('[') ? `[${lower}]` : lower;
+}
+
+function isAllowedPublicOrigin(parsedOrigin: string, publicOrigin?: string): boolean {
+  if (publicOrigin === undefined || publicOrigin.trim() === '') {
+    return false;
+  }
+  try {
+    return new URL(publicOrigin).origin.toLowerCase() === parsedOrigin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function parseHttpOriginUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isOriginAllowedByConfig(parsed: URL, options: StreamableHttpServerOptions): boolean {
+  if (isAllowedPublicOrigin(parsed.origin, options.publicOrigin)) {
+    return true;
+  }
+  const allowedHosts = options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
+  return isHostAllowed(formatOriginHost(parsed.hostname), allowedHosts);
+}
+
+function isOriginHeaderAllowed(
+  originHeader: string | undefined,
+  options: StreamableHttpServerOptions
+): boolean {
+  const trimmed = originHeader?.trim() ?? '';
+  if (trimmed === '') {
+    return true;
+  }
+  const parsed = parseHttpOriginUrl(trimmed);
+  return parsed !== null && isOriginAllowedByConfig(parsed, options);
+}
+
+function hasForwardingHeaders(req: http.IncomingMessage): boolean {
+  return req.headers['x-forwarded-for'] !== undefined || req.headers.forwarded !== undefined;
+}
+
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (hostHeader === undefined || hostHeader.trim() === '') {
+    return false;
+  }
+  const normalized = normalizeHostHeader(hostHeader);
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '[::1]';
+}
+
+function isUnforwardedHealthzGet(req: http.IncomingMessage, pathname: string): boolean {
+  return pathname === '/healthz' && req.method === 'GET' && !hasForwardingHeaders(req);
+}
+
+function isDirectLoopbackHealthz(req: http.IncomingMessage, pathname: string): boolean {
+  if (!isUnforwardedHealthzGet(req, pathname) || !isLoopbackHostHeader(req.headers.host)) {
+    return false;
+  }
+  const socketIp = normalizeRemoteIp(req.socket.remoteAddress);
+  return socketIp === '127.0.0.1' || socketIp === '::1';
+}
+
 function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let settled = false;
+    const finish = (err?: Error, value?: unknown): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      req.off('data', onData);
+      if (err) {
+        reject(err);
+      } else {
+        resolve(value);
+      }
+    };
     const onData = (chunk: Buffer): void => {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        req.off('data', onData);
         req.pause();
-        reject(new Error('PAYLOAD_TOO_LARGE'));
+        finish(new Error('PAYLOAD_TOO_LARGE'));
         return;
       }
       chunks.push(chunk);
     };
     req.on('data', onData);
-    req.on('end', () => {
+    req.once('end', () => {
       try {
-        resolve(parseBufferedJson(chunks));
+        finish(undefined, parseBufferedJson(chunks));
       } catch {
-        reject(new Error('INVALID_JSON'));
+        finish(new Error('INVALID_JSON'));
       }
     });
-    req.on('error', reject);
+    req.once('aborted', () => finish(new Error('REQUEST_ABORTED')));
+    req.once('close', () => finish(new Error('REQUEST_ABORTED')));
+    req.once('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
   });
 }
 
@@ -436,19 +519,53 @@ async function dispatchAuthorizedPath(
   sendJson(res, 404, { error: 'NOT_FOUND' });
 }
 
+function getOriginHeader(req: http.IncomingMessage): string | undefined {
+  return typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+}
+
+function isSourcePermitted(
+  req: http.IncomingMessage,
+  pathname: string,
+  ctx: HttpDispatchContext
+): boolean {
+  return isDirectLoopbackHealthz(req, pathname) || isRequestSourceAllowed(req, ctx);
+}
+
+function isRateLimitExceeded(pathname: string, ctx: HttpDispatchContext): boolean {
+  return pathname !== '/healthz' && !ctx.rateLimiter.allow(ctx.clientIp);
+}
+
+function checkHttpAccessGate(
+  req: http.IncomingMessage,
+  pathname: string,
+  ctx: HttpDispatchContext
+): {
+  readonly status: number;
+  readonly error: string;
+  readonly headers?: Record<string, string>;
+} | null {
+  if (!isSourcePermitted(req, pathname, ctx)) {
+    return { status: 403, error: 'FORBIDDEN_HOST_OR_CLIENT' };
+  }
+  if (!isOriginHeaderAllowed(getOriginHeader(req), ctx.options)) {
+    return { status: 403, error: 'FORBIDDEN_ORIGIN' };
+  }
+  if (isRateLimitExceeded(pathname, ctx)) {
+    return { status: 429, error: 'TOO_MANY_REQUESTS', headers: { 'retry-after': '60' } };
+  }
+  return null;
+}
+
 async function routeHttpRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   ctx: HttpDispatchContext
 ): Promise<void> {
   applyOshpHeaders(res, ctx.securityHeaders);
-  if (!isRequestSourceAllowed(req, ctx)) {
-    sendJson(res, 403, { error: 'FORBIDDEN_HOST_OR_CLIENT' });
-    return;
-  }
   const pathname = extractPathname(req.url);
-  if (pathname !== '/healthz' && !ctx.rateLimiter.allow(ctx.clientIp)) {
-    sendJson(res, 429, { error: 'TOO_MANY_REQUESTS' }, { 'retry-after': '60' });
+  const rejection = checkHttpAccessGate(req, pathname, ctx);
+  if (rejection !== null) {
+    sendJson(res, rejection.status, { error: rejection.error }, rejection.headers);
     return;
   }
   await dispatchAuthorizedPath(req, res, ctx, pathname);
@@ -490,7 +607,6 @@ function handleRequestError(
   ctx.auditState.error = safeMsg;
   const logFn = ctx.options.errorLogger ?? ((msg: string) => process.stderr.write(`${msg}\n`));
   logFn(`[mcp-proxmox-http] unhandled error: ${safeMsg}`);
-  /* v8 ignore next 3 */
   if (!res.headersSent) {
     sendJson(res, 500, { error: 'INTERNAL_SERVER_ERROR' });
   }
@@ -505,41 +621,41 @@ function validateStartupCidrLists(options: StreamableHttpServerOptions): void {
   }
 }
 
+function buildHttpServerTimeouts(options: StreamableHttpServerOptions): http.ServerOptions {
+  const headersTimeout = options.headersTimeoutMs ?? HTTP_HEADERS_TIMEOUT_MS;
+  const keepAliveTimeout = options.keepAliveTimeoutMs ?? HTTP_KEEP_ALIVE_TIMEOUT_MS;
+  return {
+    headersTimeout,
+    requestTimeout: HTTP_REQUEST_TIMEOUT_MS,
+    keepAliveTimeout,
+    connectionsCheckingInterval: Math.min(headersTimeout, 1_000),
+  };
+}
+
 export function createStreamableHttpServer(options: StreamableHttpServerOptions): http.Server {
   const compiledAuth = validateAndCompileHttpAuth(options.auth);
   validateStartupCidrLists(options);
   const origin = resolveNormalizedOrigin(options);
   const securityHeaders = buildSecurityHeaders(origin);
   const metrics = new HttpRedMetrics();
+  options.auditSink?.registerErrorHook?.(() => metrics.recordAuditError());
   const rateLimiter = options.rateLimiter ?? new HttpSlidingWindowRateLimiter();
-  const headersTimeout = options.headersTimeoutMs ?? HTTP_HEADERS_TIMEOUT_MS;
-  const keepAliveTimeout = options.keepAliveTimeoutMs ?? HTTP_KEEP_ALIVE_TIMEOUT_MS;
-  const server = http.createServer(
-    {
-      headersTimeout,
-      requestTimeout: HTTP_REQUEST_TIMEOUT_MS,
-      keepAliveTimeout,
-      connectionsCheckingInterval: Math.min(headersTimeout, 1_000),
-    },
-    (req, res) => {
-      const startedAt = performance.now();
-      const clientIp = resolveEffectiveClientIp(req, options.trustedProxies);
-      const ctx: HttpDispatchContext = {
-        options,
-        compiledAuth,
-        origin,
-        securityHeaders,
-        metrics,
-        rateLimiter,
-        auditState: { principalId: 'anonymous' },
-        clientIp,
-      };
-      res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
-      void routeHttpRequest(req, res, ctx).catch((err: unknown) =>
-        handleRequestError(err, res, ctx)
-      );
-    }
-  );
+  const server = http.createServer(buildHttpServerTimeouts(options), (req, res) => {
+    const startedAt = performance.now();
+    const clientIp = resolveEffectiveClientIp(req, options.trustedProxies);
+    const ctx: HttpDispatchContext = {
+      options,
+      compiledAuth,
+      origin,
+      securityHeaders,
+      metrics,
+      rateLimiter,
+      auditState: { principalId: 'anonymous' },
+      clientIp,
+    };
+    res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
+    void routeHttpRequest(req, res, ctx).catch((err: unknown) => handleRequestError(err, res, ctx));
+  });
   server.once('close', () => options.auditSink?.close?.());
   return server;
 }

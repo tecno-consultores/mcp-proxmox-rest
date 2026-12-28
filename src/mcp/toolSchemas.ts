@@ -78,6 +78,7 @@ const BlastRadiusInputSchema = z
       'firewall_change',
       'storage_op',
     ]),
+    target_node: NodeName.optional(),
     totalVotingNodes: z.number().int().min(1),
     onlineVotingNodes: z.number().int().min(0),
     nodesRemovedByAction: z.number().int().min(0),
@@ -89,19 +90,19 @@ const BlastRadiusInputSchema = z
   })
   .strict();
 
-const VmwareMigrationInputSchema = z
+const VmwareMigrationRequiredSchema = z
   .object({
     phase: z.enum(['pre_migration', 'post_migration']),
     vmName: z.string().min(1).max(128),
     diskSizeGb: z.number().min(0),
     targetStorageFreeGb: z.number().min(0),
-    virtioDriversReady: z.boolean(),
-    scsiController: z.string().min(1).max(64),
-    nicModel: z.string().min(1).max(64),
-    efiDiskConfigured: z.boolean(),
-    vlanMapped: z.boolean(),
-    guestAgentRunning: z.boolean(),
-    initialPbsBackupVerified: z.boolean(),
+    virtioDriversReady: z.boolean().default(false),
+    scsiController: z.string().min(1).max(64).default(''),
+    nicModel: z.string().min(1).max(64).default(''),
+    efiDiskConfigured: z.boolean().default(false),
+    vlanMapped: z.boolean().default(false),
+    guestAgentRunning: z.boolean().default(false),
+    initialPbsBackupVerified: z.boolean().default(false),
   })
   .strict();
 
@@ -181,7 +182,7 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
   proxmox_audit_vmware_migration: z
     .object({
       target_id: TargetId,
-      params: VmwareMigrationInputSchema.partial().optional(),
+      params: VmwareMigrationRequiredSchema,
     })
     .strict(),
   proxmox_get_task_logs: z
@@ -271,13 +272,13 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
     .object({
       target_id: TargetId,
       doc_path_or_url: z.string().min(1).max(512).optional(),
-      product: z.enum(['all', 'pve', 'pbs']).optional(),
+      product: z.enum(['pve', 'pbs']).optional(),
       method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).optional(),
       max_characters: z.number().int().min(256).max(32_000).optional(),
       params: z
         .object({
           doc_path_or_url: z.string().min(1).max(512).optional(),
-          product: z.enum(['all', 'pve', 'pbs']).optional(),
+          product: z.enum(['pve', 'pbs']).optional(),
           method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).optional(),
           max_characters: z.number().int().min(256).max(32_000).optional(),
         })

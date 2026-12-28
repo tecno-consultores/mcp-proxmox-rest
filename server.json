@@ -3,7 +3,7 @@
   "name": "io.github.tecno-consultores/mcp-proxmox-rest",
   "title": "Proxmox VE & PBS REST MCP",
   "description": "Zero-trust Proxmox VE/PBS/PDM MCP: 29 tools, guest provisioning, 30 CIS, Safe Mode v2 & SARIF.",
-  "version": "2.3.2",
+  "version": "3.0.0",
   "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-proxmox-rest",
-      "version": "2.3.2",
+      "version": "3.0.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
@@ -85,11 +85,58 @@
           "choices": ["false", "true"]
         },
         {
+          "name": "PROXMOX_NVD_API_KEY",
+          "description": "Optional NVD API v2.0 key for higher rate limits when PROXMOX_NVD_ENABLED=true.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "PROXMOX_PLAN_SIGNING_SECRET",
+          "description": "Optional >=32-char HMAC-SHA256 secret signing Safe Mode remediation and provisioning plans.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "PROXMOX_BASELINE_DIR",
+          "description": "Required confinement directory for proxmox_diff_config golden baselines, .sha256 sidecars, and Ed25519 keys.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/config/baselines"
+        },
+        {
+          "name": "PROXMOX_EXPORT_DIR",
+          "description": "Base confinement directory for SARIF 2.1.0 and remediation bundle exports (default $XDG_STATE_HOME/mcp-proxmox-rest/exports).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/tmp/exports"
+        },
+        {
+          "name": "PROXMOX_TASK_TIMEOUT_MS",
+          "description": "Strict fail-closed UPID task polling timeout in milliseconds (default 120000, max 1800000).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "120000"
+        },
+        {
           "name": "PROXMOX_ALLOWED_CIDRS",
           "description": "Optional comma-separated IPv4/IPv6 CIDR/host allowlist enforced by the SSRF guard.",
           "isRequired": false,
           "isSecret": false,
           "placeholder": "10.10.0.0/24,192.168.10.0/24"
+        },
+        {
+          "name": "PROXMOX_HTTP_ALLOWED_HOSTS",
+          "description": "Comma-separated Host/Origin allowlist enforced on Streamable HTTP requests (fail-closed 403).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "127.0.0.1:8787,mcp.internal.example"
+        },
+        {
+          "name": "PROXMOX_HTTP_PUBLIC_ORIGIN",
+          "description": "Optional canonical HTTPS browser Origin allowlisted on Streamable HTTP requests (fail-closed 403).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://console.internal.example"
         },
         {
           "name": "PROXMOX_HTTP_TOKEN",
@@ -130,6 +177,13 @@
           "description": "Optional Semaphore REST API token (kept strictly in process memory).",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "SEMAPHORE_TLS_CA_FILE",
+          "description": "Optional chmod 0600 private CA PEM file trusted when connecting to SEMAPHORE_URL.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/config/semaphore-ca.pem"
         }
       ]
     }

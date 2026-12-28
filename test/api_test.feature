@@ -48,6 +48,26 @@ Feature: Streamable HTTP Security, Health, Metrics and MCP Contracts
     Then status 415
     And match response.error == 'UNSUPPORTED_MEDIA_TYPE'
 
+  Scenario: Authenticated POST /mcp JSON-RPC tools/list returns MCP catalog
+    Given path '/mcp'
+    And header Authorization = 'Bearer ' + bearerToken
+    And header Content-Type = 'application/json'
+    And header Accept = 'application/json, text/event-stream'
+    And request { jsonrpc: '2.0', id: 7, method: 'tools/list', params: {} }
+    When method post
+    Then status 200
+    And match response contains 'proxmox_get_cluster_health'
+
+  Scenario: Disallowed browser Origin header fails closed with 403
+    Given path '/mcp'
+    And header Authorization = 'Bearer ' + bearerToken
+    And header Origin = 'https://attacker.invalid'
+    And header Content-Type = 'application/json'
+    And request { jsonrpc: '2.0', id: 8, method: 'tools/list', params: {} }
+    When method post
+    Then status 403
+    And match response.error == 'FORBIDDEN_ORIGIN'
+
   Scenario: Unsupported methods and unknown paths fail closed
     Given path '/mcp'
     When method get

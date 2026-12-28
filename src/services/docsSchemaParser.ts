@@ -175,11 +175,17 @@ function toApiEntryFromNode(
   };
 }
 
+const MAX_SCHEMA_DEPTH = 32;
+
 function visitSchemaNode(
   rawNode: unknown,
   product: ProxmoxDocProduct,
-  acc: ProxmoxDocEntry[]
+  acc: ProxmoxDocEntry[],
+  depth: number
 ): void {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    return;
+  }
   const rec = asRecord(rawNode);
   if (rec === null) {
     return;
@@ -189,43 +195,71 @@ function visitSchemaNode(
     acc.push(entry);
   }
   if (Array.isArray(rec.children)) {
-    walkSchemaNodes(rec.children, product, acc);
+    walkSchemaNodes(rec.children, product, acc, depth + 1);
   }
 }
 
 function walkSchemaNodes(
   nodes: readonly unknown[],
   product: ProxmoxDocProduct,
-  acc: ProxmoxDocEntry[]
+  acc: ProxmoxDocEntry[],
+  depth = 0
 ): void {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    return;
+  }
   for (const rawNode of nodes) {
-    visitSchemaNode(rawNode, product, acc);
+    visitSchemaNode(rawNode, product, acc, depth);
   }
 }
 
 export function parseProxmoxApiDocJs(rawJs: string, product: ProxmoxDocProduct): ProxmoxDocEntry[] {
   const roots = extractApiSchemaJson(rawJs);
   const entries: ProxmoxDocEntry[] = [];
-  walkSchemaNodes(roots, product, entries);
+  walkSchemaNodes(roots, product, entries, 0);
   return entries;
+}
+
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return ch === undefined || ch === '>' || ch === '/' || /\s/.test(ch);
+}
+
+function findOpeningTagStart(lower: string, openToken: string, fromIdx: number): number {
+  let cursor = fromIdx;
+  while (cursor < lower.length) {
+    const idx = lower.indexOf(openToken, cursor);
+    if (idx === -1) {
+      return -1;
+    }
+    if (isTagNameBoundary(lower[idx + openToken.length])) {
+      return idx;
+    }
+    cursor = idx + openToken.length;
+  }
+  return -1;
 }
 
 function stripPairedHtmlBlock(text: string, tagName: string): string {
   const openToken = `<${tagName}`;
   const closeToken = `</${tagName}>`;
-  let out = text;
-  while (true) {
-    const lower = out.toLowerCase();
-    const start = lower.indexOf(openToken);
+  const lower = text.toLowerCase();
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = findOpeningTagStart(lower, openToken, cursor);
     if (start === -1) {
-      return out;
+      parts.push(text.slice(cursor));
+      break;
     }
-    const end = lower.indexOf(closeToken, start);
+    parts.push(text.slice(cursor, start));
+    const end = lower.indexOf(closeToken, start + openToken.length);
     if (end === -1) {
-      return out.slice(0, start);
+      break;
     }
-    out = `${out.slice(0, start)} ${out.slice(end + closeToken.length)}`;
+    parts.push(' ');
+    cursor = end + closeToken.length;
   }
+  return parts.join('');
 }
 
 function stripAllHtmlTags(html: string): string {
@@ -247,16 +281,20 @@ function stripAllHtmlTags(html: string): string {
 function decodeBasicHtmlEntities(text: string): string {
   return text
     .replaceAll('&nbsp;', ' ')
-    .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'");
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
 }
 
 function looksLikeHtmlDocument(raw: string): boolean {
   const head = raw.trimStart().slice(0, 64).toLowerCase();
-  return head.startsWith('<!doctype html') || head.startsWith('<html') || head.includes('<head');
+  return (
+    head.startsWith('<!doctype html') ||
+    head.startsWith('<html') ||
+    findOpeningTagStart(head, '<head', 0) !== -1
+  );
 }
 
 export function extractReadableDocText(rawBody: string): string {

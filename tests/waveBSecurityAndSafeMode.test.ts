@@ -104,9 +104,30 @@ describe('Wave B (REQ-057..REQ-068): Security Hardening & Safe Mode v2', () => {
         },
       },
       {
-        inventory: { targets: [] },
+        inventory: {
+          targets: [
+            {
+              id: 'pve-01',
+              name: 'PVE 01',
+              kind: 'pve',
+              host: 'https://10.10.0.10:8006',
+              port: 8006,
+              tokenId: 'ops@pve!rw',
+              tokenSecretEnv: 'PVE_01_SECRET',
+              allowWrites: true,
+              tags: [],
+            },
+          ],
+        },
         toolsetProfile: 'full',
         allowWrites: false,
+        principal: {
+          principalId: 'operator-01',
+          authMethod: 'bearer_token',
+          role: 'operator',
+          scopes: new Set(['proxmox:read', 'proxmox:mutate'] as const),
+          toolsetProfile: 'full',
+        },
       }
     );
     expect(env.ok).toBe(true);
@@ -906,8 +927,11 @@ tokens:
         'x-forwarded-for': '10.99.0.1',
       });
       expect(blockedXff.status).toBe(403);
-      const missingXff = await httpReq(pPort, 'GET', '/healthz');
-      expect(missingXff.status).toBe(403);
+      // Direct loopback /healthz stays 200 per REQ-112, while /metrics without XFF from proxy-only CIDR rejects 403
+      const directHealthz = await httpReq(pPort, 'GET', '/healthz');
+      expect(directHealthz.status).toBe(200);
+      const missingXffMetrics = await httpReq(pPort, 'GET', '/metrics');
+      expect(missingXffMetrics.status).toBe(403);
     } finally {
       await new Promise<void>((resolve) => proxySrv.close(() => resolve()));
     }

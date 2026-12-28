@@ -9,6 +9,8 @@ import { asRecord } from '../util/coerce.js';
 import {
   captureFirewallRulesSnapshot,
   executeFirewallRulePostRollback,
+  extractDeletedMutationKeys,
+  extractValidRuleDigest,
   isFallbackEligibleAction,
   isFirewallRuleItemPut,
   isFirewallRulesPost,
@@ -309,13 +311,24 @@ function isSnapshotUnsupportedError(err: unknown): boolean {
   return err instanceof Error && SNAPSHOT_UNSUPPORTED_RE.test(err.message);
 }
 
+function collectTrackedConfigKeys(
+  mutationBody: Readonly<Record<string, unknown>>
+): readonly string[] {
+  const keys = new Set<string>(Object.keys(mutationBody));
+  for (const deletedKey of extractDeletedMutationKeys(mutationBody)) {
+    keys.add(deletedKey);
+  }
+  keys.delete('delete');
+  return [...keys];
+}
+
 function pickMutatedPreviousConfig(
   currentConfig: Readonly<Record<string, unknown>>,
   mutationBody: Readonly<Record<string, unknown>>,
   excludeKeys?: ReadonlySet<string>
 ): Record<string, unknown> {
   const subset: Record<string, unknown> = {};
-  for (const key of Object.keys(mutationBody)) {
+  for (const key of collectTrackedConfigKeys(mutationBody)) {
     if (!excludeKeys?.has(key) && Object.prototype.hasOwnProperty.call(currentConfig, key)) {
       subset[key] = currentConfig[key];
     }
@@ -455,11 +468,23 @@ async function captureClusterOrNodeConfigSnapshot(
   snapName: string
 ): Promise<PreSnapshotCapture> {
   try {
+    if (isFirewallRulesPost(action.method, action.endpoint)) {
+      const previousRules = await captureFirewallRulesSnapshot(client, action.endpoint);
+      return {
+        snapshotId: `cfg_${snapName}`,
+        previousConfig: {},
+        previousRules,
+        warnings: [],
+      };
+    }
     const existing = await client.getJson(action.endpoint);
     const currentConfig = asRecord(asRecord(existing).data);
+    const excludeKeys = isFirewallRuleItemPut(action.method, action.endpoint)
+      ? VOLATILE_RULE_KEYS
+      : CLUSTER_VOLATILE_KEYS;
     return {
       snapshotId: `cfg_${snapName}`,
-      previousConfig: pickMutatedPreviousConfig(currentConfig, action.body, CLUSTER_VOLATILE_KEYS),
+      previousConfig: pickMutatedPreviousConfig(currentConfig, action.body, excludeKeys),
       warnings: [],
     };
   } catch {
@@ -536,6 +561,8 @@ interface RollbackExecSpec {
   readonly snapshotId: string;
   readonly previousConfig: Record<string, unknown>;
   readonly previousRules?: readonly Record<string, unknown>[];
+  readonly postMutationDigest?: string;
+  readonly rollbackWarnings: string[];
   readonly pollOptions?: UpidPollOptions;
 }
 
@@ -545,8 +572,41 @@ function computeAddedMutationKeys(
   excludeKeys?: ReadonlySet<string>
 ): readonly string[] {
   return Object.keys(mutationBody).filter(
-    (k) => !excludeKeys?.has(k) && !Object.prototype.hasOwnProperty.call(previousConfig, k)
+    (k) =>
+      k !== 'delete' &&
+      !excludeKeys?.has(k) &&
+      !Object.prototype.hasOwnProperty.call(previousConfig, k)
   );
+}
+
+async function fetchCurrentRuleDigest(
+  client: ProxmoxRestClient,
+  endpoint: string
+): Promise<string | undefined> {
+  try {
+    const payload = await client.getJson(endpoint);
+    return extractValidRuleDigest(asRecord(asRecord(payload).data));
+  } catch {
+    return undefined;
+  }
+}
+
+async function attachFirewallRuleRollbackDigest(
+  spec: RollbackExecSpec,
+  basePayload: Record<string, unknown>
+): Promise<Record<string, unknown> | null> {
+  const liveDigest = await fetchCurrentRuleDigest(spec.client, spec.action.endpoint);
+  if (
+    spec.postMutationDigest !== undefined &&
+    liveDigest !== undefined &&
+    liveDigest !== spec.postMutationDigest
+  ) {
+    spec.rollbackWarnings.push(
+      'Firewall rule digest changed concurrently after apply; automatic rollback aborted to avoid overwriting concurrent edits.'
+    );
+    return null;
+  }
+  return liveDigest !== undefined ? { ...basePayload, digest: liveDigest } : basePayload;
 }
 
 async function verifyConfigRollbackState(
@@ -574,21 +634,32 @@ function hasRollbackPayload(
   return Object.keys(previousConfig).length > 0 || addedKeys.length > 0;
 }
 
+async function buildConfigRestorePayload(
+  spec: RollbackExecSpec,
+  addedKeys: readonly string[],
+  isRulePut: boolean
+): Promise<Record<string, unknown> | null> {
+  const basePayload: Record<string, unknown> = {
+    ...spec.previousConfig,
+    ...(addedKeys.length > 0 ? { delete: addedKeys.join(',') } : {}),
+  };
+  return isRulePut ? attachFirewallRuleRollbackDigest(spec, basePayload) : basePayload;
+}
+
 async function executeConfigRollback(spec: RollbackExecSpec): Promise<boolean> {
   if (spec.snapshotId.startsWith('cfg_failed_')) {
     return false;
   }
-  const excludeKeys = isFirewallRuleItemPut(spec.action.method, spec.action.endpoint)
-    ? VOLATILE_RULE_KEYS
-    : CLUSTER_VOLATILE_KEYS;
+  const isRulePut = isFirewallRuleItemPut(spec.action.method, spec.action.endpoint);
+  const excludeKeys = isRulePut ? VOLATILE_RULE_KEYS : CLUSTER_VOLATILE_KEYS;
   const addedKeys = computeAddedMutationKeys(spec.action.body, spec.previousConfig, excludeKeys);
   if (!hasRollbackPayload(spec.previousConfig, addedKeys)) {
     return false;
   }
-  const restorePayload: Record<string, unknown> = {
-    ...spec.previousConfig,
-    ...(addedKeys.length > 0 ? { delete: addedKeys.join(',') } : {}),
-  };
+  const restorePayload = await buildConfigRestorePayload(spec, addedKeys, isRulePut);
+  if (restorePayload === null) {
+    return false;
+  }
   await spec.client.putJson(spec.action.endpoint, restorePayload);
   return verifyConfigRollbackState(
     spec.client,
@@ -639,7 +710,9 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
   const pollNode = guest?.node ?? ctx.target.id;
   let capturedConfig: Record<string, unknown> = {};
   let capturedRules: readonly Record<string, unknown>[] | undefined;
+  let postMutationDigest: string | undefined;
   let preSnapshotWarnings: readonly string[] = [];
+  const rollbackWarnings: string[] = [];
 
   return {
     takePreSnapshot: async () => {
@@ -650,7 +723,14 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
       return snap.snapshotId;
     },
     getPreSnapshotWarnings: () => preSnapshotWarnings,
-    applyMutation: () => executeResolvedMutation(client, action, pollNode, ctx.pollOptions),
+    getRollbackWarnings: () => rollbackWarnings,
+    applyMutation: async () => {
+      const result = await executeResolvedMutation(client, action, pollNode, ctx.pollOptions);
+      if (isFirewallRuleItemPut(action.method, action.endpoint)) {
+        postMutationDigest = await fetchCurrentRuleDigest(client, action.endpoint);
+      }
+      return result;
+    },
     verifyPostFix: () => verifyActionPostFix(client, action),
     rollback: (snapshotId) =>
       executeRollbackAction({
@@ -659,7 +739,9 @@ export function createLiveSafeModeCallbacks(ctx: LiveSafeModeContext): SafeModeC
         action,
         snapshotId,
         previousConfig: capturedConfig,
+        rollbackWarnings,
         ...(capturedRules !== undefined ? { previousRules: capturedRules } : {}),
+        ...(postMutationDigest !== undefined ? { postMutationDigest } : {}),
         ...(ctx.pollOptions ? { pollOptions: ctx.pollOptions } : {}),
       }),
   };

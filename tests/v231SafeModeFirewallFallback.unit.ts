@@ -817,8 +817,9 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
     expect(receipt.snapshotId).toMatch(/^cfg_pre_/);
     expect(receipt.warnings).toContain('snapshot_mode: "config_only_firewall"');
     const rollbackPut = putBodies[1];
-    expect(rollbackPut).toEqual({ dport: '80', delete: 'comment' });
-    expect(rollbackPut).not.toHaveProperty('digest');
+    // REQ-118: rollback PUT attaches refreshed post-mutation digest (NEVER replaying stale pre-mutation digest)
+    expect(rollbackPut).toEqual({ dport: '80', delete: 'comment', digest: DIGEST_POST });
+    expect(rollbackPut?.digest).not.toBe(DIGEST_PRE);
     expect(rollbackPut).not.toHaveProperty('pos');
     expect(rollbackPut).not.toHaveProperty('ipversion');
   });
@@ -900,7 +901,7 @@ describe('REQ-095, REQ-096 & REQ-097: Safe Mode v2 firewall/rules fallback, proa
             data: { status: 'stopped', exitstatus: 'snapshot feature is not available' },
           }),
       'PUT /api2/json/nodes/hv/lxc/105/config': (_m, _p, b) => {
-        cfgMem = Number(b.memory);
+        cfgMem = Number(b?.memory);
         return okJson({ data: null });
       },
     });
