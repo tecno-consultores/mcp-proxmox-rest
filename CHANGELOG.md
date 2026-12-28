@@ -9,6 +9,9 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+### Fixed
+- **CI Non-Root Corepack & v3.0.0 Test Typecheck Parity:** Directed `corepack enable --install-directory /tmp/.pnpm` in `.github/workflows/qa-11x-pr.yml` (`compat-node` matrix) to prevent `EACCES` on `/usr/local/bin/pnpm` under non-root UIDs, and aligned `tests/v300*.unit.ts` signatures (`VmwareMigrationInput`, `parseFleetInventoryContent`, `HttpSlidingWindowRateLimiter`, `HttpAuditRecord`, `FleetTarget`, `SafeModeCallbacks`, `FallbackActionLike`, `createSignedRemediationPlan`, `createSafeNvdFetchFn`) with strict `tsconfig.typecheck.json`.
+
 ## [3.0.0] - 2026-12-28
 
 ### BREAKING

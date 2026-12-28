@@ -341,6 +341,8 @@ describe('REQ-115, REQ-116, REQ-117: Clean PDM RO, fail-loud collector, live bla
         nicModel: 'virtio',
         efiDiskConfigured: true,
         vlanMapped: true,
+        guestAgentRunning: true,
+        initialPbsBackupVerified: true,
       })
     ).toThrow(ProxmoxSecurityError);
 
@@ -705,8 +707,7 @@ describe('REQ-118 & REQ-119: 3-level firewall rollback, concurrent digest abort,
             tls_ca_file: '/config/ca.pem',
           },
         ],
-      }),
-      'json'
+      })
     );
     expect(inv.targets[0]?.port).toBe(443);
     expect(inv.targets[0]?.tlsCaFile).toBe('/config/ca.pem');
@@ -841,16 +842,22 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
     nonces.consumeOnce({ planId: 'p3', nonce: 'n3', expiresAtMs: 7000, nowMs: 1000 });
     expect(nonces.size()).toBe(2);
 
+    let rlNow = 1000;
     const rl = new HttpSlidingWindowRateLimiter({
       maxRequests: 1,
       windowMs: 60_000,
-      maxTrackedClients: 2,
+      maxBuckets: 2,
+      nowMs: () => rlNow,
     });
-    expect(rl.allow('10.0.0.1', 1000)).toBe(true);
-    expect(rl.allow('10.0.0.1', 1001)).toBe(false); // refreshes attacker to MRU
-    expect(rl.allow('10.0.0.2', 1002)).toBe(true);
-    expect(rl.allow('10.0.0.3', 1003)).toBe(true); // evicts 10.0.0.2, NOT attacker 10.0.0.1!
-    expect(rl.allow('10.0.0.1', 1004)).toBe(false);
+    expect(rl.allow('10.0.0.1')).toBe(true);
+    rlNow = 1001;
+    expect(rl.allow('10.0.0.2')).toBe(true);
+    rlNow = 1002;
+    expect(rl.allow('10.0.0.1')).toBe(false); // refreshes attacker to MRU ahead of 10.0.0.2
+    rlNow = 1003;
+    expect(rl.allow('10.0.0.3')).toBe(true); // evicts 10.0.0.2, NOT attacker 10.0.0.1!
+    rlNow = 1004;
+    expect(rl.allow('10.0.0.1')).toBe(false);
 
     const logDir = makeTempDir('mcp-v300-ndjson-');
     const logPath = path.join(logDir, 'audit.ndjson');
@@ -863,6 +870,7 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
       path: '/healthz',
       status: 200,
       clientIp: '127.0.0.1',
+      principalId: 'ops-test',
       durationMs: 1,
     });
     sink.close?.();
@@ -872,6 +880,7 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
       path: '/after-close',
       status: 200,
       clientIp: '127.0.0.1',
+      principalId: 'ops-test',
       durationMs: 1,
     });
     await new Promise((r) => setTimeout(r, 40));
@@ -1266,13 +1275,14 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
 
     const pbsTarget: FleetTarget = {
       id: 'pbs-v3',
+      name: 'PBS v3',
       kind: 'pbs',
       host: 'https://pbs.corp.local',
       port: 8007,
       tokenId: 'a@pbs!t',
       tokenSecretEnv: 'PBS_TOK',
       allowWrites: false,
-      tlsVerify: true,
+      tags: [],
     };
     const pbsClient = new ProxmoxRestClient(pbsTarget, 'tok', {
       fetchFn: async (url) => {

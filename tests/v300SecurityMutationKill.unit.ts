@@ -165,6 +165,7 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
       path: '/mcp',
       status: 200,
       clientIp: '127.0.0.1',
+      principalId: 'ops-test',
       durationMs: 1,
     });
     expect(ctorErrs.length).toBeGreaterThan(0);

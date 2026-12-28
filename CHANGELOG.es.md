@@ -9,6 +9,9 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+### Corregido
+- **Corepack No-Root en CI y Paridad de Tipado en Pruebas v3.0.0:** Se configuró `corepack enable --install-directory /tmp/.pnpm` en `.github/workflows/qa-11x-pr.yml` (matriz `compat-node`) para evitar `EACCES` sobre `/usr/local/bin/pnpm` con UID no-root, y se alinearon las firmas en `tests/v300*.unit.ts` (`VmwareMigrationInput`, `parseFleetInventoryContent`, `HttpSlidingWindowRateLimiter`, `HttpAuditRecord`, `FleetTarget`, `SafeModeCallbacks`, `FallbackActionLike`, `createSignedRemediationPlan`, `createSafeNvdFetchFn`) con `tsconfig.typecheck.json` estricto.
+
 ## [3.0.0] - 2026-12-28
 
 ### BREAKING

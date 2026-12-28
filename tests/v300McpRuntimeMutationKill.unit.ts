@@ -220,7 +220,8 @@ describe('REQ-120 MCP-Runtime Shard Mutation Kill Suite', () => {
       },
     });
     const res429 = await customNvdFetch(
-      'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:a:proxmox:pve&resultsPerPage=10'
+      'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:a:proxmox:pve&resultsPerPage=10',
+      new AbortController().signal
     );
     expect(res429).toEqual([]);
     expect(requestedUrls[0]).toContain('resultsPerPage=10');

@@ -163,13 +163,14 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
 
     const baseTarget: FleetTarget = {
       id: 'pve-mk',
+      name: 'PVE MK',
       kind: 'pve',
       host: 'https://pve.corp.local',
       port: 8006,
       tokenId: 'a@pve!t',
       tokenSecretEnv: 'TOK',
       allowWrites: true,
-      tlsVerify: true,
+      tags: [],
     };
     const upid = 'UPID:pve1:0001:0001:0001:qmclone:100:root@pam:';
 
@@ -331,17 +332,20 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
         SECRET_32,
         { approvalMode: 'code-only', nowMs: 1000 },
         {
-          snapshotBefore: async () => ({}),
-          applyChange: async () => ({}),
-          verifyAfter: async () => true,
+          takePreSnapshot: async () => 'snap-1',
+          applyMutation: async () => ({}),
+          verifyPostFix: async () => true,
           rollback: async () => undefined,
         }
       )
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 
-    expect(
-      captureSecErr(() => assertSafeMutationEndpoint('DELETE', '/api2/json/access/acl')).code
-    ).toBe('INVALID_CONFIG');
+    expect(captureSecErr(() => assertSafeMutationEndpoint('invalid/access/acl')).code).toBe(
+      'INVALID_CONFIG'
+    );
+    expect(captureSecErr(() => assertSafeMutationEndpoint('/api2/json/access/acl')).code).toBe(
+      'PERMISSION_DENIED'
+    );
 
     // 3. firewallRuleRollback.ts: guards, case sensitivity, canonical key sorting, pos=1, digest & non-integer pos
     expect(isFirewallRulesPost('PUT', '/api2/json/cluster/firewall/rules')).toBe(false);
@@ -350,10 +354,18 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
     expect(isFirewallRuleItemPut('PUT', '/api2/json/cluster/firewall/options')).toBe(false);
     expect(isFirewallRuleItemPut('PUT', '/api2/json/cluster/firewall/rules/0')).toBe(true);
     expect(
-      isFallbackEligibleAction({ method: 'POST', endpoint: '/api2/json/cluster/firewall/options' })
+      isFallbackEligibleAction({
+        method: 'POST',
+        endpoint: '/api2/json/cluster/firewall/options',
+        body: {},
+      })
     ).toBe(false);
     expect(
-      isFallbackEligibleAction({ method: 'PUT', endpoint: '/api2/json/cluster/firewall/options' })
+      isFallbackEligibleAction({
+        method: 'PUT',
+        endpoint: '/api2/json/cluster/firewall/options',
+        body: {},
+      })
     ).toBe(true);
 
     const runPostRb = async (
@@ -563,25 +575,43 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
     // Extra planStore.ts kills: single-key PutPlanOptions, lowercase/space approval code, expired pruning vs live preservation
     const store2 = new PlanStore(2);
     const bodyOnlyPlan = createSignedRemediationPlan(
-      { targetId: 'pve1', action: 'b1', resourceId: 'r1', findingIds: [], tags: [] },
+      {
+        targetId: 'pve1',
+        action: 'b1',
+        resourceId: 'r1',
+        findingIds: [],
+        tags: [],
+        ttlSeconds: 10,
+      },
       SECRET_32,
-      1000,
-      10
+      1000
     );
     const rb1 = store2.put(bodyOnlyPlan, SECRET_32, 1000, { plannedBody: { enable: 1 } });
     expect(store2.peekBody(bodyOnlyPlan.planId, 1000)).toEqual({ enable: 1 });
     const domOnlyPlan = createSignedRemediationPlan(
-      { targetId: 'pve1', action: 'b2', resourceId: 'r2', findingIds: [], tags: [] },
+      {
+        targetId: 'pve1',
+        action: 'b2',
+        resourceId: 'r2',
+        findingIds: [],
+        tags: [],
+        ttlSeconds: 300,
+      },
       SECRET_32,
-      1000,
-      300
+      1000
     );
     store2.put(domOnlyPlan, SECRET_32, 1000, { domain: 'provision' });
     const prinOnlyPlan = createSignedRemediationPlan(
-      { targetId: 'pve1', action: 'b3', resourceId: 'r3', findingIds: [], tags: [] },
+      {
+        targetId: 'pve1',
+        action: 'b3',
+        resourceId: 'r3',
+        findingIds: [],
+        tags: [],
+        ttlSeconds: 300,
+      },
       SECRET_32,
-      20_000,
-      300
+      20_000
     );
     // At nowMs=20_000, bodyOnlyPlan (expiresAtMs=11_000) is pruned -> domOnlyPlan MUST survive!
     const rb3 = store2.put(prinOnlyPlan, SECRET_32, 20_000, { principalId: 'carol' });
@@ -626,13 +656,14 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
       // 1. restClient.ts: real TLS private CA + pinned IP + allowedHosts + TOFU fingerprint match & mismatch
       const caTarget: FleetTarget = {
         id: 'pve-ca',
+        name: 'PVE CA',
         kind: 'pve',
         host: 'https://localhost',
         port,
         tokenId: 'a@pve!t',
         tokenSecretEnv: 'TOK',
         allowWrites: false,
-        tlsVerify: true,
+        tags: [],
         tlsCaFile: tls.caPath,
       };
       const caClient = new ProxmoxRestClient(caTarget, 'tok', {
@@ -646,13 +677,14 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
       // TOFU fingerprint pinning (match passes, mismatch fails!)
       const pinTarget: FleetTarget = {
         id: 'pve-pin',
+        name: 'PVE Pin',
         kind: 'pve',
         host: 'https://127.0.0.1',
         port,
         tokenId: 'a@pve!t',
         tokenSecretEnv: 'TOK',
         allowWrites: false,
-        tlsVerify: true,
+        tags: [],
         tlsFingerprintSha256: tls.fingerprintSha256,
       };
       const pinClient = new ProxmoxRestClient(pinTarget, 'tok');
@@ -693,13 +725,14 @@ describe('REQ-120 Proxmox Shard Mutation Kill Suite', () => {
       // Extra restClient.ts kills: unresolvable hostname ONLY succeeds via buildPinnedLookup(127.0.0.1), getText headers/maxBytes/no-breaker-trip, CIDR/host allowlist guards & closed port error
       const unresolvableTarget: FleetTarget = {
         id: 'pve-pinned-dns',
+        name: 'PVE Pinned DNS',
         kind: 'pve',
         host: 'https://unresolvable.proxmox.invalid',
         port,
         tokenId: 'a@pve!t',
         tokenSecretEnv: 'TOK',
         allowWrites: false,
-        tlsVerify: true,
+        tags: [],
         tlsFingerprintSha256: tls.fingerprintSha256,
       };
       const pinnedDnsClient = new ProxmoxRestClient(unresolvableTarget, 'tok', {
