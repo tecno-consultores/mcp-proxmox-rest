@@ -74,7 +74,7 @@ jobs:
             -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
             -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
             -v "$(pwd):/app" -w /app \
-            node:${{ matrix.node }}-slim sh -lc 'mkdir -p /tmp/.pnpm && corepack enable --install-directory /tmp/.pnpm && export PATH="/tmp/.pnpm:$PATH" && corepack prepare pnpm@10.28.2 --activate && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build && pnpm exec vitest run'
+            node:${{ matrix.node }} sh -lc 'mkdir -p /tmp/.pnpm && corepack enable --install-directory /tmp/.pnpm && export PATH="/tmp/.pnpm:$PATH" && corepack prepare pnpm@10.28.2 --activate && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build && pnpm exec vitest run'
 
   e2e-compose:
     name: Real Production Docker Compose + Multi-Protocol TLS 1.3 Replay + MCP SDK & BDD E2E
