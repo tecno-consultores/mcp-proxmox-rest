@@ -501,6 +501,8 @@ describe('v1.1.0 Production Runtime (REQ-027..REQ-032)', () => {
       { device: '/dev/nvme0n1', smartPassed: true, wearoutPercent: 12 },
       { device: '/dev/sda', smartPassed: true },
       { device: '/dev/sdb', smartPassed: true, orphan: true },
+      { device: '/dev/nvme0n1', smartPassed: true, wearoutPercent: 10 },
+      { device: '/dev/nvme0n1', smartPassed: true, wearoutPercent: 14 },
     ]);
     expect(pveSnap.snapshots).toEqual([{ vmid: 101, name: 'pre-upgrade', ageDays: 10 }]);
 

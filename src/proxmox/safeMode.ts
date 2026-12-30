@@ -412,13 +412,60 @@ function buildIacHclSnippet(
   ].join('\n');
 }
 
+const GUEST_ENDPOINT_RE = /^\/api2\/json\/nodes\/([^/]+)\/(qemu|lxc)\/(\d+)(?:\/|$)/i;
+const CLONE_ENDPOINT_RE = /^\/api2\/json\/nodes\/[^/]+\/(?:qemu|lxc)\/\d+\/clone\/?$/i;
+
+export function extractGuestTargetFromEndpoint(endpoint: string): SignedGuestTarget | null {
+  const match = GUEST_ENDPOINT_RE.exec(endpoint.trim());
+  if (match === null) {
+    return null;
+  }
+  const node = decodeURIComponent(match[1]!).trim();
+  const kind = match[2]!.toLowerCase() as 'qemu' | 'lxc';
+  const vmid = Number.parseInt(match[3]!, 10);
+  return isValidGuestTarget(node, vmid) ? Object.freeze({ node, kind, vmid }) : null;
+}
+
+function isSameGuestTarget(
+  a: SignedGuestTarget,
+  b: SignedGuestTarget,
+  isCloneEndpoint: boolean
+): boolean {
+  if (a.node !== b.node || a.kind !== b.kind) {
+    return false;
+  }
+  return isCloneEndpoint || a.vmid === b.vmid;
+}
+
+export function assertGuestMatchesEndpoint(
+  guest: SignedGuestTarget | null,
+  endpoint: string
+): SignedGuestTarget | null {
+  const trimmed = endpoint.trim();
+  const fromEndpoint = extractGuestTargetFromEndpoint(trimmed);
+  if (fromEndpoint === null) {
+    return guest;
+  }
+  if (guest === null) {
+    return fromEndpoint;
+  }
+  if (!isSameGuestTarget(guest, fromEndpoint, CLONE_ENDPOINT_RE.test(trimmed))) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Signed guest target (${guest.kind}/${guest.vmid}@${guest.node}) does not match endpoint guest (${fromEndpoint.kind}/${fromEndpoint.vmid}@${fromEndpoint.node}).`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return guest;
+}
+
 export function createSignedRemediationPlan(
   input: SafeModePlanInput,
   signingSecret: string,
   nowMs = Date.now()
 ): SignedRemediationPlan {
   assertStrongSigningSecret(signingSecret);
-  const guest = normalizeGuestTarget(input.guest);
+  const rawGuest = normalizeGuestTarget(input.guest);
   const ttlSec = Math.min(
     Math.max(1, input.ttlSeconds ?? MAX_PLAN_TTL_SECONDS),
     MAX_PLAN_TTL_SECONDS
@@ -427,7 +474,8 @@ export function createSignedRemediationPlan(
   const nonce = crypto.randomBytes(16).toString('hex');
   const planSeed = `${input.targetId}:${input.resourceId}:${nowMs}:${nonce}`;
   const planId = `plan_${crypto.createHash('sha256').update(planSeed).digest('hex').slice(0, 16)}`;
-  const actionSpec = resolvePlanActionSpec(input, guest);
+  const actionSpec = resolvePlanActionSpec(input, rawGuest);
+  const guest = assertGuestMatchesEndpoint(rawGuest, actionSpec.endpoint);
   const fields: CanonicalPlanFields = {
     planId,
     nonce,

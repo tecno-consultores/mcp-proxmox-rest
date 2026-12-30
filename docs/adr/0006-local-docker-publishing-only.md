@@ -12,7 +12,7 @@
 ## Decision
 1. **Strictly Local Publishing (`scripts/publicar-mcp.sh`):** Publish to `npmjs.org` (`pnpm publish`) and the Official MCP Registry (`mcp-publisher` pinned by SHA-256) exclusively from the operator's local workstation inside ephemeral non-root Docker containers.
 2. **Hardened Local Credential Handling:** Never `source .env` (preventing arbitrary code execution) and never pass secrets on host CLI arguments or Docker `-e` flags. Parse only whitelisted keys (`NPM_TOKEN`, `MCP_GITHUB_TOKEN`) from a verified `0600` non-symlink `.env` file and mount ephemeral `0600` secret files read-only (`/run/secrets/.npmrc`, `/run/secrets/gh.token`) cleaned up via a script-level `EXIT` trap on exit, error, or signal (`SIGINT`/`SIGTERM`). Note: upstream `mcp-publisher login github` only accepts a non-interactive PAT via `--token`, which is strictly confined inside the ephemeral container's isolated PID namespace from `/run/secrets/gh.token`.
-3. **Read-Only CI Validation Only:** Keep `.github/workflows/qa-11x-pr.yml` exclusively for read-only PR/push verification (`qa`, `e2e`, and `mutation` jobs running `./scripts/qa.sh` inside Docker with zero host `npx` and zero deployment tokens).
+3. **Read-Only CI Validation Only:** Keep `.github/workflows/qa-11x-pr.yml` exclusively for read-only PR/push verification (`qa-fast`, `compat-node`, `e2e-compose`, and `mutation` jobs running `./scripts/qa.sh` inside non-root Docker with zero host `npx` and zero deployment tokens).
 4. **Formal Amendment of `REQ-025`:** Mark the `.github/workflows/release.yml` clause of `REQ-025` as `SUPERSEDED by ADR-0006 / REQ-032`; the non-root `Dockerfile` and `docker-compose.yml` deliverables of `REQ-025` remain active and verified by `./scripts/qa.sh e2e`.
 
 ## Consequences

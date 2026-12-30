@@ -31,11 +31,12 @@ export interface BlastRadiusReport {
 }
 
 function evaluateQuorumSurvival(input: BlastRadiusInput): boolean {
+  const remainingOnline = input.onlineVotingNodes - input.nodesRemovedByAction;
   if (input.totalVotingNodes <= 1) {
-    return input.nodesRemovedByAction === 0;
+    return input.nodesRemovedByAction === 0 && remainingOnline >= 1;
   }
   const requiredVotes = Math.floor(input.totalVotingNodes / 2) + 1;
-  return input.onlineVotingNodes - input.nodesRemovedByAction >= requiredVotes;
+  return remainingOnline >= requiredVotes;
 }
 
 function computeRemainingRamRatio(input: BlastRadiusInput): number {

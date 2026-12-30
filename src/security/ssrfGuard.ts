@@ -6,7 +6,7 @@ import * as dns from 'node:dns';
 import * as net from 'node:net';
 import { EXIT_GUARDRAIL, ProxmoxSecurityError } from './errors.js';
 import { isIpv6BigIntInRange, parseIpv6ToBigInt } from './ipv6Canonical.js';
-import { hasControlCharacters } from './redactor.js';
+import { hasControlCharacters, redactString } from './redactor.js';
 
 export interface TargetUrlPolicy {
   readonly offlineMode?: boolean;
@@ -154,7 +154,11 @@ function parseRawUrl(rawUrl: string): URL {
   try {
     return new URL(rawUrl);
   } catch {
-    throw new ProxmoxSecurityError('SSRF_BLOCKED', `Invalid target URL: ${rawUrl}`, EXIT_GUARDRAIL);
+    throw new ProxmoxSecurityError(
+      'SSRF_BLOCKED',
+      `Invalid target URL: ${redactString(rawUrl)}`,
+      EXIT_GUARDRAIL
+    );
   }
 }
 
@@ -273,6 +277,26 @@ function assertDestinationAllowed(hostname: string, policy: TargetUrlPolicy): vo
       EXIT_GUARDRAIL
     );
   }
+}
+
+export function validateTargetUrlPreDns(rawUrl: string, policy: TargetUrlPolicy = {}): URL {
+  if (!hasEntries(policy.allowedCidrs)) {
+    return validateTargetUrl(rawUrl, policy);
+  }
+  const preliminary = validateTargetUrl(rawUrl, {
+    offlineMode: Boolean(policy.offlineMode),
+    isExternalFeed: Boolean(policy.isExternalFeed),
+  });
+  const cleanHost = stripHostBrackets(preliminary.hostname);
+  if (net.isIP(cleanHost) !== 0) {
+    return validateTargetUrl(rawUrl, policy);
+  }
+  const hostOnlyPolicy: TargetUrlPolicy = {
+    offlineMode: Boolean(policy.offlineMode),
+    isExternalFeed: Boolean(policy.isExternalFeed),
+    ...(hasEntries(policy.allowedHosts) ? { allowedHosts: policy.allowedHosts! } : {}),
+  };
+  return validateTargetUrl(rawUrl, hostOnlyPolicy);
 }
 
 export function validateTargetUrl(rawUrl: string, policy: TargetUrlPolicy = {}): URL {

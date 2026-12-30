@@ -37,7 +37,7 @@ Instead of raw 200+ tool CRUD wrappers, it provides **29 intention-oriented SRE 
 | **`PVE-ZERO-SSH-01`** | Communicates strictly over HTTPS REST APIs (PVE `:8006`, PBS `:8007`, experimental RO PDM `:8443`, opt-in Semaphore REST API). Zero SSH clients, zero embedded `ansible-core`, zero external databases. |
 | **`PVE-READONLY-DEFAULT-01`** | Boots read-only (`PROXMOX_ALLOW_WRITES=false`). All `6` mutation tools require ALL THREE locks across stdio (`PROXMOX_STDIO_SCOPES`) and HTTP (`ROLE_MAX_SCOPES` intersection): global opt-in + per-target `allow_writes: true` + `proxmox:mutate` / `proxmox:semaphore` scope. |
 | **`PVE-SAFEMODE-MUTATE-01`** | Safe Mode v2 stores HMAC-signed plans (covering `method`, `endpoint`, `bodySha256`, `guest`, `approvePrivilegedLxc`, `principalId`, `domain`, `nonce`) server-side in a bounded single-use `PlanStore` (`<= 256`, `TTL <= 300s`, 3-attempt lockout, post-gate consume). Approval uses out-of-band `stderr` 128-bit Base32 code (`code-only`, sole allowed mode on HTTP) or real MCP `elicitInput` (`elicitation-required`, stdio-only). Protected tags (`prod`/`protected`/`quorum`/`pinned`) block by default; `UPID_TIMEOUT` returns `applied: 'unknown'` without destructive auto-rollback. |
-| **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | Fleet inventory (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`, `<= 10 MiB`, `dev`/`ino`/`uid` anti-TOCTOU) stores only env var names (`token_secret_env`) plus optional `0600` private CA bundle paths (`tls_ca_file` / `SEMAPHORE_TLS_CA_FILE`). SSH keys remain strictly in Semaphore Vault. `41` sensitive key substrings + exact `token` + `11` string regexes scrub all outputs, errors, task logs, and exports. |
+| **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | Fleet inventory (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`, `<= 10 MiB`, `dev`/`ino`/`uid` anti-TOCTOU) stores only env var names (`token_secret_env`) plus optional `0600` private CA bundle paths (`tls_ca_file` / `SEMAPHORE_TLS_CA_FILE`). SSH keys remain strictly in Semaphore Vault. `41` sensitive key substrings + exact `token` + `13` string regexes (+ PEM scanner) scrub all outputs, errors, task logs, and exports. |
 | **`PVE-IAC-DRIFT-AWARE-01`** | Workloads carrying OpenTofu/Terraform tags (`managed-by:opentofu`, `terraform`, `iac`) emit drift warnings and `bpg/proxmox` HCL snippets before direct API mutations. |
 | **`PVE-TOKEN-ECONOMY-01`** | Compact tool surface (`29` tools), `5` scoped profiles, strict per-tool Zod input/output schemas, bounded pagination (`limit <= 100`), streaming byte caps (`readStreamBounded`), and official PVE/PBS `apidoc.js` grounding. |
 
@@ -56,7 +56,7 @@ flowchart LR
         Profiles["5 Toolset Profiles + 29 Strict Zod Schemas + PlanStore v3 (Principal/Domain)"]
         Guard["5-Barrier RO Guard + Safe Mode v2 + 3-Level Firewall Rollback + IaC Drift Check"]
         Net["IPv4/IPv6 SSRF + DNS Pinning + TLS 1.2+ TOFU/Private CA + 5xx Circuit Breaker"]
-        Redact["Recursive Redactor (41+1+11) + Confined 0600 SARIF / Baselines / Async NDJSON Audit"]
+        Redact["Recursive Redactor (41+1+13+PEM) + Confined 0600 SARIF / Baselines / Async NDJSON Audit"]
     end
     Files["Local 0600 Files (Inventory, PROXMOX_BASELINE_DIR Ed25519, XDG Exports)"]
     Audit["Local 0600 NDJSON Audit Sink (O_APPEND|O_NOFOLLOW)"]
@@ -67,7 +67,7 @@ flowchart LR
     IdP["External OIDC IdP (HTTPS JWKS)"]
     Docs["Official PVE/PBS Docs Portal (Air-Gap Bypassable)"]
     NVD["Opt-In NIST NVD v2.0 (Default Disabled)"]
-    NPM["npm Registry (Opt-In doctor --check-update)"]
+    NPM["npm Registry (Opt-In doctor --live)"]
 
     Client -->|"JSON-RPC"| Auth --> Profiles --> Guard --> Net
     Scraper -->|"GET /metrics"| Auth
@@ -80,7 +80,7 @@ flowchart LR
     Auth -.->|"DNS-Pinned JWKS"| IdP
     Net -.->|"Opt-In Docs"| Docs
     Net -.->|"PROXMOX_NVD_ENABLED=true"| NVD
-    Net -.->|"CLI --check-update"| NPM
+    Net -.->|"CLI doctor --live"| NPM
 ```
 
 ---
@@ -90,26 +90,26 @@ flowchart LR
 Enforced by [`.agents/boundaries.json`](../../.agents/boundaries.json), `scripts/verificar-arquitectura.mjs` (`./scripts/qa.sh arch`), and `./scripts/actualizar-grafos-graphify.sh` (`100%` classified, `0` cycles, `0` boundary violations):
 
 ```text
-src/
+src/ (bottom-up dependency order per .agents/boundaries.json)
+├── version.ts     # Single leaf PACKAGE_VERSION source ('3.0.0')
 ├── util/          # Leaf coercion helpers (coerce.ts)
 ├── security/      # errors, redactor, fileGuard, ipv6Canonical, ssrfGuard, externalFetch,
 │                  # jwtVerifier, oidcJwks, rbac, policy, pagination, httpSecurity
 ├── config/        # 0600 fleet inventory parser, tls_ca_file & secret env resolution (inventory.ts)
-├── semaphore/     # Opt-in Semaphore HTTPS REST client with subpath preservation, CIDR/offline & 15m dry-run verification
 ├── services/      # Pure domain engines: diagnostics, cisAudit, cveMatcher (dpkg + NVD v2.0), configDiff (Ed25519),
 │                  # blastRadius, vmwareMigration, remediationExport, complianceExport,
 │                  # docsCatalog, docsSchemaParser, docsGrounding
-├── proxmox/       # collectorEndpoints (46), circuitBreaker, readonlyGuard, restClient,
+├── proxmox/       # collectorEndpoints (47), circuitBreaker, readonlyGuard, restClient,
 │                  # upidPoller, planStore, safeMode, firewallRuleRollback, liveSafeMode,
 │                  # liveCisCollector, liveCollector, provisionValidator, guestProvisioner
-├── mcp/           # toolSchemas (29), toolCatalog, outputEnvelope, liveRoHandlers,
+├── semaphore/     # Opt-in Semaphore HTTPS REST client with subpath preservation, CIDR/offline & 15m dry-run verification
+├── server.ts      # MCP SDK Server factory & invokeToolSafely redacted error boundary
+├── mcp/           # toolSchemas (29), toolCatalog (shared), outputEnvelope (shared), liveRoHandlers,
 │                  # liveMutationHandlers, provisionHandler, wave3Handlers, httpTransport
 ├── runtime/       # securityState, bootstrap (fail-closed env validation, stdio synthetic principal, HTTP code-only lifecycle)
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion), runner
-├── server.ts      # MCP SDK Server factory & invokeToolSafely redacted error boundary
-├── cli.ts         # Thin symlink-safe binary entrypoint & idempotent shutdown wrapper
-├── version.ts     # Single leaf PACKAGE_VERSION source ('3.0.0')
-└── index.ts       # Side-effect-free public ESM package exports
+├── index.ts       # Side-effect-free public ESM package exports
+└── cli.ts         # Thin symlink-safe binary entrypoint & idempotent shutdown wrapper
 ```
 
 ---

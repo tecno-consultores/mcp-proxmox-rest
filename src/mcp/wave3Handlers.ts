@@ -244,6 +244,13 @@ function handlePlanRemediation(
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
   const planInput = resolvePlanInput(args);
   const target = resolveRequiredTarget(ctx, planInput.targetId);
+  if (target.kind === 'pdm') {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      "Safe Mode remediation planning is disabled for read-only 'pdm' targets.",
+      EXIT_GUARDRAIL
+    );
+  }
   const boundInput: SafeModePlanInput = { ...planInput, targetId: target.id };
   const plan = createSignedRemediationPlan(boundInput, deps.planSigningSecret, nowMs);
   const stored = planStore.put(plan, deps.planSigningSecret, nowMs, {
@@ -460,17 +467,33 @@ async function handleApplyPlannedChange(
   });
 }
 
+function parseExplicitSemaphoreMode(mode: unknown): 'check' | 'apply' | undefined {
+  return mode === 'apply' || mode === 'check' ? mode : undefined;
+}
+
+function assertNoSemaphoreModeConflict(
+  dryRun: unknown,
+  explicitMode: 'check' | 'apply' | undefined
+): void {
+  if (dryRun === false && explicitMode === 'check') {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      "Conflicting Semaphore flags: dry_run=false cannot override explicit params.mode='check'.",
+      EXIT_CONFIG
+    );
+  }
+}
+
 function resolveSemaphoreMode(
   args: Record<string, unknown>,
   params: Record<string, unknown>
 ): 'check' | 'apply' {
-  if (args.dry_run === true) {
-    return 'check';
+  const explicitMode = parseExplicitSemaphoreMode(params.mode);
+  assertNoSemaphoreModeConflict(args.dry_run, explicitMode);
+  if (typeof args.dry_run === 'boolean') {
+    return args.dry_run ? 'check' : 'apply';
   }
-  if (args.dry_run === false) {
-    return 'apply';
-  }
-  return params.mode === 'apply' ? 'apply' : 'check';
+  return explicitMode ?? 'check';
 }
 
 function pickDryRunTaskId(

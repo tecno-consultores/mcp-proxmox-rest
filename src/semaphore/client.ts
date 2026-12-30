@@ -8,7 +8,7 @@ import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import { redactString } from '../security/redactor.js';
 import {
   assertTargetDnsAllowed,
-  validateTargetUrl,
+  validateTargetUrlPreDns,
   type TargetDnsLookupFn,
   type TargetUrlPolicy,
 } from '../security/ssrfGuard.js';
@@ -178,21 +178,6 @@ function assertValidDryRunTaskId(dryRunTaskId: number): void {
   }
 }
 
-function hasNonEmptyStrings(values?: readonly string[]): values is readonly string[] {
-  return values !== undefined && values.length > 0;
-}
-
-function buildSyncSemaphorePolicy(urlPolicy?: TargetUrlPolicy): TargetUrlPolicy | undefined {
-  if (urlPolicy === undefined || !hasNonEmptyStrings(urlPolicy.allowedCidrs)) {
-    return urlPolicy;
-  }
-  return {
-    offlineMode: Boolean(urlPolicy.offlineMode),
-    isExternalFeed: Boolean(urlPolicy.isExternalFeed),
-    ...(hasNonEmptyStrings(urlPolicy.allowedHosts) ? { allowedHosts: urlPolicy.allowedHosts } : {}),
-  };
-}
-
 export class SemaphoreRestClient {
   private readonly baseUrl: string;
   private readonly parsedUrl: URL;
@@ -211,7 +196,7 @@ export class SemaphoreRestClient {
   private readonly inFlightDryRunTasks = new Set<number>();
 
   public constructor(config: SemaphoreClientConfig) {
-    const parsed = validateTargetUrl(config.baseUrl, buildSyncSemaphorePolicy(config.urlPolicy));
+    const parsed = validateTargetUrlPreDns(config.baseUrl, config.urlPolicy);
     this.baseUrl = `${parsed.origin}${stripTrailingSlashes(parsed.pathname)}`;
     this.parsedUrl = parsed;
     this.urlPolicy = config.urlPolicy;

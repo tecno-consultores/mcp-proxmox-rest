@@ -51,7 +51,8 @@ Bare non-TTY invocation (`npx -y @sinfallas/mcp-proxmox-rest`) and explicit `ser
 cp .env.example .env && chmod 0600 .env
 mkdir -p config && touch config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 
-# fileGuard enforces strict 0600 ownership (note /config is mounted read-only):
+# Configure HTTP auth in .env (e.g. PROXMOX_HTTP_TOKEN >= 32 chars, RBAC YAML, PEM JWT, or OIDC JWKS)
+# and fileGuard 0600 ownership (/config is mounted read-only):
 # Generate template on host via stdout, then either chown 10001:10001 config/proxmox.yaml
 # OR set PROXMOX_UID=$(id -u) and PROXMOX_GID=$(id -g) in .env.
 docker compose run --rm mcp-proxmox-rest init-inventory > config/proxmox.yaml && chmod 0600 config/proxmox.yaml
@@ -88,7 +89,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `PROXMOX_JWT_ISSUER` | *(none)* | Expected JWT `iss` claim (required with PEM or OIDC JWKS auth). |
 | `PROXMOX_JWT_AUDIENCE` | *(none)* | Expected JWT `aud` claim (required with PEM or OIDC JWKS auth). |
 | `PROXMOX_JWT_ALG` | *(auto)* | Optional pinned JWT algorithm (`ES256` or `RS256`). |
-| `PROXMOX_HTTP_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Fail-closed HTTP `Host` header allowlist (port-normalized). |
+| `PROXMOX_HTTP_ALLOWED_HOSTS` | `127.0.0.1,localhost,[::1]` | Fail-closed HTTP `Host` and `Origin` allowlist (bare portless hostnames, port-normalized). |
 | `PROXMOX_HTTP_ALLOWED_CIDRS` | *(none)* | Optional IPv4/IPv6 client source CIDR allowlist. |
 | `PROXMOX_HTTP_TRUSTED_PROXIES` | *(none)* | Optional IPv4/IPv6 reverse-proxy CIDR allowlist authorizing `X-Forwarded-For` parsing. |
 | `PROXMOX_HTTP_PUBLIC_ORIGIN` | *(derived)* | Explicit public origin (e.g. `https://mcp-proxmox.internal`) for RFC 9728 metadata & HTTPS-only HSTS. |
@@ -111,7 +112,7 @@ mcp-proxmox-rest doctor [--live] [--offline]
 mcp-proxmox-rest init-inventory [--output <path>] [--force]
 mcp-proxmox-rest install-skill [--dir <path>]
 mcp-proxmox-rest mcp-config | print-config
-mcp-proxmox-rest export-compliance [--output-dir <dir>] [--offline-baseline]
+mcp-proxmox-rest export-compliance --output-dir <dir> [--target <id>] [--offline-baseline]
 mcp-proxmox-rest completion <bash|zsh|fish>
 mcp-proxmox-rest upgrade | uninstall
 ```

@@ -51,7 +51,8 @@ La ejecución sin argumentos y sin TTY (`npx -y @sinfallas/mcp-proxmox-rest`) o 
 cp .env.example .env && chmod 0600 .env
 mkdir -p config && touch config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 
-# fileGuard exige propiedad estricta 0600 (/config se monta en solo lectura):
+# Configura la autenticación HTTP en .env (ej. PROXMOX_HTTP_TOKEN >= 32 caracteres, YAML RBAC, JWT PEM u OIDC JWKS)
+# y la propiedad estricta 0600 de fileGuard (/config se monta en solo lectura):
 # Genera la plantilla en el host vía stdout y luego ejecuta chown 10001:10001 config/proxmox.yaml
 # O define PROXMOX_UID=$(id -u) y PROXMOX_GID=$(id -g) en .env.
 docker compose run --rm mcp-proxmox-rest init-inventory > config/proxmox.yaml && chmod 0600 config/proxmox.yaml
@@ -88,7 +89,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `PROXMOX_JWT_ISSUER` | *(ninguno)* | Claim `iss` esperado (obligatorio con PEM o OIDC JWKS). |
 | `PROXMOX_JWT_AUDIENCE` | *(ninguno)* | Claim `aud` esperado (obligatorio con PEM o OIDC JWKS). |
 | `PROXMOX_JWT_ALG` | *(auto)* | Algoritmo JWT fijado opcional (`ES256` o `RS256`). |
-| `PROXMOX_HTTP_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Lista blanca fail-closed de cabecera HTTP `Host` (normalizada sin puerto). |
+| `PROXMOX_HTTP_ALLOWED_HOSTS` | `127.0.0.1,localhost,[::1]` | Lista blanca fail-closed de cabeceras HTTP `Host` y `Origin` (nombres de host sin puerto, normalizados). |
 | `PROXMOX_HTTP_ALLOWED_CIDRS` | *(ninguno)* | Lista blanca opcional de CIDRs IPv4/IPv6 de clientes HTTP. |
 | `PROXMOX_HTTP_TRUSTED_PROXIES` | *(ninguno)* | Lista blanca opcional de CIDRs de proxies confiables para leer `X-Forwarded-For`. |
 | `PROXMOX_HTTP_PUBLIC_ORIGIN` | *(derivado)* | Origen público explícito (ej. `https://mcp-proxmox.internal`) para metadatos RFC 9728 y HSTS solo HTTPS. |
@@ -111,7 +112,7 @@ mcp-proxmox-rest doctor [--live] [--offline]
 mcp-proxmox-rest init-inventory [--output <path>] [--force]
 mcp-proxmox-rest install-skill [--dir <path>]
 mcp-proxmox-rest mcp-config | print-config
-mcp-proxmox-rest export-compliance [--output-dir <dir>] [--offline-baseline]
+mcp-proxmox-rest export-compliance --output-dir <dir> [--target <id>] [--offline-baseline]
 mcp-proxmox-rest completion <bash|zsh|fish>
 mcp-proxmox-rest upgrade | uninstall
 ```
@@ -131,7 +132,7 @@ mcp-proxmox-rest upgrade | uninstall
 
 Consulta la tabla detallada de perfiles, scopes y contratos en [README.md](README.md#29-tool-catalog-23-roplanexport--6-opt-in-mutations) y [docs/architecture/mcp-proxmox-rest-architecture.es.md](docs/architecture/mcp-proxmox-rest-architecture.es.md):
 
-- **23 herramientas RO / Planificación / Exportación / Documentación:** descubrimiento multi-clúster (`proxmox_list_targets`), salud y diagnóstico 360 (`proxmox_get_cluster_health`, `proxmox_inspect_storage_and_ceph`, `proxmox_inspect_workloads`, `proxmox_inspect_network_and_firewall`, `proxmox_inspect_ha_and_replication`, `proxmox_run_360_diagnostics`, `proxmox_query_readonly`, `proxmox_get_task_logs`), respaldo PBS (`proxmox_inspect_pbs_datastores`, `proxmox_audit_backup_coverage`, `proxmox_inspect_snapshots_and_orphans`), seguridad y cumplimiento (`proxmox_run_cis_audit`, `proxmox_check_fleet_cves`, `proxmox_diff_config`, `proxmox_export_compliance_sarif`), gobernanza y migración (`proxmox_evaluate_change_blast_radius`, `proxmox_audit_vmware_migration`, `proxmox_plan_remediation`, `proxmox_export_remediation_bundle`, `proxmox_semaphore_list_templates`) y documentación oficial (`proxmox_search_docs`, `proxmox_get_doc_topic`).
+- **23 herramientas RO / Planificación / Exportación / Documentación:** (`22` activas por defecto bajo `proxmox:read,proxmox:audit` + `proxmox_plan_remediation` que exige scope `proxmox:mutate`): descubrimiento multi-clúster (`proxmox_list_targets`), salud y diagnóstico 360 (`proxmox_get_cluster_health`, `proxmox_inspect_storage_and_ceph`, `proxmox_inspect_workloads`, `proxmox_inspect_network_and_firewall`, `proxmox_inspect_ha_and_replication`, `proxmox_run_360_diagnostics`, `proxmox_query_readonly`, `proxmox_get_task_logs`), respaldo PBS (`proxmox_inspect_pbs_datastores`, `proxmox_audit_backup_coverage`, `proxmox_inspect_snapshots_and_orphans`), seguridad y cumplimiento (`proxmox_run_cis_audit`, `proxmox_check_fleet_cves`, `proxmox_diff_config`, `proxmox_export_compliance_sarif`), gobernanza y migración (`proxmox_evaluate_change_blast_radius`, `proxmox_audit_vmware_migration`, `proxmox_plan_remediation` [`proxmox:mutate`], `proxmox_export_remediation_bundle`, `proxmox_semaphore_list_templates`) y documentación oficial (`proxmox_search_docs`, `proxmox_get_doc_topic`).
 - **6 herramientas de acción fail-closed (triple candado):** `proxmox_apply_planned_change`, `proxmox_manage_snapshot`, `proxmox_trigger_backup_or_verify`, `proxmox_live_migrate_workload`, `proxmox_provision_guest` (`proxmox:mutate`) y `proxmox_semaphore_run_template` (`proxmox:semaphore`).
 
 > **Nota sobre PDM (`kind: 'pdm'`):** El descubrimiento en solo lectura de Proxmox Datacenter Manager (`:8443`, `PDMAPIToken`) es **experimental** y rechaza en modo fail-closed cualquier intento de escritura.

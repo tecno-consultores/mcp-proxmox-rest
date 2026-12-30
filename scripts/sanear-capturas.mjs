@@ -191,9 +191,20 @@ function sanitizeValue(ctx, value, keyName = '') {
   }
   if (typeof value === 'object') {
     const out = {};
+    const isPbsDatastoreListEntry =
+      typeof value.name === 'string' &&
+      value.type === undefined &&
+      (typeof value.path === 'string' ||
+        typeof value.store === 'string' ||
+        typeof value.comment === 'string');
     for (const [k, v] of Object.entries(value)) {
       if (k === 'name' && (value.type === 'node' || value.type === 'cluster')) {
         out[k] = value.type === 'cluster' ? 'pve-lab-cluster' : mapNode(ctx, String(v));
+      } else if (k === 'name' && isPbsDatastoreListEntry) {
+        out[k] = mapStore(ctx, String(v));
+      } else if (k === 'path' && isPbsDatastoreListEntry && typeof v === 'string') {
+        const mapped = mapStore(ctx, String(value.name));
+        out[k] = `/mnt/datastore/${mapped}`;
       } else {
         out[k] = sanitizeValue(ctx, v, k);
       }
@@ -210,6 +221,11 @@ function isPrivateOrSyntheticIpv4(ip) {
   const parts = ip.split('.').map(Number);
   const [a, b] = parts;
   return a === 10 && b === 200;
+}
+
+function isSyntheticIpv6(ip) {
+  const lower = ip.toLowerCase();
+  return lower === '::1' || lower === '::' || lower.startsWith('fd00:db8::');
 }
 
 export function assertNoSensitiveLeaks(serialized, label) {
@@ -229,6 +245,16 @@ export function assertNoSensitiveLeaks(serialized, label) {
     if (!isPrivateOrSyntheticIpv4(match[0])) {
       throw new Error(
         `Sanitization fail-closed: non-synthetic IPv4 '${match[0]}' remained in ${label}.`
+      );
+    }
+  }
+  for (const match of serialized.matchAll(IPV6_RE)) {
+    if (/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(match[0])) {
+      continue;
+    }
+    if (!isSyntheticIpv6(match[0])) {
+      throw new Error(
+        `Sanitization fail-closed: non-synthetic IPv6 '${match[0]}' remained in ${label}.`
       );
     }
   }

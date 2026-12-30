@@ -91,7 +91,7 @@
       "unique-id": "npm-registry",
       "node-type": "system",
       "name": "Public npm Registry (CLI Version Check)",
-      "description": "Opt-in read-only HTTPS lookup against registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest used by CLI check-update/upgrade via safeExternalFetch and strictly blocked when PROXMOX_OFFLINE=true."
+      "description": "Opt-in read-only HTTPS lookup against registry.npmjs.org/@sinfallas/mcp-proxmox-rest/latest used by CLI doctor --live via safeExternalFetch and strictly blocked when PROXMOX_OFFLINE=true."
     }
   ],
   "relationships": [
@@ -226,7 +226,7 @@
           "config": {
             "control-id": "QA-11X-SEC-10",
             "name": "Zero Cleartext Secrets and Split-Credential Isolation",
-            "description": "Inventory stores only env variable names (token_secret_env); SSH keys remain exclusively in Semaphore Vault; 41 sensitive key substrings + exact 'token' + 11 string regex rules scrub tokens, tickets, bare JWTs, PEMs, and cookies."
+            "description": "Inventory stores only env variable names (token_secret_env); SSH keys remain exclusively in Semaphore Vault; 41 sensitive key substrings + exact 'token' + 13 string regex rules (+ PEM scanner) scrub tokens, tickets, bare JWTs, PEMs, and cookies."
           }
         }
       ],
@@ -236,15 +236,11 @@
         "ndjson-audit-sink",
         "semaphore-control-plane"
       ],
-      "relationships": [
-        "rel-mcp-to-local-files",
-        "rel-mcp-to-audit-sink",
-        "rel-mcp-to-semaphore"
-      ]
+      "relationships": ["rel-mcp-to-local-files", "rel-mcp-to-audit-sink", "rel-mcp-to-semaphore"]
     },
     "fail-closed-readonly-and-safe-mode": {
       "enabled": true,
-      "description": "Enforce read-only default (23/29 tools) and fail-closed triple-lock Safe Mode v2 mutations with server-side PlanStore, out-of-band stderr approval code or real MCP elicitInput, signed guest target, protected-tag lock, IaC drift guard, pre-change snapshot/config backup, post-fix verification, and no-rollback on UPID_TIMEOUT/UPID_POLL_ERROR.",
+      "description": "Enforce read-only default (22/29 default RO tools; 23 non-mutation incl. proxmox_plan_remediation requiring proxmox:mutate) and fail-closed triple-lock Safe Mode v2 mutations with server-side PlanStore, out-of-band stderr approval code or real MCP elicitInput, signed guest target, protected-tag lock, IaC drift guard, pre-change snapshot/config backup, post-fix verification, and no-rollback on UPID_TIMEOUT/UPID_POLL_ERROR.",
       "requirements": [
         {
           "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
@@ -261,11 +257,7 @@
         "proxmox-backup-server",
         "proxmox-pdm"
       ],
-      "relationships": [
-        "rel-mcp-to-pve",
-        "rel-mcp-to-pbs",
-        "rel-mcp-to-pdm"
-      ]
+      "relationships": ["rel-mcp-to-pve", "rel-mcp-to-pbs", "rel-mcp-to-pdm"]
     },
     "transport-rbac-and-ssrf-boundary": {
       "enabled": true,

@@ -164,10 +164,10 @@ function assertCleanInput(raw: string): void {
 
 function assertNoTraversal(pathname: string): void {
   const decoded = decodeUpToThreeTimes(pathname).normalize('NFKC');
-  if (decoded.includes('\\') || hasControlCharacters(decoded)) {
+  if (decoded.includes('\\') || decoded.includes('%') || hasControlCharacters(decoded)) {
     throw new ProxmoxSecurityError(
       'SSRF_BLOCKED',
-      'External URL path contains forbidden characters.',
+      'External URL path contains forbidden characters (control or residual percent-encoding).',
       EXIT_GUARDRAIL
     );
   }

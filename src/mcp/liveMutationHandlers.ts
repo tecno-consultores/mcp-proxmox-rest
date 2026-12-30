@@ -198,6 +198,20 @@ async function executeSnapshotAction(
   });
 }
 
+function assertTargetKindForMutation(
+  target: FleetTarget,
+  expected: 'pve' | 'pbs',
+  operation: string
+): void {
+  if (target.kind !== expected) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Operation '${operation}' requires target kind '${expected}'; target '${target.id}' is '${target.kind}'.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 async function handleManageSnapshot(
   args: Record<string, unknown>,
   ctx: ProxmoxServerContext,
@@ -205,6 +219,7 @@ async function handleManageSnapshot(
 ): Promise<ToolOutputEnvelope> {
   const isDryRun = args.dry_run !== false;
   const target = resolveMutationTarget(args, ctx, isDryRun);
+  assertTargetKindForMutation(target, 'pve', 'proxmox_manage_snapshot');
   const params = asParams(args);
   const spec: SnapshotSpec = {
     action: asString(params.action, 'create'),
@@ -274,6 +289,11 @@ async function handleTriggerBackupOrVerify(
   const isDryRun = args.dry_run !== false;
   const target = resolveMutationTarget(args, ctx, isDryRun);
   const spec = resolveBackupJobSpec(asParams(args));
+  assertTargetKindForMutation(
+    target,
+    spec.mode === 'pbs_verify' ? 'pbs' : 'pve',
+    `proxmox_trigger_backup_or_verify(${spec.mode})`
+  );
   if (isDryRun) {
     return okEnvelope(
       'proxmox_trigger_backup_or_verify',
@@ -418,7 +438,7 @@ async function assertAuthoritativeBlastRadius(
     deps,
     check.loc.target,
     check.loc.node,
-    !check.isDryRun && callerBlast === undefined
+    !check.isDryRun
   );
   const base = selectEffectiveBlastBase(liveBase, callerBlast);
   const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(check.cfg, base));
@@ -440,6 +460,7 @@ async function handleLiveMigrateWorkload(
 ): Promise<ToolOutputEnvelope> {
   const isDryRun = args.dry_run !== false;
   const target = resolveMutationTarget(args, ctx, isDryRun);
+  assertTargetKindForMutation(target, 'pve', 'proxmox_live_migrate_workload');
   const params = asParams(args);
   const node = assertRequiredString(params.node, 'node');
   const targetNode = assertRequiredString(params.target_node, 'target_node');

@@ -37,7 +37,7 @@ En lugar de wrappers CRUD masivos de 200+ herramientas, ofrece **29 herramientas
 | **`PVE-ZERO-SSH-01`** | Comunicación estrictamente por APIs HTTPS REST (PVE `:8006`, PBS `:8007`, PDM experimental RO `:8443`, API REST opt-in Semaphore). Cero clientes SSH, cero `ansible-core` embebido, cero BD externa. |
 | **`PVE-READONLY-DEFAULT-01`** | Arranque en solo lectura (`PROXMOX_ALLOW_WRITES=false`). Las `6` herramientas de mutación requieren los TRES candados en stdio (`PROXMOX_STDIO_SCOPES`) y HTTP (intersección `ROLE_MAX_SCOPES`): opt-in global + `allow_writes: true` por objetivo + scope `proxmox:mutate` / `proxmox:semaphore`. |
 | **`PVE-SAFEMODE-MUTATE-01`** | Safe Mode v2 guarda planes firmados HMAC (`method`, `endpoint`, `bodySha256`, `guest`, `approvePrivilegedLxc`, `principalId`, `domain`, `nonce`) en servidor dentro de `PlanStore` (`<= 256`, `TTL <= 300s`, bloqueo tras 3 fallos, consumo post-compuertas). Aprobación por código Base32 de 128 bits fuera de banda en `stderr` (`code-only`, único modo permitido en HTTP) o `elicitInput` MCP real (`elicitation-required`, solo stdio). Etiquetas protegidas bloquean por defecto; `UPID_TIMEOUT` devuelve `applied: 'unknown'` sin rollback destructivo automático. |
-| **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | El inventario (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`, `<= 10 MiB`, anti-TOCTOU `dev`/`ino`/`uid`) guarda solo nombres de variable (`token_secret_env`) y rutas opcionales `0600` de CA privada (`tls_ca_file` / `SEMAPHORE_TLS_CA_FILE`). Las claves SSH permanecen en Semaphore Vault. `41` subcadenas de claves sensibles + clave exacta `token` + `11` regex limpian todas las salidas, errores, logs y exportaciones. |
+| **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | El inventario (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`, `<= 10 MiB`, anti-TOCTOU `dev`/`ino`/`uid`) guarda solo nombres de variable (`token_secret_env`) y rutas opcionales `0600` de CA privada (`tls_ca_file` / `SEMAPHORE_TLS_CA_FILE`). Las claves SSH permanecen en Semaphore Vault. `41` subcadenas de claves sensibles + clave exacta `token` + `13` regex (+ escáner PEM) limpian todas las salidas, errores, logs y exportaciones. |
 | **`PVE-IAC-DRIFT-AWARE-01`** | Las cargas con etiquetas OpenTofu/Terraform (`managed-by:opentofu`, `terraform`, `iac`) generan advertencias de deriva y snippets HCL `bpg/proxmox` antes de mutar vía API. |
 | **`PVE-TOKEN-ECONOMY-01`** | Superficie compacta (`29` herramientas), `5` perfiles acotados, esquemas Zod estrictos por herramienta, paginación `limit <= 100`, topes de streaming (`readStreamBounded`) y documentación oficial PVE/PBS `apidoc.js`. |
 
@@ -56,7 +56,7 @@ flowchart LR
         Profiles["5 Perfiles + 29 Esquemas Zod Estrictos + PlanStore v3 (Principal/Dominio)"]
         Guard["Guardia RO 5 Barreras + Safe Mode v2 + Rollback Firewall 3 Niveles + Chequeo IaC"]
         Net["SSRF IPv4/IPv6 + Pinning DNS + TLS 1.2+ TOFU/CA Privada + Circuit Breaker 5xx"]
-        Redact["Redactor Recursivo (41+1+11) + SARIF 0600 Confinado / Baselines / Auditoría NDJSON"]
+        Redact["Redactor Recursivo (41+1+13+PEM) + SARIF 0600 Confinado / Baselines / Auditoría NDJSON"]
     end
     Files["Archivos Locales 0600 (Inventario, PROXMOX_BASELINE_DIR Ed25519, Exportaciones XDG)"]
     Audit["Sumidero Auditoría NDJSON 0600 (O_APPEND|O_NOFOLLOW)"]
@@ -67,7 +67,7 @@ flowchart LR
     IdP["IdP OIDC Externo (HTTPS JWKS)"]
     Docs["Portal Oficial Docs PVE/PBS (Bypass Air-Gap)"]
     NVD["NIST NVD v2.0 Opt-In (Desactivado por Defecto)"]
-    NPM["Registro npm (Opt-In doctor --check-update)"]
+    NPM["Registro npm (Opt-In doctor --live)"]
 
     Client -->|"JSON-RPC"| Auth --> Profiles --> Guard --> Net
     Scraper -->|"GET /metrics"| Auth
@@ -80,7 +80,7 @@ flowchart LR
     Auth -.->|"JWKS DNS Fijado"| IdP
     Net -.->|"Docs Opt-In"| Docs
     Net -.->|"PROXMOX_NVD_ENABLED=true"| NVD
-    Net -.->|"CLI --check-update"| NPM
+    Net -.->|"CLI doctor --live"| NPM
 ```
 
 ---
@@ -90,26 +90,26 @@ flowchart LR
 Verificada por [`.agents/boundaries.json`](../../.agents/boundaries.json), `scripts/verificar-arquitectura.mjs` (`./scripts/qa.sh arch`) y `./scripts/actualizar-grafos-graphify.sh` (`100%` clasificado, `0` ciclos, `0` violaciones de frontera):
 
 ```text
-src/
+src/ (orden de dependencias de abajo hacia arriba según .agents/boundaries.json)
+├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.0.0')
 ├── util/          # Coerción hoja (coerce.ts)
 ├── security/      # errors, redactor, fileGuard, ipv6Canonical, ssrfGuard, externalFetch,
 │                  # jwtVerifier, oidcJwks, rbac, policy, pagination, httpSecurity
 ├── config/        # Parser inventario 0600, tls_ca_file y resolución de secretos por env (inventory.ts)
-├── semaphore/     # Cliente HTTPS REST Semaphore opt-in con subpaths, CIDR/offline y dry-run 15m un solo uso
 ├── services/      # Motores de dominio puros: diagnostics, cisAudit, cveMatcher (dpkg + NVD v2.0), configDiff (Ed25519),
 │                  # blastRadius, vmwareMigration, remediationExport, complianceExport,
 │                  # docsCatalog, docsSchemaParser, docsGrounding
-├── proxmox/       # collectorEndpoints (46), circuitBreaker, readonlyGuard, restClient,
+├── proxmox/       # collectorEndpoints (47), circuitBreaker, readonlyGuard, restClient,
 │                  # upidPoller, planStore, safeMode, firewallRuleRollback, liveSafeMode,
 │                  # liveCisCollector, liveCollector, provisionValidator, guestProvisioner
-├── mcp/           # toolSchemas (29), toolCatalog, outputEnvelope, liveRoHandlers,
+├── semaphore/     # Cliente HTTPS REST Semaphore opt-in con subpaths, CIDR/offline y dry-run 15m un solo uso
+├── server.ts      # Fábrica MCP SDK y envoltura de errores redactada invokeToolSafely
+├── mcp/           # toolSchemas (29), toolCatalog (compartido), outputEnvelope (compartido), liveRoHandlers,
 │                  # liveMutationHandlers, provisionHandler, wave3Handlers, httpTransport
 ├── runtime/       # securityState, bootstrap (validación fail-closed, principal stdio, ciclo HTTP code-only)
 ├── cli/           # commands (doctor, init-inventory, install-skill, mcp-config, export-compliance, completion), runner
-├── server.ts      # Fábrica MCP SDK y envoltura de errores redactada invokeToolSafely
-├── cli.ts         # Entrypoint binario delgado seguro ante symlinks y apagado idempotente
-├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.0.0')
-└── index.ts       # Exports públicos ESM sin efectos secundarios al importar
+├── index.ts       # Exports públicos ESM sin efectos secundarios al importar
+└── cli.ts         # Entrypoint binario delgado seguro ante symlinks y apagado idempotente
 ```
 
 ---

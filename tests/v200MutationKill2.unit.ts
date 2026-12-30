@@ -295,9 +295,18 @@ describe('v2.0.0 Mutation Kill Pass 2 — Fast In-Memory Core (RO, Mutations, Wa
     );
     expect(snapNull.data).toMatchObject({ executed: true, upid: null });
 
+    const pbsTarget: FleetTarget = { ...makeTarget(), id: 'pbs-mk2', kind: 'pbs', port: 8007 };
+    const pbsCtx: ProxmoxServerContext = {
+      ...ctx,
+      inventory: { targets: [makeTarget(), pbsTarget] },
+    };
     const pbsVerify = await handlers.proxmox_trigger_backup_or_verify!(
-      { dry_run: false, params: { mode: 'pbs_verify', datastore: 'store-a' } },
-      ctx
+      {
+        target_id: 'pbs-mk2',
+        dry_run: false,
+        params: { mode: 'pbs_verify', datastore: 'store-a' },
+      },
+      pbsCtx
     );
     expect(pbsVerify.data).toEqual({
       executed: true,

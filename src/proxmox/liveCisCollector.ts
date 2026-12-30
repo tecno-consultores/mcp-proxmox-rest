@@ -543,17 +543,40 @@ function hasOrphanDisks(diskResults: readonly SafeGetResult[]): boolean {
     });
 }
 
-function evaluateStorageDirectives(
+function isStorageSnapshotTelemetryComplete(
+  guestSnapshots: readonly SafeGetResult[],
+  disks: readonly SafeGetResult[]
+): boolean {
+  return guestSnapshots.every((r) => r.ok) && disks.every((r) => r.ok);
+}
+
+function evaluateStorageSnapshotsDirective(
   checks: Map<string, boolean>,
-  res: Readonly<Record<string, SafeGetResult>>,
-  nodeBundle: PerNodeAuditBundle,
-  extras: {
+  input: {
+    readonly resourcesRes: SafeGetResult;
+    readonly nodeBundle: PerNodeAuditBundle;
     readonly guestProbes: GuestProbesResult;
     readonly nowMs: number;
-    readonly naList: string[];
   }
 ): void {
-  evaluateCephDirective(checks, nodeBundle.ceph, extras.naList);
+  if (
+    !input.resourcesRes.ok ||
+    !isStorageSnapshotTelemetryComplete(input.guestProbes.guestSnapshots, input.nodeBundle.disks)
+  ) {
+    return;
+  }
+  setCheck(checks, 'PVE-STOR-05', input.resourcesRes, (p) => {
+    const noLocks = unwrapArray(p).every((r) => toStr(r.lock) === '');
+    const noStaleSnaps = !hasStaleGuestSnapshot(input.guestProbes.guestSnapshots, input.nowMs);
+    const noOrphans = !hasOrphanDisks(input.nodeBundle.disks);
+    return noLocks && noStaleSnaps && noOrphans;
+  });
+}
+
+function evaluateNodeDiskDirectives(
+  checks: Map<string, boolean>,
+  nodeBundle: PerNodeAuditBundle
+): void {
   const okZfs = nodeBundle.zfs.filter((r) => r.ok);
   if (okZfs.length > 0 && okZfs.length === nodeBundle.zfs.length) {
     checks.set(
@@ -574,16 +597,30 @@ function evaluateStorageDirectives(
       )
     );
   }
+}
+
+function evaluateStorageDirectives(
+  checks: Map<string, boolean>,
+  res: Readonly<Record<string, SafeGetResult>>,
+  nodeBundle: PerNodeAuditBundle,
+  extras: {
+    readonly guestProbes: GuestProbesResult;
+    readonly nowMs: number;
+    readonly naList: string[];
+  }
+): void {
+  evaluateCephDirective(checks, nodeBundle.ceph, extras.naList);
+  evaluateNodeDiskDirectives(checks, nodeBundle);
   setCheck(checks, 'PVE-STOR-04', res.resources!, (p) =>
     unwrapArray(p)
       .filter((r) => r.type === 'storage')
       .every((s) => toNum(s.disk, 0) / Math.max(1, toNum(s.maxdisk, 1)) < 0.85)
   );
-  setCheck(checks, 'PVE-STOR-05', res.resources!, (p) => {
-    const noLocks = unwrapArray(p).every((r) => toStr(r.lock) === '');
-    const noStaleSnaps = !hasStaleGuestSnapshot(extras.guestProbes.guestSnapshots, extras.nowMs);
-    const noOrphans = !hasOrphanDisks(nodeBundle.disks);
-    return noLocks && noStaleSnaps && noOrphans;
+  evaluateStorageSnapshotsDirective(checks, {
+    resourcesRes: res.resources!,
+    nodeBundle,
+    guestProbes: extras.guestProbes,
+    nowMs: extras.nowMs,
   });
   setCheck(checks, 'PBS-BAK-01', res.notBackedUp!, (p) => unwrapArray(p).length === 0);
 }
@@ -603,6 +640,7 @@ function recordPveIssues(
     ['opts', 'cluster_options'],
     ['notif', 'cluster_options'],
     ['cluster', 'cluster_status'],
+    ['nodes', 'cluster_nodes'],
     ['ha', 'ha_status'],
     ['clusterNodes', 'cluster_network'],
     ['resources', 'workloads_lxc'],
@@ -619,6 +657,7 @@ function recordPveIssues(
   recordListIssues(nodeBundle.ceph, 'storage_ceph', sets);
   recordListIssues(nodeBundle.zfs, 'storage_zfs', sets);
   recordListIssues(nodeBundle.disks, 'storage_smart', sets);
+  recordListIssues(nodeBundle.disks, 'storage_snapshots', sets);
 }
 
 function buildSamplingMetadata(

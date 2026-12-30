@@ -455,6 +455,19 @@ async function collectPveNodeBridges(
   return batches.flat();
 }
 
+async function collectPveNodeDisks(
+  client: ProxmoxRestClient,
+  onlineNodes: readonly NodeTelemetry[]
+): Promise<readonly DiskStatus[]> {
+  const batches = await Promise.all(
+    onlineNodes.map(async (n) => {
+      const res = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(n.node));
+      return unwrapDataArray(res.payload).map(mapDiskStatus);
+    })
+  );
+  return batches.flat();
+}
+
 async function collectPveNodeExtras(
   client: ProxmoxRestClient,
   nodes: readonly NodeTelemetry[]
@@ -463,18 +476,21 @@ async function collectPveNodeExtras(
   readonly bridges: readonly NetworkBridgeSummary[];
   readonly cephHealth?: 'HEALTH_OK' | 'HEALTH_WARN' | 'HEALTH_ERR';
 }> {
-  const onlineNode = nodes.find((n) => n.online && n.node !== 'unknown');
-  if (onlineNode === undefined) {
+  const onlineNodes = nodes
+    .filter((n) => n.online && n.node !== 'unknown')
+    .slice(0, MAX_NETWORK_NODE_PROBES);
+  const firstOnline = onlineNodes[0];
+  if (firstOnline === undefined) {
     return { disks: [], bridges: [] };
   }
-  const [disksRes, cephRes, bridges] = await Promise.all([
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeDisksList(onlineNode.node)),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(onlineNode.node)),
+  const [disks, cephRes, bridges] = await Promise.all([
+    collectPveNodeDisks(client, onlineNodes),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(firstOnline.node)),
     collectPveNodeBridges(client, nodes),
   ]);
   const cephHealth = cephRes.ok ? extractCephHealth(cephRes.payload) : undefined;
   return {
-    disks: unwrapDataArray(disksRes.payload).map(mapDiskStatus),
+    disks,
     bridges,
     ...(cephHealth !== undefined ? { cephHealth } : {}),
   };
@@ -514,20 +530,29 @@ async function resolveClusterNodesAndTasks(
   };
 }
 
+async function fetchClusterScopeProbes(
+  client: ProxmoxRestClient,
+  opts: { readonly includeCertsAndTasks: boolean }
+): Promise<readonly [SafeGetResult, SafeGetResult, SafeGetResult]> {
+  return Promise.all([
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterStatus),
+    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
+    opts.includeCertsAndTasks
+      ? safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks)
+      : Promise.resolve(EMPTY_OK_PROBE),
+  ]);
+}
+
 async function collectPveClusterScope(
   client: ProxmoxRestClient,
   nowMs: number,
   includeCertsAndTasks: boolean,
   includeCeph = false
 ): Promise<FleetDiagnosticInput> {
-  const [clusterRes, nodesRes, tasksRes] = await Promise.all([
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterStatus),
-    safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
-    includeCertsAndTasks
-      ? safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks)
-      : Promise.resolve(EMPTY_OK_PROBE),
-  ]);
-  assertAnyProbeSucceeded([clusterRes, nodesRes], client.getTarget().id);
+  const [clusterRes, nodesRes, tasksRes] = await fetchClusterScopeProbes(client, {
+    includeCertsAndTasks,
+  });
+  assertAnyProbeSucceeded(includeCeph ? [nodesRes] : [clusterRes, nodesRes], client.getTarget().id);
   const { nodes, failedTaskCount } = await resolveClusterNodesAndTasks(
     client,
     unwrapDataArray(nodesRes.payload),
@@ -804,26 +829,53 @@ interface ParsedPbsSnapshot {
   readonly record: BackupRecord;
 }
 
-function parsePbsSnapshotEntry(
-  raw: Record<string, unknown>,
-  nowMs: number
-): ParsedPbsSnapshot | null {
-  const vmid = Number.parseInt(toString(raw['backup-id']), 10);
-  if (!Number.isInteger(vmid) || vmid <= 0) {
+const STRICT_VMID_RE = /^\d+$/;
+const GUEST_BACKUP_TYPES: ReadonlySet<string> = new Set(['vm', 'ct']);
+
+function isSupportedGuestBackupType(rawType: string): boolean {
+  return rawType === '' || GUEST_BACKUP_TYPES.has(rawType);
+}
+
+function parsePbsBackupVmid(raw: Record<string, unknown>): number | null {
+  const backupType = toString(raw['backup-type']).trim().toLowerCase();
+  const rawId = toString(raw['backup-id']).trim();
+  if (!isSupportedGuestBackupType(backupType) || !STRICT_VMID_RE.test(rawId)) {
     return null;
   }
-  const ns = toString(raw.namespace).trim();
+  const vmid = Number.parseInt(rawId, 10);
+  return Number.isSafeInteger(vmid) && vmid > 0 ? vmid : null;
+}
+
+function computePbsSnapshotAgeHours(backupTimeSec: number, nowMs: number): number {
+  return backupTimeSec > 0
+    ? Math.max(0, Math.round((nowMs - backupTimeSec * 1000) / HOUR_MS))
+    : UNVERIFIED_AGE_HOURS;
+}
+
+function resolvePbsSnapshotNamespace(raw: Record<string, unknown>, queriedNs?: string): string {
+  const explicit = toString(raw.namespace).trim();
+  return explicit !== '' ? explicit : (queriedNs ?? '');
+}
+
+function parsePbsSnapshotEntry(
+  raw: Record<string, unknown>,
+  nowMs: number,
+  context: { readonly storeName: string; readonly queriedNs?: string }
+): ParsedPbsSnapshot | null {
+  const vmid = parsePbsBackupVmid(raw);
+  if (vmid === null) {
+    return null;
+  }
+  const ns = resolvePbsSnapshotNamespace(raw, context.queriedNs);
   const backupTimeSec = toNumber(raw['backup-time'], 0);
-  const ageHours =
-    backupTimeSec > 0 ? Math.max(0, Math.round((nowMs - backupTimeSec * 1000) / HOUR_MS)) : 0;
   const verifyState = toString(asRecord(raw.verification).state).toLowerCase();
   const record: BackupRecord = {
     vmid,
     ...(ns !== '' ? { namespace: ns } : {}),
-    lastBackupAgeHours: ageHours,
+    lastBackupAgeHours: computePbsSnapshotAgeHours(backupTimeSec, nowMs),
     verified: verifyState === 'ok',
   };
-  return { key: `${ns}:${vmid}`, backupTimeSec, record };
+  return { key: `${context.storeName}:${ns}:${vmid}`, backupTimeSec, record };
 }
 
 function selectNewestSnapshots(entries: readonly ParsedPbsSnapshot[]): readonly BackupRecord[] {
@@ -855,13 +907,21 @@ async function collectSingleStoreSnapshots(
         .filter((ns) => ns !== '')
         .slice(0, MAX_PBS_NAMESPACE_PROBES)
     : [];
-  const nsResponses = await Promise.all(
-    namespaces.map((ns) => safeProbeJson(client, `${rootPath}?ns=${encodeURIComponent(ns)}`))
+  const nsBatches = await Promise.all(
+    namespaces.map(async (ns) => ({
+      ns,
+      res: await safeProbeJson(client, `${rootPath}?ns=${encodeURIComponent(ns)}`),
+    }))
   );
-  return [rootRes, ...nsResponses]
-    .flatMap((res) => unwrapDataArray(res.payload))
-    .map((entry) => parsePbsSnapshotEntry(entry, nowMs))
-    .filter((b): b is ParsedPbsSnapshot => b !== null);
+  const allBatches: Array<{ readonly ns: string; readonly res: SafeGetResult }> = [
+    { ns: '', res: rootRes },
+    ...nsBatches,
+  ];
+  return allBatches.flatMap(({ ns, res }) =>
+    unwrapDataArray(res.payload)
+      .map((entry) => parsePbsSnapshotEntry(entry, nowMs, { storeName, queriedNs: ns }))
+      .filter((b): b is ParsedPbsSnapshot => b !== null)
+  );
 }
 
 async function collectPbsBackups(
@@ -982,6 +1042,42 @@ export async function collectLiveFleetSnapshot(
   return collectPveFleetSnapshot(client, nowMs, scope);
 }
 
+function formatPbsCorrelationFailure(targetId: string, reason: unknown): string {
+  const detail = reason instanceof Error ? reason.message : String(reason);
+  return `PBS correlation degraded for '${targetId}': ${detail}`;
+}
+
+function mergeSettledPbsResults(
+  settled: readonly PromiseSettledResult<FleetDiagnosticInput>[],
+  pbsTargets: readonly FleetTarget[],
+  baseWarnings: readonly string[]
+): { readonly collected: readonly FleetDiagnosticInput[]; readonly warnings: readonly string[] } {
+  const collected: FleetDiagnosticInput[] = [];
+  const warnings: string[] = [...baseWarnings];
+  settled.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      collected.push(res.value);
+      warnings.push(...(res.value.warnings ?? []));
+      return;
+    }
+    warnings.push(formatPbsCorrelationFailure(pbsTargets[idx]?.id ?? 'pbs', res.reason));
+  });
+  return { collected, warnings };
+}
+
+function buildCorrelatedPbsSnapshot(
+  baseSnapshot: FleetDiagnosticInput,
+  collected: readonly FleetDiagnosticInput[],
+  warnings: readonly string[]
+): FleetDiagnosticInput {
+  return {
+    ...baseSnapshot,
+    pbsDatastores: collected.flatMap((c) => c.pbsDatastores),
+    backups: collected.flatMap((c) => c.backups),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
 export async function correlateInventoryPbsSnapshots(
   baseSnapshot: FleetDiagnosticInput,
   inventory: FleetInventory,
@@ -992,14 +1088,15 @@ export async function correlateInventoryPbsSnapshots(
   if (pbsTargets.length === 0 || baseSnapshot.pbsDatastores.length > 0) {
     return baseSnapshot;
   }
-  const collected = await Promise.all(
+  const settled = await Promise.allSettled(
     pbsTargets.map((t) => collectPbsFleetSnapshot(clientPool.getClient(t), nowMs))
   );
-  return {
-    ...baseSnapshot,
-    pbsDatastores: collected.flatMap((c) => c.pbsDatastores),
-    backups: collected.flatMap((c) => c.backups),
-  };
+  const { collected, warnings } = mergeSettledPbsResults(
+    settled,
+    pbsTargets,
+    baseSnapshot.warnings ?? []
+  );
+  return buildCorrelatedPbsSnapshot(baseSnapshot, collected, warnings);
 }
 
 export async function collectLiveCisInput(

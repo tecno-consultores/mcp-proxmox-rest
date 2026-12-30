@@ -738,6 +738,7 @@ async function startHttpRuntime(
         httpServer.close((err) => (err ? reject(err) : resolve()));
       });
       await closeSharedPools(clientPool, config.semaphoreClient);
+      await securityState.auditSink?.close?.();
     },
   };
 }

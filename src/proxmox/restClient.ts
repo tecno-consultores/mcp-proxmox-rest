@@ -11,7 +11,7 @@ import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import { redactString } from '../security/redactor.js';
 import {
   assertTargetDnsAllowed,
-  validateTargetUrl,
+  validateTargetUrlPreDns,
   verifyTlsFingerprint,
   type TargetDnsLookupFn,
   type TargetUrlPolicy,
@@ -109,7 +109,7 @@ function buildPinnedLookup(pinnedIp: string): net.LookupFunction {
   const family = net.isIPv6(pinnedIp) ? 6 : 4;
   return (_hostname, opts, cb) => {
     const callback = cb as (...args: unknown[]) => void;
-    if (opts.all === true) {
+    if (opts?.all === true) {
       callback(null, [{ address: pinnedIp, family }]);
       return;
     }
@@ -310,22 +310,11 @@ export class ProxmoxRestClient {
     return cidrs !== undefined && cidrs.length > 0;
   }
 
-  private hasAllowedHosts(): boolean {
-    const hosts = this.config.urlPolicy.allowedHosts;
-    return hosts !== undefined && hosts.length > 0;
-  }
-
   private async validateTargetDestination(targetUrl: string): Promise<string | undefined> {
+    const parsed = validateTargetUrlPreDns(targetUrl, this.config.urlPolicy);
     if (!this.hasAllowedCidrs()) {
-      validateTargetUrl(targetUrl, this.config.urlPolicy);
       return undefined;
     }
-    const hostPolicy: TargetUrlPolicy = {
-      offlineMode: Boolean(this.config.urlPolicy.offlineMode),
-      isExternalFeed: Boolean(this.config.urlPolicy.isExternalFeed),
-      ...(this.hasAllowedHosts() ? { allowedHosts: this.config.urlPolicy.allowedHosts! } : {}),
-    };
-    const parsed = validateTargetUrl(targetUrl, hostPolicy);
     return assertTargetDnsAllowed(parsed, this.config.urlPolicy, this.config.dnsLookupFn);
   }
 
@@ -413,7 +402,7 @@ export class ProxmoxRestClient {
     } finally {
       clearTimeout(timer);
       if (ephemeral) {
-        void dispatcher.close();
+        void dispatcher.close().catch(() => undefined);
       }
     }
   }

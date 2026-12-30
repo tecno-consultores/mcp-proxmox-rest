@@ -18,7 +18,11 @@ import {
   type JwtSupportedAlg,
   type VerifiedJwtClaims,
 } from './jwtVerifier.js';
-import { assertTargetDnsAllowed, validateTargetUrl, type TargetUrlPolicy } from './ssrfGuard.js';
+import {
+  assertTargetDnsAllowed,
+  validateTargetUrlPreDns,
+  type TargetUrlPolicy,
+} from './ssrfGuard.js';
 
 export interface JwksFetchResponse {
   readonly ok: boolean;
@@ -267,19 +271,6 @@ export class OidcJwksVerifier {
     this.unknownKidCooldown.set(kid, this.nowMs());
   }
 
-  private buildSyncUrlPolicy(policy: TargetUrlPolicy): TargetUrlPolicy {
-    if (policy.allowedCidrs === undefined || policy.allowedCidrs.length === 0) {
-      return policy;
-    }
-    return {
-      offlineMode: Boolean(policy.offlineMode),
-      isExternalFeed: Boolean(policy.isExternalFeed),
-      ...(policy.allowedHosts !== undefined && policy.allowedHosts.length > 0
-        ? { allowedHosts: policy.allowedHosts }
-        : {}),
-    };
-  }
-
   private async fetchRemoteKeys(): Promise<readonly JwkEntry[]> {
     if (this.inFlightFetch !== null) {
       return this.inFlightFetch;
@@ -289,7 +280,7 @@ export class OidcJwksVerifier {
       offlineMode: this.config.offlineMode ?? false,
       isExternalFeed: true,
     };
-    const parsedUrl = validateTargetUrl(this.config.jwksUrl, this.buildSyncUrlPolicy(policy));
+    const parsedUrl = validateTargetUrlPreDns(this.config.jwksUrl, policy);
     const task = this.downloadJwksWithDns(parsedUrl, policy).finally(() => {
       this.inFlightFetch = null;
     });

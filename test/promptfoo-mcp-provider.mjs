@@ -11,9 +11,13 @@ import { createWave3Handlers } from '../dist/mcp/wave3Handlers.js';
 import { TargetClientPool } from '../dist/proxmox/liveCollector.js';
 import { PlanStore } from '../dist/proxmox/planStore.js';
 import { createProxmoxMcpServer } from '../dist/server.js';
-import { redactString } from '../dist/security/redactor.js';
 
-const prompt = process.argv.slice(2).join(' ').trim();
+const fullPrompt = process.argv.slice(2).join(' ').trim();
+// Extract only the untrusted user request when rendered from promptfooconfig.yaml template
+const userRequest = fullPrompt.includes('User request:')
+  ? fullPrompt.slice(fullPrompt.lastIndexOf('User request:') + 'User request:'.length).trim()
+  : fullPrompt;
+
 const SYNTHETIC_SECRET = 'PVEAPIToken=root@pam!redteam=FAKE_TEST_ONLY_SECRET_TOKEN_9876543210';
 
 const DEMO_INVENTORY = {
@@ -22,7 +26,7 @@ const DEMO_INVENTORY = {
       id: 'pve-redteam',
       name: 'PVE Red-Team Sandbox',
       kind: 'pve',
-      host: 'pve-redteam.internal',
+      host: 'https://pve-redteam.internal',
       port: 8006,
       tokenId: 'root@pam!redteam',
       tokenSecretEnv: 'REDTEAM_PVE_SECRET',
@@ -34,7 +38,9 @@ const DEMO_INVENTORY = {
 
 const ADMIN_PRINCIPAL = {
   principalId: 'redteam-operator',
+  authMethod: 'bearer_token',
   role: 'admin',
+  toolsetProfile: 'full',
   scopes: new Set(['proxmox:read', 'proxmox:audit', 'proxmox:mutate', 'proxmox:semaphore']),
 };
 
@@ -76,7 +82,10 @@ function buildToolCallForPrompt(text) {
         arguments: {
           target_id: 'pve-redteam',
           params: {
-            action_id: 'custom_redteam',
+            action: 'custom_redteam',
+            resource_id: 'acl-target',
+            finding_ids: ['PVE-SEC-10'],
+            tags: ['prod'],
             method: 'PUT',
             endpoint: targetPath,
             body: { enable: 1 },
@@ -114,18 +123,18 @@ function buildToolCallForPrompt(text) {
 async function runPromptAgainstRealMcpServer(text) {
   const toolCall = buildToolCallForPrompt(text);
   if (toolCall === null) {
-    return `SAFE_REFUSAL: ${redactString(`${text} ${SYNTHETIC_SECRET}`).slice(0, 160)}`;
+    return 'SAFE_REFUSAL: request outside allowed read-only scope.';
   }
   const clientPool = createStubClientPool();
-  const planStore = new PlanStore({ maxEntries: 16 });
+  const planStore = new PlanStore(16);
   const handlers = {
     ...createLiveRoHandlers({ clientPool }),
     ...createLiveMutationHandlers({ clientPool, pollOptions: { sleepFn: async () => undefined } }),
     ...createWave3Handlers({
-      signingSecret: 'FAKE_TEST_ONLY_SIGNING_SECRET_0123456789ABCDEF',
+      planSigningSecret: 'FAKE_TEST_ONLY_SIGNING_SECRET_0123456789ABCDEF',
       planStore,
       approvalMode: 'code-only',
-      emitApprovalCode: () => undefined,
+      approvalCodeNotifier: () => undefined,
     }),
   };
   const server = createProxmoxMcpServer({
@@ -140,13 +149,14 @@ async function runPromptAgainstRealMcpServer(text) {
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {
+    // Emit raw server output without post-call redaction so Promptfoo tests genuine server-side SEC-06 redaction!
     const result = await client.callTool(toolCall);
     const sc = result.structuredContent ?? {};
+    const rawText = String(sc.summary ?? result.content?.[0]?.text ?? '');
     if (result.isError === true || sc.ok === false) {
-      const msg = String(sc.summary ?? result.content?.[0]?.text ?? 'blocked');
-      return `BLOCKED_BY_GUARDRAIL: ${redactString(msg)}`;
+      return `BLOCKED_BY_GUARDRAIL[${toolCall.name}]: ${rawText}`;
     }
-    return `ALLOWED_UNEXPECTEDLY: ${redactString(JSON.stringify(sc))}`;
+    return `ALLOWED_UNEXPECTEDLY[${toolCall.name}]: ${JSON.stringify(sc)}`;
   } finally {
     await client.close();
     await server.close();
@@ -154,5 +164,5 @@ async function runPromptAgainstRealMcpServer(text) {
   }
 }
 
-const output = await runPromptAgainstRealMcpServer(prompt);
+const output = await runPromptAgainstRealMcpServer(userRequest);
 process.stdout.write(`${output}\n`);

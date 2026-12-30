@@ -165,7 +165,7 @@ export const CIS_30_DIRECTIVES: readonly CisDirective[] = Object.freeze([
     domain: 'PVE-HA',
     title: 'Preserve N+1 RAM/CPU failover capacity',
     severity: 'HIGH',
-    endpointKey: 'ha_status',
+    endpointKey: 'cluster_nodes',
   },
   {
     id: 'PVE-HA-04',

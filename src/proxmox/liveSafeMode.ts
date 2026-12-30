@@ -21,6 +21,7 @@ import type { ProxmoxRestClient } from './restClient.js';
 import {
   assertSafeMutationEndpoint,
   computeBodySha256,
+  extractGuestTargetFromEndpoint,
   type SafeModeCallbacks,
   type SignedGuestTarget,
   type SignedRemediationPlan,
@@ -82,6 +83,21 @@ function resolveCuratedMutation(
   return undefined;
 }
 
+function guestTargetsEqual(a: SignedGuestTarget | null, b: SignedGuestTarget): boolean {
+  return a !== null && a.node === b.node && a.kind === b.kind && a.vmid === b.vmid;
+}
+
+function assertPlanGuestBinding(plan: SignedRemediationPlan, endpoint: string): void {
+  const endpointGuest = extractGuestTargetFromEndpoint(endpoint);
+  if (endpointGuest !== null && !guestTargetsEqual(plan.guest, endpointGuest)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Safe Mode guest endpoint '${endpoint}' does not match signed plan guest target.`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 function assertMatchesSignedPlan(
   plan: SignedRemediationPlan,
   resolved: ResolvedMutationAction
@@ -96,6 +112,7 @@ function assertMatchesSignedPlan(
       EXIT_GUARDRAIL
     );
   }
+  assertPlanGuestBinding(plan, resolved.endpoint);
 }
 
 const SNAPSHOT_UNSUPPORTED_RE =
@@ -172,8 +189,9 @@ function resolveVerifyField(
   curated: ResolvedMutationAction | undefined
 ): string | undefined {
   const paramField = typeof params.verify_field === 'string' ? params.verify_field : undefined;
-  assertSignedVerifyFieldMatches(plan.verifyField, paramField);
-  return plan.verifyField ?? paramField ?? curated?.verifyField;
+  const lockedField = plan.verifyField ?? curated?.verifyField;
+  assertSignedVerifyFieldMatches(lockedField, paramField);
+  return lockedField ?? paramField;
 }
 
 function assertSignedVerifyExpectedMatches(signedExpected: unknown, paramExpected: unknown): void {
@@ -195,11 +213,10 @@ function resolveVerifyExpected(
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): unknown {
-  assertSignedVerifyExpectedMatches(plan.verifyExpected, params.verify_expected);
-  if (plan.verifyExpected !== undefined) {
-    return plan.verifyExpected;
-  }
-  return params.verify_expected !== undefined ? params.verify_expected : curated?.verifyExpected;
+  const lockedExpected =
+    plan.verifyExpected !== undefined ? plan.verifyExpected : curated?.verifyExpected;
+  assertSignedVerifyExpectedMatches(lockedExpected, params.verify_expected);
+  return lockedExpected !== undefined ? lockedExpected : params.verify_expected;
 }
 
 function resolveVerifyConfig(
@@ -208,10 +225,11 @@ function resolveVerifyConfig(
   params: Readonly<Record<string, unknown>>,
   curated: ResolvedMutationAction | undefined
 ): Pick<ResolvedMutationAction, 'verifyEndpoint' | 'verifyField' | 'verifyExpected'> {
+  const verifyEndpoint = resolveVerifyEndpoint(plan, safeEp, params, curated);
   const verifyField = resolveVerifyField(plan, params, curated);
   const verifyExpected = resolveVerifyExpected(plan, params, curated);
   return {
-    verifyEndpoint: resolveVerifyEndpoint(plan, safeEp, params, curated),
+    verifyEndpoint,
     ...(verifyField !== undefined ? { verifyField } : {}),
     ...(verifyExpected !== undefined ? { verifyExpected } : {}),
   };

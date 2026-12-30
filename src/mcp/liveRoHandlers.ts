@@ -400,11 +400,18 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
 
 const NODE_REMOVAL_ACTIONS: ReadonlySet<string> = new Set(['evacuate_node', 'upgrade_node']);
 
-function findTargetNodeRamGb(snap: FleetDiagnosticInput, targetNodeName: string): number {
-  if (targetNodeName === '') {
+function findTargetNodeRamGb(
+  onlineNodes: readonly FleetDiagnosticInput['nodes'][number][],
+  targetNodeName: string,
+  isNodeRemoval: boolean
+): number {
+  if (targetNodeName !== '') {
+    return onlineNodes.find((n) => n.node === targetNodeName)?.ramTotalGb ?? 0;
+  }
+  if (!isNodeRemoval) {
     return 0;
   }
-  return snap.nodes.find((n) => n.node === targetNodeName)?.ramTotalGb ?? 0;
+  return onlineNodes.reduce((max, n) => Math.max(max, n.ramTotalGb), 0);
 }
 
 function isCephDegradedHealth(health: FleetDiagnosticInput['cephHealth']): boolean {
@@ -417,26 +424,32 @@ function deriveClusterBlastDefaults(
   action: string
 ): Partial<BlastRadiusInput> {
   const totalVotingNodes = snap.nodes.length;
-  const onlineVotingNodes = snap.nodes.filter((n) => n.online).length;
-  const clusterRamTotalGb = snap.nodes.reduce((sum, n) => sum + n.ramTotalGb, 0);
-  const clusterRamUsedGb = snap.nodes.reduce((sum, n) => sum + n.ramUsedGb, 0);
+  const onlineNodes = snap.nodes.filter((n) => n.online);
+  const clusterRamTotalGb = onlineNodes.reduce((sum, n) => sum + n.ramTotalGb, 0);
+  const clusterRamUsedGb = onlineNodes.reduce((sum, n) => sum + n.ramUsedGb, 0);
+  const isNodeRemoval = NODE_REMOVAL_ACTIONS.has(action);
   return {
     totalVotingNodes,
-    onlineVotingNodes,
-    nodesRemovedByAction: NODE_REMOVAL_ACTIONS.has(action) ? 1 : 0,
+    onlineVotingNodes: onlineNodes.length,
+    nodesRemovedByAction: isNodeRemoval ? 1 : 0,
     clusterRamTotalGb: Number(clusterRamTotalGb.toFixed(2)),
     clusterRamUsedGb: Number(clusterRamUsedGb.toFixed(2)),
-    targetNodeRamTotalGb: findTargetNodeRamGb(snap, targetNodeName),
+    targetNodeRamTotalGb: findTargetNodeRamGb(onlineNodes, targetNodeName, isNodeRemoval),
     cephDegraded: isCephDegradedHealth(snap.cephHealth),
   };
 }
 
+const REQUIRED_BLAST_METRIC_KEYS = [
+  'totalVotingNodes',
+  'onlineVotingNodes',
+  'nodesRemovedByAction',
+  'clusterRamTotalGb',
+  'clusterRamUsedGb',
+  'targetNodeRamTotalGb',
+] as const;
+
 function hasExplicitBlastMetrics(params: Record<string, unknown>): boolean {
-  return (
-    params.totalVotingNodes !== undefined &&
-    params.onlineVotingNodes !== undefined &&
-    params.clusterRamTotalGb !== undefined
-  );
+  return REQUIRED_BLAST_METRIC_KEYS.every((k) => params[k] !== undefined);
 }
 
 async function resolveLiveBlastRadiusInput(
