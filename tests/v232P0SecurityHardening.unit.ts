@@ -572,6 +572,14 @@ describe('REQ-103: Semaphore dual dry_run, TOCTOU anti-replay, fail-closed fresh
   it('REQ-103: sends params.dry_run + dry_run, accepts v2.10+ params receipt, blocks TOCTOU & missing timestamps', async () => {
     const postedBodies: Record<string, unknown>[] = [];
     let getCalls = 0;
+    let releaseTask101!: () => void;
+    const task101Gate = new Promise<void>((r) => {
+      releaseTask101 = r;
+    });
+    let markTask101Entered!: () => void;
+    const task101Entered = new Promise<void>((r) => {
+      markTask101Entered = r;
+    });
     const fetchMock: SemaphoreFetchFn = async (url, init) => {
       if (init.method === 'POST') {
         postedBodies.push(JSON.parse(init.body ?? '{}') as Record<string, unknown>);
@@ -579,7 +587,8 @@ describe('REQ-103: Semaphore dual dry_run, TOCTOU anti-replay, fail-closed fresh
       }
       if (url.endsWith('/tasks/101')) {
         getCalls += 1;
-        await new Promise((r) => setTimeout(r, 25));
+        markTask101Entered();
+        await task101Gate;
         return okJson({
           id: 101,
           template_id: 10,
@@ -617,11 +626,12 @@ describe('REQ-103: Semaphore dual dry_run, TOCTOU anti-replay, fail-closed fresh
       params: { dry_run: true },
     });
 
-    // Concurrent apply with same dryRunTaskId: exactly ONE must succeed (zero TOCTOU)
-    const settled = await Promise.allSettled([
-      client.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 101 }),
-      client.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 101 }),
-    ]);
+    // Concurrent apply with same dryRunTaskId: exactly ONE must succeed (zero TOCTOU, deterministic gate)
+    const p1 = client.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 101 });
+    await task101Entered;
+    const p2 = client.dispatchTemplate({ templateId: 10, mode: 'apply', dryRunTaskId: 101 });
+    releaseTask101();
+    const settled = await Promise.allSettled([p1, p2]);
     const fulfilled = settled.filter((s) => s.status === 'fulfilled');
     const rejected = settled.filter((s) => s.status === 'rejected');
     expect(fulfilled).toHaveLength(1);

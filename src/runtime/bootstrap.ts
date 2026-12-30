@@ -693,12 +693,7 @@ function buildStreamableHttpOptions(
   };
 }
 
-async function startHttpRuntime(
-  config: RuntimeConfig,
-  handlers: Record<string, ToolHandlerFn>,
-  securityState: RuntimeSecurityState,
-  clientPool: TargetClientPool
-): Promise<RunningMcpRuntime> {
+export function assertHttpRuntimeReady(config: RuntimeConfig): HttpAuthConfig {
   if (config.approvalMode !== 'code-only') {
     throw new ProxmoxSecurityError(
       'INVALID_CONFIG',
@@ -713,8 +708,18 @@ async function startHttpRuntime(
       EXIT_GUARDRAIL
     );
   }
-  const httpOptions = buildStreamableHttpOptions(config, config.httpAuth, handlers, securityState);
-  validateAndCompileHttpAuth(httpOptions.auth);
+  validateAndCompileHttpAuth(config.httpAuth);
+  return config.httpAuth;
+}
+
+async function startHttpRuntime(
+  config: RuntimeConfig,
+  handlers: Record<string, ToolHandlerFn>,
+  securityState: RuntimeSecurityState,
+  clientPool: TargetClientPool
+): Promise<RunningMcpRuntime> {
+  const validatedAuth = assertHttpRuntimeReady(config);
+  const httpOptions = buildStreamableHttpOptions(config, validatedAuth, handlers, securityState);
   const httpServer = createStreamableHttpServer(httpOptions);
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);

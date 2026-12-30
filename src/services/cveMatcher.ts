@@ -25,6 +25,8 @@ export interface DetectedComponent {
 export interface CveAdvisory {
   readonly cveId: string;
   readonly component: FleetComponentName;
+  readonly startVersion?: string;
+  readonly startExclusive?: boolean;
   readonly fixedVersion: string;
   readonly fixedInclusive?: boolean;
   readonly severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
@@ -229,8 +231,16 @@ export function isVersionLessThan(detected: string, fixed: string): boolean {
   return compareDpkgVersions(detected, fixed) < 0;
 }
 
+function matchesStartBound(version: string, adv: CveAdvisory): boolean {
+  if (adv.startVersion === undefined) {
+    return true;
+  }
+  const startCmp = compareDpkgVersions(version, adv.startVersion);
+  return adv.startExclusive === true ? startCmp > 0 : startCmp >= 0;
+}
+
 function isAdvisoryMatch(comp: DetectedComponent, adv: CveAdvisory): boolean {
-  if (adv.component !== comp.component) {
+  if (adv.component !== comp.component || !matchesStartBound(comp.version, adv)) {
     return false;
   }
   const cmp = compareDpkgVersions(comp.version, adv.fixedVersion);
@@ -318,14 +328,28 @@ function extractCveRecord(entry: unknown): Record<string, unknown> | null {
   return cve !== null && typeof cve === 'object' ? (cve as Record<string, unknown>) : null;
 }
 
+function nonEmptyTrimmed(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 interface ExtractedRange {
+  readonly startVersion?: string;
+  readonly startExclusive?: boolean;
   readonly fixedVersion: string;
   readonly fixedInclusive: boolean;
   readonly criteriaText: string;
 }
 
-function nonEmptyTrimmed(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function extractStartBound(match: Record<string, unknown>): {
+  readonly startVersion?: string;
+  readonly startExclusive?: boolean;
+} {
+  const excl = nonEmptyTrimmed(match.versionStartExcluding);
+  if (excl !== '') {
+    return { startVersion: excl, startExclusive: true };
+  }
+  const incl = nonEmptyTrimmed(match.versionStartIncluding);
+  return incl !== '' ? { startVersion: incl, startExclusive: false } : {};
 }
 
 function extractRangeFromMatch(match: Record<string, unknown>): ExtractedRange | null {
@@ -333,12 +357,15 @@ function extractRangeFromMatch(match: Record<string, unknown>): ExtractedRange |
     return null;
   }
   const criteriaText = nonEmptyTrimmed(match.criteria);
+  const startBound = extractStartBound(match);
   const excl = nonEmptyTrimmed(match.versionEndExcluding);
   if (excl !== '') {
-    return { fixedVersion: excl, fixedInclusive: false, criteriaText };
+    return { ...startBound, fixedVersion: excl, fixedInclusive: false, criteriaText };
   }
   const incl = nonEmptyTrimmed(match.versionEndIncluding);
-  return incl !== '' ? { fixedVersion: incl, fixedInclusive: true, criteriaText } : null;
+  return incl !== ''
+    ? { ...startBound, fixedVersion: incl, fixedInclusive: true, criteriaText }
+    : null;
 }
 
 function extractNodeCpeMatches(node: unknown): readonly Record<string, unknown>[] {
@@ -361,14 +388,15 @@ function collectCpeMatches(configurations: unknown): readonly Record<string, unk
   return Array.isArray(configurations) ? configurations.flatMap(extractConfigCpeMatches) : [];
 }
 
-function extractNvdVersionRange(cve: Record<string, unknown>): ExtractedRange | null {
+function extractNvdVersionRanges(cve: Record<string, unknown>): readonly ExtractedRange[] {
+  const ranges: ExtractedRange[] = [];
   for (const match of collectCpeMatches(cve.configurations)) {
     const extracted = extractRangeFromMatch(match);
     if (extracted !== null) {
-      return extracted;
+      ranges.push(extracted);
     }
   }
-  return null;
+  return ranges;
 }
 
 function extractValidCveId(cve: Record<string, unknown> | null): string | null {
@@ -388,6 +416,8 @@ function buildNvdAdvisory(
   return {
     cveId,
     component,
+    ...(range.startVersion !== undefined ? { startVersion: range.startVersion } : {}),
+    ...(range.startExclusive === true ? { startExclusive: true } : {}),
     fixedVersion: range.fixedVersion,
     ...(range.fixedInclusive ? { fixedInclusive: true } : {}),
     severity: extractNvdV2Severity(cve),
@@ -396,21 +426,22 @@ function buildNvdAdvisory(
   };
 }
 
-function parseNvdVulnerabilityEntry(entry: unknown): CveAdvisory | null {
+function parseNvdVulnerabilityEntry(entry: unknown): readonly CveAdvisory[] {
   const cve = extractCveRecord(entry);
   const cveId = extractValidCveId(cve);
   if (cve === null || cveId === null) {
-    return null;
+    return [];
   }
-  const range = extractNvdVersionRange(cve);
-  return range === null ? null : buildNvdAdvisory(cve, cveId, range);
+  return extractNvdVersionRanges(cve)
+    .map((range) => buildNvdAdvisory(cve, cveId, range))
+    .filter((a): a is CveAdvisory => a !== null);
 }
 
 export function parseNvdV2Payload(bodyText: string): readonly CveAdvisory[] {
   try {
     const parsed = JSON.parse(bodyText) as Record<string, unknown>;
     const vulns = Array.isArray(parsed.vulnerabilities) ? parsed.vulnerabilities : [];
-    return vulns.map(parseNvdVulnerabilityEntry).filter((a): a is CveAdvisory => a !== null);
+    return vulns.flatMap(parseNvdVulnerabilityEntry);
   } catch {
     return [];
   }
@@ -460,21 +491,49 @@ const KEYWORD_PRIORITY: readonly (readonly [FleetComponentName, string])[] = [
   ['ceph', 'ceph'],
 ];
 
-function buildKeywordQuery(components: readonly DetectedComponent[]): string {
+const MAX_NVD_KEYWORD_QUERIES = 3;
+
+function buildKeywordQueries(components: readonly DetectedComponent[]): readonly string[] {
   const names = new Set(components.map((c) => c.component));
-  const hit = KEYWORD_PRIORITY.find(([comp]) => names.has(comp));
-  return hit?.[1] ?? 'proxmox';
+  const uniqueKeywords = [
+    ...new Set(KEYWORD_PRIORITY.filter(([comp]) => names.has(comp)).map(([, kw]) => kw)),
+  ].slice(0, MAX_NVD_KEYWORD_QUERIES);
+  return uniqueKeywords.length > 0 ? uniqueKeywords : ['proxmox'];
 }
 
-function buildFilteredNvdUrl(baseUrl: string, components: readonly DetectedComponent[]): string {
+function buildFilteredNvdUrl(baseUrl: string, keyword: string): string {
   const parsed = validateTargetUrl(baseUrl, { offlineMode: false, isExternalFeed: true });
   if (!parsed.searchParams.has('keywordSearch') && !parsed.searchParams.has('cpeName')) {
-    parsed.searchParams.set('keywordSearch', buildKeywordQuery(components));
+    parsed.searchParams.set('keywordSearch', keyword);
   }
   if (!parsed.searchParams.has('resultsPerPage')) {
     parsed.searchParams.set('resultsPerPage', String(NVD_RESULTS_PER_PAGE));
   }
   return parsed.toString();
+}
+
+function resolveNvdQueryUrls(
+  baseUrl: string,
+  components: readonly DetectedComponent[]
+): readonly string[] {
+  const parsedBase = validateTargetUrl(baseUrl, { offlineMode: false, isExternalFeed: true });
+  const hasExplicitFilter =
+    parsedBase.searchParams.has('keywordSearch') || parsedBase.searchParams.has('cpeName');
+  const keywords = hasExplicitFilter ? [''] : buildKeywordQueries(components);
+  return keywords.map((kw) => buildFilteredNvdUrl(baseUrl, kw));
+}
+
+function deduplicateAdvisories(advisories: readonly CveAdvisory[]): readonly CveAdvisory[] {
+  const seen = new Set<string>();
+  const out: CveAdvisory[] = [];
+  for (const adv of advisories) {
+    const key = `${adv.cveId}|${adv.component}|${adv.startVersion ?? ''}|${adv.fixedVersion}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(adv);
+    }
+  }
+  return out;
 }
 
 async function fetchOptionalNvd(
@@ -484,12 +543,12 @@ async function fetchOptionalNvd(
   if (options.offlineMode === true || options.fetchNvdFn === undefined) {
     return [];
   }
-  const baseUrl = options.nvdBaseUrl ?? DEFAULT_NVD_URL;
-  const queryUrl = buildFilteredNvdUrl(baseUrl, components);
-  return options.fetchNvdFn(
-    queryUrl,
-    AbortSignal.timeout(options.timeoutMs ?? DEFAULT_NVD_TIMEOUT_MS)
+  const urls = resolveNvdQueryUrls(options.nvdBaseUrl ?? DEFAULT_NVD_URL, components);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_NVD_TIMEOUT_MS;
+  const batches = await Promise.all(
+    urls.map((url) => options.fetchNvdFn!(url, AbortSignal.timeout(timeoutMs)))
   );
+  return deduplicateAdvisories(batches.flat());
 }
 
 export async function checkFleetCves(

@@ -303,8 +303,8 @@ describe('v2.0.0 Mutation Kill Suite — PlanStore, Pagination, HttpSecurity & S
       principalId: 'tester',
       durationMs: 3,
     });
-    sink.close?.();
-    sink.close?.();
+    void sink.close?.();
+    void sink.close?.();
     expect(errors).toHaveLength(0);
     expect(fs.statSync(path.dirname(auditFile)).mode & 0o777).toBe(0o700);
     expect(fs.statSync(auditFile).mode & 0o777).toBe(0o600);

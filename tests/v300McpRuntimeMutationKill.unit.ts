@@ -335,7 +335,7 @@ describe('REQ-120 MCP-Runtime Shard Mutation Kill Suite', () => {
       const durMatch = /mcp_proxmox_http_request_duration_ms_sum ([0-9.]+)/.exec(xffOk.body);
       expect(Number(durMatch?.[1] ?? '-1')).toBeGreaterThanOrEqual(0);
     } finally {
-      badAuditSink.close?.();
+      await badAuditSink.close?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 

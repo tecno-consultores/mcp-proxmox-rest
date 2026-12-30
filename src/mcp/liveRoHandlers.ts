@@ -398,24 +398,36 @@ function buildPbsAndQueryHandlers(deps: LiveRoHandlersDeps): Record<string, Tool
   };
 }
 
+const NODE_REMOVAL_ACTIONS: ReadonlySet<string> = new Set(['evacuate_node', 'upgrade_node']);
+
+function findTargetNodeRamGb(snap: FleetDiagnosticInput, targetNodeName: string): number {
+  if (targetNodeName === '') {
+    return 0;
+  }
+  return snap.nodes.find((n) => n.node === targetNodeName)?.ramTotalGb ?? 0;
+}
+
+function isCephDegradedHealth(health: FleetDiagnosticInput['cephHealth']): boolean {
+  return health !== undefined && health !== 'HEALTH_OK';
+}
+
 function deriveClusterBlastDefaults(
   snap: FleetDiagnosticInput,
-  targetNodeName: string
+  targetNodeName: string,
+  action: string
 ): Partial<BlastRadiusInput> {
   const totalVotingNodes = snap.nodes.length;
   const onlineVotingNodes = snap.nodes.filter((n) => n.online).length;
   const clusterRamTotalGb = snap.nodes.reduce((sum, n) => sum + n.ramTotalGb, 0);
   const clusterRamUsedGb = snap.nodes.reduce((sum, n) => sum + n.ramUsedGb, 0);
-  const targetNode =
-    targetNodeName !== '' ? snap.nodes.find((n) => n.node === targetNodeName) : undefined;
   return {
     totalVotingNodes,
     onlineVotingNodes,
-    nodesRemovedByAction: 0,
+    nodesRemovedByAction: NODE_REMOVAL_ACTIONS.has(action) ? 1 : 0,
     clusterRamTotalGb: Number(clusterRamTotalGb.toFixed(2)),
     clusterRamUsedGb: Number(clusterRamUsedGb.toFixed(2)),
-    targetNodeRamTotalGb: targetNode?.ramTotalGb ?? 0,
-    cephDegraded: snap.cephHealth !== undefined && snap.cephHealth !== 'HEALTH_OK',
+    targetNodeRamTotalGb: findTargetNodeRamGb(snap, targetNodeName),
+    cephDegraded: isCephDegradedHealth(snap.cephHealth),
   };
 }
 
@@ -437,8 +449,12 @@ async function resolveLiveBlastRadiusInput(
   if (requestedTarget === '' || hasExplicitBlastMetrics(params)) {
     return params as unknown as BlastRadiusInput;
   }
-  const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'cluster');
-  const defaults = deriveClusterBlastDefaults(snap, asString(params.target_node, '').trim());
+  const snap = await resolveDiagnosticSnapshot(args, ctx, deps, 'blast');
+  const defaults = deriveClusterBlastDefaults(
+    snap,
+    asString(params.target_node, '').trim(),
+    asString(params.action, '').trim()
+  );
   return { ...defaults, ...params } as unknown as BlastRadiusInput;
 }
 

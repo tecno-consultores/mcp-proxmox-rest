@@ -347,37 +347,86 @@ function buildBlastBaseFromClusterSnap(
   };
 }
 
+function rethrowBlastTelemetryFailure(err: unknown): never {
+  const detail = err instanceof Error ? err.message : 'telemetry error';
+  throw new ProxmoxSecurityError(
+    'PERMISSION_DENIED',
+    `Live migration blocked: unable to verify authoritative cluster blast radius (${detail}).`,
+    EXIT_GUARDRAIL
+  );
+}
+
 async function resolveLiveClusterBlastBase(
   deps: LiveMutationHandlersDeps,
   target: FleetTarget,
-  node: string
-): Promise<BlastRadiusInput> {
+  node: string,
+  failClosedOnError: boolean
+): Promise<BlastRadiusInput | null> {
   try {
     const snap = await collectLiveFleetSnapshot(
       deps.clientPool.getClient(target),
       target,
       undefined,
-      'cluster'
+      'blast'
     );
-    return snap.nodes.length === 0 ? DEFAULT_BLAST_BASE : buildBlastBaseFromClusterSnap(snap, node);
-  } catch {
-    return DEFAULT_BLAST_BASE;
+    return snap.nodes.length === 0 ? null : buildBlastBaseFromClusterSnap(snap, node);
+  } catch (err) {
+    if (failClosedOnError) {
+      rethrowBlastTelemetryFailure(err);
+    }
+    return null;
   }
+}
+
+function mergeWorstCaseBlast(live: BlastRadiusInput, caller: BlastRadiusInput): BlastRadiusInput {
+  const action = caller.action ?? live.action;
+  return {
+    ...(action !== undefined ? { action } : {}),
+    totalVotingNodes: Math.min(live.totalVotingNodes, caller.totalVotingNodes),
+    onlineVotingNodes: Math.min(live.onlineVotingNodes, caller.onlineVotingNodes),
+    nodesRemovedByAction: Math.max(live.nodesRemovedByAction, caller.nodesRemovedByAction),
+    clusterRamTotalGb: Math.min(live.clusterRamTotalGb, caller.clusterRamTotalGb),
+    clusterRamUsedGb: Math.max(live.clusterRamUsedGb, caller.clusterRamUsedGb),
+    targetNodeRamTotalGb: Math.max(live.targetNodeRamTotalGb, caller.targetNodeRamTotalGb),
+    cephDegraded: live.cephDegraded === true || caller.cephDegraded === true,
+  };
+}
+
+function selectEffectiveBlastBase(
+  liveBase: BlastRadiusInput | null,
+  callerBlast?: BlastRadiusInput
+): BlastRadiusInput {
+  if (liveBase !== null && callerBlast !== undefined) {
+    return mergeWorstCaseBlast(liveBase, callerBlast);
+  }
+  return liveBase ?? callerBlast ?? DEFAULT_BLAST_BASE;
+}
+
+interface BlastCheckContext {
+  readonly loc: WorkloadLocator;
+  readonly cfg: Record<string, unknown>;
+  readonly params: Record<string, unknown>;
+  readonly isDryRun: boolean;
 }
 
 async function assertAuthoritativeBlastRadius(
   deps: LiveMutationHandlersDeps,
-  loc: WorkloadLocator,
-  cfg: Record<string, unknown>,
-  params: Record<string, unknown>
+  check: BlastCheckContext
 ): Promise<Record<string, unknown>> {
-  const callerBlast = params.blast_radius as BlastRadiusInput | undefined;
-  const base = callerBlast ?? (await resolveLiveClusterBlastBase(deps, loc.target, loc.node));
-  const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(cfg, base));
-  if (blast.riskLevel === 'DESTRUCTIVE' && params.override_destructive !== true) {
+  const callerBlast = check.params.blast_radius as BlastRadiusInput | undefined;
+  const liveBase = await resolveLiveClusterBlastBase(
+    deps,
+    check.loc.target,
+    check.loc.node,
+    !check.isDryRun && callerBlast === undefined
+  );
+  const base = selectEffectiveBlastBase(liveBase, callerBlast);
+  const blast = evaluateChangeBlastRadius(buildAuthoritativeBlastInput(check.cfg, base));
+  const isBlockedRisk = blast.riskLevel === 'DESTRUCTIVE' || blast.riskLevel === 'HIGH';
+  if (isBlockedRisk && check.params.override_destructive !== true) {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
-      'Live migration blocked: authoritative blast radius classified as DESTRUCTIVE.',
+      `Live migration blocked: authoritative blast radius classified as ${blast.riskLevel}.`,
       EXIT_GUARDRAIL
     );
   }
@@ -398,7 +447,7 @@ async function handleLiveMigrateWorkload(
   const kind = params.kind === 'lxc' ? 'lxc' : 'qemu';
   const loc: WorkloadLocator = { target, node, kind, vmid };
   const cfg = await assertLiveWorkloadTagsAllowed(deps, loc, params);
-  const blast = await assertAuthoritativeBlastRadius(deps, loc, cfg, params);
+  const blast = await assertAuthoritativeBlastRadius(deps, { loc, cfg, params, isDryRun });
   const endpoint = `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/migrate`;
   const migrateBody =
     kind === 'lxc' ? { target: targetNode, restart: 1 } : { target: targetNode, online: 1 };

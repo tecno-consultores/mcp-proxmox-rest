@@ -775,6 +775,10 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
     let closeCalls = 0;
     const sigHandlers = new Map<string, () => void>();
     const shutExits: number[] = [];
+    let resolveShutExit!: () => void;
+    const shutExitDone = new Promise<void>((r) => {
+      resolveShutExit = r;
+    });
     const shutdown = attachIdempotentShutdown(
       {
         mode: 'stdio',
@@ -782,12 +786,15 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
           closeCalls += 1;
         },
       },
-      (c) => shutExits.push(c),
+      (c) => {
+        shutExits.push(c);
+        resolveShutExit();
+      },
       (sig, h) => sigHandlers.set(sig, h)
     );
     shutdown();
     shutdown(); // second call must be a no-op (idempotent!)
-    await new Promise((r) => setTimeout(r, 10));
+    await shutExitDone;
     expect(closeCalls).toBe(1);
     expect(shutExits).toEqual([EXIT_SUCCESS]);
     expect(sigHandlers.has('SIGTERM')).toBe(true);
@@ -873,7 +880,7 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
       principalId: 'ops-test',
       durationMs: 1,
     });
-    sink.close?.();
+    const closePromise = sink.close?.();
     sink({
       ts: '2026-01-01T00:00:00Z',
       method: 'GET',
@@ -883,7 +890,7 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
       principalId: 'ops-test',
       durationMs: 1,
     });
-    await new Promise((r) => setTimeout(r, 40));
+    await closePromise;
     expect(fs.readFileSync(logPath, 'utf8')).toContain('/healthz');
     expect(fs.readFileSync(logPath, 'utf8')).not.toContain('/after-close');
     expect(hookErrs).toHaveLength(0);
@@ -979,40 +986,61 @@ describe('REQ-120: Direct CLI entrypoint, SDK elicitInput adapter, httpSecurity 
 
     // Exercise default registerSignal path and remove listeners immediately
     const procExits: number[] = [];
+    let resolveProcExit!: () => void;
+    const procExitDone = new Promise<void>((r) => {
+      resolveProcExit = r;
+    });
     const procShutdown = attachIdempotentShutdown(
       { mode: 'stdio', close: async () => undefined },
-      (c) => procExits.push(c),
+      (c) => {
+        procExits.push(c);
+        resolveProcExit();
+      },
       defaults.registerSignal
     );
     process.removeListener('SIGINT', procShutdown);
     process.removeListener('SIGTERM', procShutdown);
     procShutdown();
-    await new Promise((r) => setTimeout(r, 10));
+    await procExitDone;
     expect(procExits).toEqual([EXIT_SUCCESS]);
 
     const liveSignals = new Map<string, () => void>();
     const liveExits: number[] = [];
+    let resolveLiveExit!: () => void;
+    const liveExitDone = new Promise<void>((r) => {
+      resolveLiveExit = r;
+    });
     const quietIo: CliRuntimeIo = { isTTY: true, stdout: () => undefined, stderr: () => undefined };
     await runDirectMain({
       args: ['serve', '--http', '--host', '127.0.0.1', '--port', '0'],
       io: quietIo,
       env: { PROXMOX_HTTP_TOKEN: 'FAKE_TEST_ONLY_HTTP_TOKEN_0123456789ABCDEF' },
-      exitFn: (c) => liveExits.push(c),
+      exitFn: (c) => {
+        liveExits.push(c);
+        resolveLiveExit();
+      },
       registerSignal: (sig, h) => liveSignals.set(sig, h),
     });
     expect(liveSignals.has('SIGTERM')).toBe(true);
     liveSignals.get('SIGTERM')?.();
-    await new Promise((r) => setTimeout(r, 30));
+    await liveExitDone;
     expect(liveExits).toEqual([EXIT_SUCCESS]);
 
     const rejectExits: number[] = [];
+    let resolveRejExit!: () => void;
+    const rejExitDone = new Promise<void>((r) => {
+      resolveRejExit = r;
+    });
     const rejShutdown = attachIdempotentShutdown(
       { mode: 'stdio', close: async () => Promise.reject(new Error('close-err')) },
-      (c) => rejectExits.push(c),
+      (c) => {
+        rejectExits.push(c);
+        resolveRejExit();
+      },
       () => undefined
     );
     rejShutdown();
-    await new Promise((r) => setTimeout(r, 10));
+    await rejExitDone;
     expect(rejectExits).toEqual([EXIT_SUCCESS]);
 
     // 2. src/cli/runner.ts: async doctor --live & export-compliance dispatch paths

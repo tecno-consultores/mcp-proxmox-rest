@@ -82,7 +82,15 @@ const BRIDGE_TYPES: ReadonlySet<string> = new Set(['bridge', 'OVSBridge']);
 const HEALTHY_SMART_STATES: ReadonlySet<string> = new Set(['PASSED', 'OK', 'UNKNOWN']);
 
 export type FleetSnapshotScope =
-  'full' | 'cluster' | 'storage' | 'workloads' | 'network' | 'ha' | 'snapshots' | 'backup';
+  | 'full'
+  | 'cluster'
+  | 'blast'
+  | 'storage'
+  | 'workloads'
+  | 'network'
+  | 'ha'
+  | 'snapshots'
+  | 'backup';
 
 const APT_PACKAGE_MAP: Readonly<Record<string, FleetComponentName>> = Object.freeze({
   'pve-manager': 'pve-manager',
@@ -472,34 +480,66 @@ async function collectPveNodeExtras(
   };
 }
 
+async function probeOptionalClusterCephHealth(
+  client: ProxmoxRestClient,
+  nodes: readonly NodeTelemetry[]
+): Promise<FleetDiagnosticInput['cephHealth'] | undefined> {
+  const firstOnline = nodes.find((n) => n.online)?.node;
+  if (firstOnline === undefined) {
+    return undefined;
+  }
+  const cephRes = await safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodeCephStatus(firstOnline));
+  return cephRes.ok ? extractCephHealth(cephRes.payload) : undefined;
+}
+
+const EMPTY_OK_PROBE: SafeGetResult = Object.freeze({
+  ok: true,
+  forbidden: false,
+  circuitOpen: false,
+  payload: [],
+});
+
+async function resolveClusterNodesAndTasks(
+  client: ProxmoxRestClient,
+  rawNodes: readonly Record<string, unknown>[],
+  tasksPayload: unknown,
+  opts: { readonly includeCertsAndTasks: boolean; readonly nowMs: number }
+): Promise<{ readonly nodes: readonly NodeTelemetry[]; readonly failedTaskCount: number }> {
+  if (!opts.includeCertsAndTasks) {
+    return { nodes: rawNodes.map((n) => mapNodeTelemetry(n, 0)), failedTaskCount: 0 };
+  }
+  return {
+    nodes: await collectPveNodeCerts(client, rawNodes),
+    failedTaskCount: countFailedTasks(unwrapDataArray(tasksPayload), opts.nowMs),
+  };
+}
+
 async function collectPveClusterScope(
   client: ProxmoxRestClient,
   nowMs: number,
-  includeCertsAndTasks: boolean
+  includeCertsAndTasks: boolean,
+  includeCeph = false
 ): Promise<FleetDiagnosticInput> {
   const [clusterRes, nodesRes, tasksRes] = await Promise.all([
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterStatus),
     safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.nodes),
     includeCertsAndTasks
       ? safeProbeJson(client, PVE_COLLECTOR_ENDPOINTS.clusterTasks)
-      : Promise.resolve<SafeGetResult>({
-          ok: true,
-          forbidden: false,
-          circuitOpen: false,
-          payload: [],
-        }),
+      : Promise.resolve(EMPTY_OK_PROBE),
   ]);
   assertAnyProbeSucceeded([clusterRes, nodesRes], client.getTarget().id);
-  const rawNodes = unwrapDataArray(nodesRes.payload);
-  const nodes = includeCertsAndTasks
-    ? await collectPveNodeCerts(client, rawNodes)
-    : rawNodes.map((n) => mapNodeTelemetry(n, 0));
+  const { nodes, failedTaskCount } = await resolveClusterNodesAndTasks(
+    client,
+    unwrapDataArray(nodesRes.payload),
+    tasksRes.payload,
+    { includeCertsAndTasks, nowMs }
+  );
+  const cephHealth = includeCeph ? await probeOptionalClusterCephHealth(client, nodes) : undefined;
   return {
     quorate: extractQuorum(unwrapDataArray(clusterRes.payload)),
     nodes,
-    failedTaskCount: includeCertsAndTasks
-      ? countFailedTasks(unwrapDataArray(tasksRes.payload), nowMs)
-      : 0,
+    failedTaskCount,
+    ...(cephHealth !== undefined ? { cephHealth } : {}),
     storagePools: [],
     disks: [],
     workloads: [],
@@ -665,6 +705,7 @@ const PVE_SCOPE_COLLECTORS: Readonly<
   >
 > = Object.freeze({
   cluster: (client, nowMs) => collectPveClusterScope(client, nowMs, true),
+  blast: (client, nowMs) => collectPveClusterScope(client, nowMs, false, true),
   ha: (client, nowMs) => collectPveClusterScope(client, nowMs, false),
   workloads: (client, nowMs) => collectPveWorkloadsScope(client, nowMs, true),
   backup: (client, nowMs) => collectPveWorkloadsScope(client, nowMs, false),
@@ -796,6 +837,33 @@ function selectNewestSnapshots(entries: readonly ParsedPbsSnapshot[]): readonly 
   return [...newest.values()].map((entry) => entry.record);
 }
 
+const MAX_PBS_NAMESPACE_PROBES = 10;
+
+async function collectSingleStoreSnapshots(
+  client: ProxmoxRestClient,
+  storeName: string,
+  nowMs: number
+): Promise<readonly ParsedPbsSnapshot[]> {
+  const rootPath = PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(storeName);
+  const [rootRes, nsRes] = await Promise.all([
+    safeProbeJson(client, rootPath),
+    safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.datastoreNamespace(storeName)),
+  ]);
+  const namespaces = nsRes.ok
+    ? unwrapDataArray(nsRes.payload)
+        .map((n) => toString(n.ns).trim())
+        .filter((ns) => ns !== '')
+        .slice(0, MAX_PBS_NAMESPACE_PROBES)
+    : [];
+  const nsResponses = await Promise.all(
+    namespaces.map((ns) => safeProbeJson(client, `${rootPath}?ns=${encodeURIComponent(ns)}`))
+  );
+  return [rootRes, ...nsResponses]
+    .flatMap((res) => unwrapDataArray(res.payload))
+    .map((entry) => parsePbsSnapshotEntry(entry, nowMs))
+    .filter((b): b is ParsedPbsSnapshot => b !== null);
+}
+
 async function collectPbsBackups(
   client: ProxmoxRestClient,
   datastores: readonly PbsDatastoreSummary[],
@@ -809,12 +877,7 @@ async function collectPbsBackups(
   }
   const stores = datastores.slice(0, MAX_PBS_STORE_PROBES);
   const batches = await Promise.all(
-    stores.map(async (ds) => {
-      const res = await safeProbeJson(client, PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(ds.name));
-      return unwrapDataArray(res.payload)
-        .map((entry) => parsePbsSnapshotEntry(entry, nowMs))
-        .filter((b): b is ParsedPbsSnapshot => b !== null);
-    })
+    stores.map((ds) => collectSingleStoreSnapshots(client, ds.name, nowMs))
   );
   return selectNewestSnapshots(batches.flat());
 }

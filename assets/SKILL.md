@@ -11,7 +11,7 @@ description: >-
 
 ## 1. Golden Operational Workflow (Read-First -> Ground -> Plan -> Safe Mode v2 -> Verify)
 
-1. **Discover & Triage (Read-Only — 23/29 Tools):** Start with `proxmox_list_targets` and `proxmox_run_360_diagnostics` (bounded pagination `limit <= 100`) instead of chaining raw API calls.
+1. **Discover & Triage (Read-Only — 22/29 Default Tools; 23 Non-Mutation incl. `proxmox_plan_remediation`):** Start with `proxmox_list_targets` and `proxmox_run_360_diagnostics` (bounded pagination `limit <= 100`) instead of chaining raw API calls.
 2. **Ground Official Proxmox API & Admin Guides:** Call `proxmox_search_docs` (searches PVE/PBS `apidoc.js` schemas with 24h cache, local-node air-gap support, and Admin Guide chapters) and `proxmox_get_doc_topic` (returns exact REST parameter/permission contracts or clean HTML guide excerpts) before drafting raw queries or changes.
 3. **Audit Security, CVEs & Drift:** Run `proxmox_run_cis_audit` (`30` PVE+PBS directives, multi-node audit, `NOT_APPLICABLE` cross-product & PDM scoring, `FAIL_CLOSED` on HTTP `403` or `CIRCUIT_OPEN`), `proxmox_check_fleet_cves` (full Debian `dpkg` comparator + offline catalog by default; live NVD v2.0 with optional `PROXMOX_NVD_API_KEY` only when `PROXMOX_NVD_ENABLED=true` and `PROXMOX_OFFLINE!=true`), and `proxmox_diff_config` (mandatory `PROXMOX_BASELINE_DIR` confinement + `.sha256` sidecar + optional Ed25519 signature).
 4. **Evaluate Blast Radius Before Any Change:** Always invoke `proxmox_evaluate_change_blast_radius` (live cluster telemetry when `target_id` is passed) or `proxmox_audit_vmware_migration` before touching nodes or workloads.

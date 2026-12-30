@@ -14,6 +14,7 @@ import {
   runMcpConfig,
 } from './commands.js';
 import {
+  assertHttpRuntimeReady,
   loadRuntimeConfigFromEnv,
   startMcpRuntime,
   type EnvMap,
@@ -166,23 +167,43 @@ function emitServeCheckSummary(
   );
 }
 
+function formatServeEndpoint(runtime: RunningMcpRuntime, httpHost: string): string {
+  return runtime.mode === 'http' ? `http://${httpHost}:${String(runtime.port)}/mcp` : 'stdio';
+}
+
+export interface RunServeOverrides extends Pick<StartRuntimeOptions, 'deps' | 'stdioTransport'> {
+  readonly onRuntimeStarted?: (runtime: RunningMcpRuntime) => void;
+}
+
+function validateServeModeConfig(
+  flags: ServeFlags,
+  config: ReturnType<typeof buildServeConfig>
+): void {
+  if (flags.mode === 'http') {
+    assertHttpRuntimeReady(config);
+  }
+}
+
 export async function runServeAsync(
   args: readonly string[],
   io: CliRuntimeIo,
   env: EnvMap = process.env,
-  overrides: Pick<StartRuntimeOptions, 'deps' | 'stdioTransport'> = {}
+  overrides: RunServeOverrides = {}
 ): Promise<RunningMcpRuntime | null> {
   assertNoSecretCliFlags(args);
   const flags = parseServeFlags(args);
   const config = buildServeConfig(env, flags);
+  validateServeModeConfig(flags, config);
   if (flags.checkOnly) {
     emitServeCheckSummary(io, flags, config);
     return null;
   }
-  const runtime = await startMcpRuntime({ mode: flags.mode, config, ...overrides });
-  const endpoint =
-    runtime.mode === 'http' ? `http://${config.httpHost}:${String(runtime.port)}/mcp` : 'stdio';
-  io.stderr(`mcp-proxmox-rest v${CLI_VERSION} serving MCP on ${endpoint}\n`);
+  const { onRuntimeStarted, ...startOverrides } = overrides;
+  const runtime = await startMcpRuntime({ mode: flags.mode, config, ...startOverrides });
+  onRuntimeStarted?.(runtime);
+  io.stderr(
+    `mcp-proxmox-rest v${CLI_VERSION} serving MCP on ${formatServeEndpoint(runtime, config.httpHost)}\n`
+  );
   return runtime;
 }
 
@@ -318,15 +339,22 @@ export type DirectCliOutcome =
   | { readonly exitCode: number; readonly runtime?: undefined }
   | { readonly runtime: RunningMcpRuntime; readonly exitCode?: undefined };
 
+function buildServeOverrides(
+  onRuntimeStarted?: (runtime: RunningMcpRuntime) => void
+): RunServeOverrides {
+  return onRuntimeStarted !== undefined ? { onRuntimeStarted } : {};
+}
+
 export async function dispatchDirectCli(
   args: readonly string[],
   io: CliRuntimeIo,
-  env: EnvMap = process.env
+  env: EnvMap = process.env,
+  onRuntimeStarted?: (runtime: RunningMcpRuntime) => void
 ): Promise<DirectCliOutcome> {
   assertNoSecretCliFlags(args);
   const serveArgs = resolveDirectServeArgs(args, io.isTTY);
   if (serveArgs !== null) {
-    const runtime = await runServeAsync(serveArgs, io, env);
+    const runtime = await runServeAsync(serveArgs, io, env, buildServeOverrides(onRuntimeStarted));
     return runtime === null ? { exitCode: EXIT_SUCCESS } : { runtime };
   }
   const asyncExit = await runAsyncSubcommand(args, io, env);

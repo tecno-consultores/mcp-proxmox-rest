@@ -656,6 +656,8 @@ export function createStreamableHttpServer(options: StreamableHttpServerOptions)
     res.once('close', () => emitAuditSafely(req, res, startedAt, ctx));
     void routeHttpRequest(req, res, ctx).catch((err: unknown) => handleRequestError(err, res, ctx));
   });
-  server.once('close', () => options.auditSink?.close?.());
+  server.once('close', () => {
+    void options.auditSink?.close?.();
+  });
   return server;
 }

@@ -13,7 +13,6 @@ import { fetch as undiciFetch } from 'undici';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FleetTarget } from '../../src/config/inventory.js';
 import { ProxmoxRestClient } from '../../src/proxmox/restClient.js';
-import { ProxmoxSecurityError } from '../../src/security/errors.js';
 import { createPinnedIpAgent, safeExternalFetch } from '../../src/security/externalFetch.js';
 import { readSecureFileUtf8Sync } from '../../src/security/fileGuard.js';
 import { OidcJwksVerifier } from '../../src/security/oidcJwks.js';
@@ -178,7 +177,9 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
       expect(ver.data.version).toBe('8.3.2');
 
       const noCaClient = new ProxmoxRestClient(targetNoCa, 'tok', { timeoutMs: 1500 });
-      await expect(noCaClient.getJson('/api2/json/version')).rejects.toThrow(ProxmoxSecurityError);
+      await expect(noCaClient.getJson('/api2/json/version')).rejects.toMatchObject({
+        code: 'TRANSPORT_ERROR',
+      });
 
       // Real Semaphore private CA + reverse-proxy subpath preservation
       const semCa = new SemaphoreRestClient({
@@ -198,9 +199,10 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
       // Real hanging HTTPS socket timeout on ProxmoxRestClient & SemaphoreRestClient
       hangNext = true;
       const fastTimeoutPve = new ProxmoxRestClient(targetWithCa, 'tok', { timeoutMs: 150 });
-      await expect(fastTimeoutPve.getJson('/api2/json/version')).rejects.toThrow(
-        ProxmoxSecurityError
-      );
+      await expect(fastTimeoutPve.getJson('/api2/json/version')).rejects.toMatchObject({
+        code: 'TRANSPORT_ERROR',
+        message: expect.stringMatching(/timed out|abort/i),
+      });
       const fastTimeoutSem = new SemaphoreRestClient({
         baseUrl: `https://localhost:${port}/semaphore`,
         apiToken: 'sem-tok-123',
@@ -209,7 +211,10 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
         tlsCaFile: caPemPath,
         timeoutMs: 150,
       });
-      await expect(fastTimeoutSem.listAllowlistedTemplates()).rejects.toThrow(ProxmoxSecurityError);
+      await expect(fastTimeoutSem.listAllowlistedTemplates()).rejects.toMatchObject({
+        code: 'TRANSPORT_ERROR',
+        message: expect.stringMatching(/timed out|abort/i),
+      });
 
       await caClient.close();
       await noCaClient.close();
@@ -232,12 +237,13 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
     });
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
     const { port } = srv.address() as AddressInfo;
-    const pinnedAgent = createPinnedIpAgent('127.0.0.1');
+    const caPem = fs.readFileSync(caPemPath, 'utf8');
+    const pinnedAgent = createPinnedIpAgent('127.0.0.1', caPem);
     try {
-      // Triggers real undici connect lookup callback (even though self-signed TLS rejects after DNS lookup)
-      await expect(
-        undiciFetch(`https://localhost:${port}/`, { dispatcher: pinnedAgent })
-      ).rejects.toThrow();
+      // Verifies real end-to-end TLS + pinned IP connectivity receiving HTTP 200 'pinned-ok'
+      const res = await undiciFetch(`https://localhost:${port}/`, { dispatcher: pinnedAgent });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('pinned-ok');
     } finally {
       await pinnedAgent.close();
       await new Promise<void>((r) => srv.close(() => r()));
@@ -273,6 +279,14 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
     let fetchCount = 0;
     let mode: 'k1' | 'empty' | '503' | 'k2' = 'k1';
     let nowMs = 1_766_000_000_000;
+    let releaseColdFetch!: () => void;
+    let markColdFetchEntered!: () => void;
+    const coldFetchEntered = new Promise<void>((r) => {
+      markColdFetchEntered = r;
+    });
+    const coldFetchGate = new Promise<void>((r) => {
+      releaseColdFetch = r;
+    });
     const verifier = new OidcJwksVerifier({
       jwksUrl: 'https://idp.example.com/.well-known/jwks.json',
       issuer: 'https://idp.example.com',
@@ -285,7 +299,10 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
       dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => {
         fetchCount += 1;
-        await new Promise((r) => setTimeout(r, 25));
+        if (fetchCount === 1) {
+          markColdFetchEntered();
+          await coldFetchGate;
+        }
         if (mode === 'empty')
           return { ok: true, status: 200, text: async () => JSON.stringify({ keys: [jwkEnc] }) };
         if (mode === '503') return { ok: false, status: 503, text: async () => 'unavailable' };
@@ -323,13 +340,16 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
     );
 
     // 5 concurrent verifications on cold cache -> ONLY 1 outbound JWKS fetch (stampede deduplication!)
-    const concurrent = await Promise.all([
+    const first = verifier.verifyToken(tok1);
+    await coldFetchEntered;
+    const rest = [
       verifier.verifyToken(tok1),
       verifier.verifyToken(tok1),
       verifier.verifyToken(tok1),
       verifier.verifyToken(tok1),
-      verifier.verifyToken(tok1),
-    ]);
+    ];
+    releaseColdFetch();
+    const concurrent = await Promise.all([first, ...rest]);
     expect(concurrent.every((c) => c?.principalId === 'u1')).toBe(true);
     expect(fetchCount).toBe(1);
 

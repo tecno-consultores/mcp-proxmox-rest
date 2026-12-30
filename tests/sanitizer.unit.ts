@@ -176,6 +176,9 @@ describe('REQ-069: Offline deterministic Proxmox capture sanitizer', () => {
     );
     expect(pbsSan).not.toContain('ops@corp.real.tld');
     expect(pbsSan).not.toContain('203.0.113.10');
+    const pdmSan = fs.readFileSync(path.join(outDir, 'pdm', 'api2__json__remotes.json'), 'utf8');
+    expect(pdmSan).not.toContain('pve-real.corp.local');
+    expect(pdmSan).toContain('host-1.example.invalid');
 
     // Raw JWT leak fails closed
     const jwtRaw = path.join(base, 'raw-jwt');

@@ -17,7 +17,7 @@
 
 - **Cero SSH y Cero Secretos en Texto Plano (`SEC-10`, `PVE-ZERO-SSH-01`):** Opera estrictamente sobre APIs HTTPS REST nativas (PVE `:8006`, PBS `:8007`, PDM experimental solo lectura `:8443` y API REST opt-in de Semaphore). El inventario (`chmod 0600`, lectura atómica `O_RDONLY | O_NOFOLLOW` + `fstatSync`) guarda solo nombres de variables de entorno (`token_secret_env`). Las claves SSH permanecen exclusivamente en Semaphore Vault (`OPS-ZERO-CLEARTEXT-SECRETS-01`).
 - **Solo Lectura por Defecto y Safe Mode v2 con Triple Candado (`PVE-READONLY-DEFAULT-01`):**
-  - Las `23` herramientas RO/plan/export funcionan en modo solo lectura por defecto (`PROXMOX_ALLOW_WRITES=false`).
+  - `22` herramientas RO/export funcionan por defecto (`PROXMOX_ALLOW_WRITES=false`, scopes por defecto `proxmox:read,proxmox:audit`); la herramienta 23 sin mutación (`proxmox_plan_remediation`) requiere scope `proxmox:mutate` (`REQ-107`).
   - Las `6` herramientas de mutación requieren los TRES candados tanto en stdio como en HTTP: `PROXMOX_ALLOW_WRITES=true`, `allow_writes: true` en el objetivo y scope RBAC del principal (`proxmox:mutate` o `proxmox:semaphore`).
   - En stdio, un principal sintético aplica `PROXMOX_STDIO_SCOPES` (por defecto `proxmox:read,proxmox:audit`). En HTTP, los scopes concedidos siempre se intersectan con `ROLE_MAX_SCOPES[role]`.
   - `proxmox_plan_remediation` (requiere scope `proxmox:mutate`) almacena planes firmados con HMAC-SHA256 (`method`, `endpoint`, `bodySha256`, `guest`, `verify_*` opcional y `nonce`) en servidor dentro de `PlanStore` v3 (`<= 256` entradas, `TTL <= 300s`, vinculado a `domain` + `principalId`, invalidado tras 3 intentos fallidos). Nunca expone `approvalCode` ni `signatureHex` al LLM.

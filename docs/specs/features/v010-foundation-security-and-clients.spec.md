@@ -42,5 +42,5 @@
 | REQ-003 | MUST | PASS | `src/security/fileGuard.ts:L66` | `tests/fileGuard.test.ts:L42` | Enforces POSIX `0600` & rejects symlinks with exit code `6` |
 | REQ-004 | MUST | PASS | `src/security/ssrfGuard.ts:L142` | `tests/ssrfGuard.test.ts:L30` | HTTPS-only, CIDR/host allowlist, SHA-256 TOFU pin, offline mode |
 | REQ-005 | MUST | PASS | `src/security/redactor.ts:L120` | `tests/redactor.test.ts:L15` | `34` key patterns + regexes for PVE/PBS/Bearer/PEM/cookies |
-| REQ-008 | MUST | PASS | `src/cli.ts:L80` | `tests/cli.test.ts:L25` | `QA-CLI-TTY-01` bare TTY help + exit `0` in `<= 5000ms` |
+| REQ-008 | MUST | PASS | `src/cli/runner.ts:L230` | `tests/cli.test.ts:L25` | `QA-CLI-TTY-01` bare TTY help + exit `0` in `<= 5000ms` |
 | REQ-010 | MUST | PASS | `src/proxmox/circuitBreaker.ts:L24` | `tests/circuitBreaker.test.ts:L9` | 3-phase `CLOSED -> OPEN -> HALF_OPEN` breaker (`MSI 89.58%`) |

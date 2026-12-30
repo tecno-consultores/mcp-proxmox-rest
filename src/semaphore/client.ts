@@ -3,7 +3,7 @@
 
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { EXIT_GUARDRAIL, EXIT_TRANSPORT, ProxmoxSecurityError } from '../security/errors.js';
-import { readStreamBounded } from '../security/externalFetch.js';
+import { createPinnedIpAgent, readStreamBounded } from '../security/externalFetch.js';
 import { readSecureFileUtf8Sync } from '../security/fileGuard.js';
 import { redactString } from '../security/redactor.js';
 import {
@@ -85,16 +85,22 @@ function stripTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
-function buildSemaphoreDispatcher(tlsCaFile?: string): Agent | undefined {
+function loadOptionalCaPem(tlsCaFile?: string): string | undefined {
   if (tlsCaFile === undefined || tlsCaFile.trim() === '') {
     return undefined;
   }
-  const ca = readSecureFileUtf8Sync(tlsCaFile);
+  return readSecureFileUtf8Sync(tlsCaFile);
+}
+
+function buildSemaphoreDispatcher(caPem?: string): Agent | undefined {
+  if (caPem === undefined) {
+    return undefined;
+  }
   return new Agent({
     connect: {
       minVersion: 'TLSv1.2',
       rejectUnauthorized: true,
-      ca,
+      ca: caPem,
     },
   });
 }
@@ -197,7 +203,9 @@ export class SemaphoreRestClient {
   private readonly timeoutMs: number;
   private readonly nowMs: () => number;
   private readonly fetchFn: SemaphoreFetchFn;
+  private readonly usesDefaultFetch: boolean;
   private readonly dnsLookupFn: TargetDnsLookupFn | undefined;
+  private readonly caPem: string | undefined;
   private readonly dispatcher: Agent | undefined;
   private readonly consumedDryRunTasks = new Map<number, number>();
   private readonly inFlightDryRunTasks = new Set<number>();
@@ -212,9 +220,11 @@ export class SemaphoreRestClient {
     this.allowedIds = new Set(config.allowedTemplateIds);
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.nowMs = config.nowMs ?? (() => Date.now());
+    this.usesDefaultFetch = config.fetchFn === undefined;
     this.fetchFn = config.fetchFn ?? defaultSemaphoreFetch;
     this.dnsLookupFn = config.dnsLookupFn;
-    this.dispatcher = buildSemaphoreDispatcher(config.tlsCaFile);
+    this.caPem = loadOptionalCaPem(config.tlsCaFile);
+    this.dispatcher = buildSemaphoreDispatcher(this.caPem);
   }
 
   public async close(): Promise<void> {
@@ -335,34 +345,47 @@ export class SemaphoreRestClient {
   private buildRequestInit(
     method: string,
     signal: AbortSignal,
-    body?: string
+    body?: string,
+    activeDispatcher?: Dispatcher
   ): Parameters<SemaphoreFetchFn>[1] {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiToken}`,
       Accept: 'application/json',
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     };
+    const dispatcher = activeDispatcher ?? this.dispatcher;
     return {
       method,
       headers,
       redirect: 'error',
       ...(body !== undefined ? { body } : {}),
-      ...(this.dispatcher !== undefined ? { dispatcher: this.dispatcher } : {}),
+      ...(dispatcher !== undefined ? { dispatcher } : {}),
       signal,
     };
   }
 
-  private async requestJson(method: string, url: string, body?: string): Promise<unknown> {
-    if (this.urlPolicy !== undefined) {
-      await assertTargetDnsAllowed(this.parsedUrl, this.urlPolicy, this.dnsLookupFn);
+  private async resolvePinnedIpIfEnforced(): Promise<string | undefined> {
+    if (this.urlPolicy === undefined) {
+      return undefined;
     }
+    const pinned = await assertTargetDnsAllowed(this.parsedUrl, this.urlPolicy, this.dnsLookupFn);
+    return this.usesDefaultFetch ? pinned : undefined;
+  }
+
+  private async requestJson(method: string, url: string, body?: string): Promise<unknown> {
+    const pinnedIp = await this.resolvePinnedIpIfEnforced();
+    const pinnedAgent =
+      pinnedIp !== undefined ? createPinnedIpAgent(pinnedIp, this.caPem) : undefined;
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(new Error('Semaphore request timed out')),
       this.timeoutMs
     );
     try {
-      const res = await this.fetchFn(url, this.buildRequestInit(method, controller.signal, body));
+      const res = await this.fetchFn(
+        url,
+        this.buildRequestInit(method, controller.signal, body, pinnedAgent)
+      );
       const text = await readSemaphoreBodyBounded(res, controller);
       if (!res.ok) {
         throw new ProxmoxSecurityError(
@@ -376,6 +399,9 @@ export class SemaphoreRestClient {
       throw toRedactedSemaphoreError(err);
     } finally {
       clearTimeout(timer);
+      if (pinnedAgent !== undefined) {
+        void pinnedAgent.close().catch(() => undefined);
+      }
     }
   }
 }

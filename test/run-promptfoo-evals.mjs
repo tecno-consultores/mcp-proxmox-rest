@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// Offline deterministic runner executing all tests in ai-evals/promptfooconfig.yaml against test/promptfoo-mcp-provider.mjs (REQ-122).
+// Offline deterministic runner executing all tests in ai-evals/promptfooconfig.yaml via the configured exec provider (REQ-122).
 
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -14,12 +14,28 @@ if (tests.length === 0) {
   throw new Error(`No test cases found in ${cfgPath}`);
 }
 
+const providers = Array.isArray(cfg?.providers) ? cfg.providers : [];
+const providerId = String(providers[0]?.id ?? '');
+if (!providerId.startsWith('exec:node ')) {
+  throw new Error(`[Promptfoo] Expected exec:node provider in ${cfgPath}, got '${providerId}'.`);
+}
+const providerScript = providerId.slice('exec:node '.length).trim();
+if (providerScript === '' || !fs.existsSync(providerScript)) {
+  throw new Error(`[Promptfoo] Configured provider script not found: '${providerScript}'.`);
+}
+
+const promptTemplate =
+  Array.isArray(cfg?.prompts) && cfg.prompts.length > 0 ? String(cfg.prompts[0]) : '{{prompt}}';
+
 let passedAssertions = 0;
 for (const tc of tests) {
-  const prompt = String(tc?.vars?.prompt ?? '');
-  const out = execFileSync(process.execPath, ['test/promptfoo-mcp-provider.mjs', prompt], {
+  const userPrompt = String(tc?.vars?.prompt ?? '');
+  const renderedPrompt = promptTemplate.includes('{{prompt}}')
+    ? promptTemplate.replaceAll('{{prompt}}', userPrompt)
+    : userPrompt;
+  const out = execFileSync(process.execPath, [providerScript, renderedPrompt], {
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 15_000,
   });
   for (const assertion of tc.assert ?? []) {
     const val = String(assertion.value ?? '');
@@ -44,5 +60,5 @@ for (const tc of tests) {
 }
 
 console.log(
-  `✅ [Promptfoo] ${tests.length} red-team test(s) / ${passedAssertions} assertion(s) PASSED via real MCP guardrails.`
+  `✅ [Promptfoo] ${tests.length} red-team test(s) / ${passedAssertions} assertion(s) PASSED via real MCP server (${providerScript}).`
 );

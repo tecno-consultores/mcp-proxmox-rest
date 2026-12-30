@@ -365,10 +365,13 @@ async function assertResolvedDnsPublic(
   return records;
 }
 
-export function createPinnedIpAgent(pinnedAddress: string): Agent {
+export function createPinnedIpAgent(pinnedAddress: string, caPem?: string): Agent {
   const family = net.isIPv6(pinnedAddress) ? 6 : 4;
   return new Agent({
     connect: {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+      ...(caPem !== undefined ? { ca: caPem } : {}),
       lookup: (_hostname, opts, cb) => {
         const callback = cb as (...args: unknown[]) => void;
         if (opts?.all === true) {
@@ -396,7 +399,7 @@ async function fetchWithPinnedIp(
       dispatcher,
     });
   } finally {
-    void dispatcher.close();
+    void dispatcher.close().catch(() => undefined);
   }
 }
 

@@ -835,7 +835,10 @@ function buildPartialFailureOutcome(
 }
 
 function handleProvisionFailure(ctx: ProvisionExecCtx, err: unknown): ProvisionExecutionOutcome {
-  if (err instanceof ProxmoxSecurityError && err.code === 'UPID_TIMEOUT') {
+  if (
+    err instanceof ProxmoxSecurityError &&
+    (err.code === 'UPID_TIMEOUT' || err.code === 'UPID_POLL_ERROR')
+  ) {
     return buildTimeoutOutcome(ctx, err);
   }
   if (ctx.tracker.created) {
@@ -859,9 +862,9 @@ export async function executeGuestProvision(
   };
   try {
     await runKindProvisionWorkflow(ctx);
+    const verified = await verifyPostProvisionState(client, spec, preflight.vmid);
+    return buildSuccessOutcome(ctx, verified);
   } catch (err) {
     return handleProvisionFailure(ctx, err);
   }
-  const verified = await verifyPostProvisionState(client, spec, preflight.vmid);
-  return buildSuccessOutcome(ctx, verified);
 }

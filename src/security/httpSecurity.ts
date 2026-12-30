@@ -151,7 +151,7 @@ export interface HttpAuditRecord {
 }
 
 export type AuditSinkFn = ((record: HttpAuditRecord) => void) & {
-  readonly close?: () => void;
+  readonly close?: () => Promise<void>;
   readonly registerErrorHook?: (fn: (err: unknown) => void) => void;
 };
 
@@ -173,21 +173,33 @@ interface NdjsonSinkState {
   pendingWrites: number;
   closing: boolean;
   errorHooks: Array<(err: unknown) => void>;
+  drainResolvers: Array<() => void>;
 }
 
-function closeFdQuietly(state: NdjsonSinkState): void {
-  if (state.fd === null || state.pendingWrites > 0) {
-    return;
+function resolveDrainWaiters(state: NdjsonSinkState): void {
+  for (const resolve of state.drainResolvers.splice(0)) {
+    resolve();
   }
-  const current = state.fd;
-  state.fd = null;
+}
+
+function closeRawFdSafely(state: NdjsonSinkState, current: number): void {
   try {
     fs.closeSync(current);
   } catch (err) {
-    for (const hook of state.errorHooks) {
-      hook(err);
-    }
+    notifySinkError(state, err);
   }
+}
+
+function closeFdQuietly(state: NdjsonSinkState): void {
+  if (state.pendingWrites > 0) {
+    return;
+  }
+  if (state.fd !== null) {
+    const current = state.fd;
+    state.fd = null;
+    closeRawFdSafely(state, current);
+  }
+  resolveDrainWaiters(state);
 }
 
 function notifySinkError(state: NdjsonSinkState, err: unknown): void {
@@ -206,6 +218,7 @@ export function createNdjsonAuditSink(
     pendingWrites: 0,
     closing: false,
     errorHooks: onError ? [onError] : [],
+    drainResolvers: [],
   };
 
   const sink = ((record: HttpAuditRecord): void => {
@@ -233,9 +246,15 @@ export function createNdjsonAuditSink(
   }) as AuditSinkFn;
 
   Object.defineProperty(sink, 'close', {
-    value: (): void => {
+    value: (): Promise<void> => {
       state.closing = true;
-      closeFdQuietly(state);
+      if (state.pendingWrites === 0) {
+        closeFdQuietly(state);
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        state.drainResolvers.push(resolve);
+      });
     },
     enumerable: false,
   });

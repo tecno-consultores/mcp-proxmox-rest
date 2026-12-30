@@ -25,6 +25,7 @@ const DENYLIST_PATH_TOKENS: readonly string[] = Object.freeze([
   'termproxy',
   'vncwebsocket',
   'agent/exec',
+  'agent/file-read',
   'agent/file-write',
   'agent/set-user-password',
   '/shell',
@@ -44,6 +45,7 @@ const DENYLIST_PATH_TOKENS: readonly string[] = Object.freeze([
   '/resume',
   '/destroy',
   '/wipe_disk',
+  '/disks/wipedisk',
   '/vzdump',
   '/prune',
   '/garbage-collection',
@@ -141,6 +143,8 @@ function assertSafeApiPathStructure(apiPath: string): string {
   return decoded;
 }
 
+const ACCESS_USER_TOKEN_RE = /\/access\/users\/[^/]+\/token(?:\/|$)/i;
+
 function assertNotDenylisted(apiPath: string): void {
   const lowered = apiPath.toLowerCase();
   const hit = DENYLIST_PATH_TOKENS.find((token) => lowered.includes(token));
@@ -148,6 +152,13 @@ function assertNotDenylisted(apiPath: string): void {
     throw new ProxmoxSecurityError(
       'PERMISSION_DENIED',
       `Read-only API path blocked by 5-barrier denylist ('${hit}').`,
+      EXIT_GUARDRAIL
+    );
+  }
+  if (ACCESS_USER_TOKEN_RE.test(lowered)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      "Read-only API path blocked by 5-barrier denylist ('/access/users/*/token').",
       EXIT_GUARDRAIL
     );
   }

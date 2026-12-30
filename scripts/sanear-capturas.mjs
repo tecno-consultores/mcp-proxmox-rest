@@ -32,6 +32,8 @@ function createMappingContext() {
     ipv6: new Map(),
     mac: new Map(),
     node: new Map(),
+    host: new Map(),
+    store: new Map(),
     user: new Map(),
     email: new Map(),
     serial: new Map(),
@@ -89,6 +91,21 @@ function mapNode(ctx, node) {
   return stableIndex(ctx.node, node, (i) => `pve-node-${i}`);
 }
 
+function mapHost(ctx, host) {
+  if (host === 'localhost' || host.endsWith('.example.invalid')) {
+    return host;
+  }
+  return stableIndex(ctx.host, host.toLowerCase(), (i) => `host-${i}.example.invalid`);
+}
+
+function mapStore(ctx, store) {
+  const trimmed = store.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  return stableIndex(ctx.store, trimmed, (i) => (i === 1 ? 'pbs-main' : `pbs-store-${i}`));
+}
+
 function mapUserId(ctx, userid) {
   const baseUser = userid.split('!')[0] ?? userid;
   if (!baseUser.includes('@')) {
@@ -130,6 +147,12 @@ function sanitizeValue(ctx, value, keyName = '') {
     const lowerKey = keyName.toLowerCase();
     if (lowerKey === 'node') {
       return mapNode(ctx, value);
+    }
+    if (lowerKey === 'hostname' || lowerKey === 'host' || lowerKey === 'fqdn') {
+      return value.trim() === '' ? '' : mapHost(ctx, value.trim());
+    }
+    if (lowerKey === 'store' || lowerKey === 'datastore') {
+      return mapStore(ctx, value);
     }
     if (lowerKey === 'userid' || lowerKey === 'ugid' || lowerKey === 'user') {
       return value.includes('@') ? mapUserId(ctx, value) : sanitizeString(ctx, value);
@@ -186,10 +209,7 @@ function isPrivateOrSyntheticIpv4(ip) {
   }
   const parts = ip.split('.').map(Number);
   const [a, b] = parts;
-  if (a === 10 || a === 127) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  return false;
+  return a === 10 && b === 200;
 }
 
 export function assertNoSensitiveLeaks(serialized, label) {
@@ -207,7 +227,9 @@ export function assertNoSensitiveLeaks(serialized, label) {
   }
   for (const match of serialized.matchAll(IPV4_RE)) {
     if (!isPrivateOrSyntheticIpv4(match[0])) {
-      throw new Error(`Sanitization fail-closed: public IPv4 '${match[0]}' remained in ${label}.`);
+      throw new Error(
+        `Sanitization fail-closed: non-synthetic IPv4 '${match[0]}' remained in ${label}.`
+      );
     }
   }
 }
@@ -217,6 +239,13 @@ function sanitizeCapturePath(ctx, rawApiPath) {
   for (const [origNode, safeNode] of ctx.node.entries()) {
     out = out.replaceAll(`/nodes/${encodeURIComponent(origNode)}/`, `/nodes/${safeNode}/`);
     out = out.replaceAll(`/nodes/${origNode}/`, `/nodes/${safeNode}/`);
+  }
+  for (const [origStore, safeStore] of ctx.store.entries()) {
+    out = out.replaceAll(
+      `/admin/datastore/${encodeURIComponent(origStore)}/`,
+      `/admin/datastore/${safeStore}/`
+    );
+    out = out.replaceAll(`/admin/datastore/${origStore}/`, `/admin/datastore/${safeStore}/`);
   }
   return out;
 }
@@ -270,7 +299,9 @@ export function sanitizeDirectory(rawRoot, outRoot) {
 
     const apidocSrc = path.join(srcDir, 'apidoc.js');
     if (fs.existsSync(apidocSrc)) {
-      fs.copyFileSync(apidocSrc, path.join(dstDir, 'apidoc.js'));
+      const apidocRaw = fs.readFileSync(apidocSrc, 'utf8');
+      assertNoSensitiveLeaks(apidocRaw, `${kind}/apidoc.js`);
+      fs.writeFileSync(path.join(dstDir, 'apidoc.js'), apidocRaw, { mode: 0o644 });
     }
 
     fs.writeFileSync(path.join(dstDir, 'index.json'), `${JSON.stringify(index, null, 2)}\n`, {

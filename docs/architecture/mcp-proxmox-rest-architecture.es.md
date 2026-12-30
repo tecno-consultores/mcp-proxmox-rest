@@ -119,7 +119,7 @@ src/
 | Perfil | Herramientas | Mutaciones Incluidas | Persona Operadora |
 | :--- | :-: | :-: | :--- |
 | `sre-ro` *(por defecto)* | `15` | `0` | Diagnóstico SRE de solo lectura, PBS RPO, blast radius y docs oficiales |
-| `secops-audit` | `12` | `0` | Auditoría de seguridad (30 CIS, CVEs, deriva Ed25519, SARIF 2.1.0, planes/HCL) |
+| `secops-audit` | `12` | `0` | Auditoría de seguridad (30 CIS, CVEs, deriva Ed25519, SARIF 2.1.0, HCL; `11` efectivas bajo rol `secops` ya que `proxmox_plan_remediation` exige `proxmox:mutate`) |
 | `pbs-backup` | `10` | `2` (`manage_snapshot`, `trigger_backup_or_verify`) | Operación de respaldos/DR (mutaciones bloqueadas por triple candado) |
 | `vmware-migration` | `13` | `0` | Ingeniería de migración VMware→Proxmox + exportación HCL |
 | `full` | `29` | `6` (todas bajo triple candado) | Ingeniería de plataforma completa (requiere opt-in y scopes explícitos) |

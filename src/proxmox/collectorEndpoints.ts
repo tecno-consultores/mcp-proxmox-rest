@@ -63,6 +63,8 @@ export const PBS_COLLECTOR_ENDPOINTS = Object.freeze({
   datastoreGc: (store: string) => `/api2/json/admin/datastore/${encodeURIComponent(store)}/gc`,
   datastoreSnapshots: (store: string) =>
     `/api2/json/admin/datastore/${encodeURIComponent(store)}/snapshots`,
+  datastoreNamespace: (store: string) =>
+    `/api2/json/admin/datastore/${encodeURIComponent(store)}/namespace`,
 });
 
 export const COLLECTOR_ENDPOINT_REGISTRY: readonly CollectorEndpointSpec[] = Object.freeze([
@@ -102,6 +104,7 @@ export const COLLECTOR_ENDPOINT_REGISTRY: readonly CollectorEndpointSpec[] = Obj
   { product: 'pbs', schemaPath: '/admin/datastore/{store}/status', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/datastore/{store}/gc', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/datastore/{store}/snapshots', method: 'GET' },
+  { product: 'pbs', schemaPath: '/admin/datastore/{store}/namespace', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/verify', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/prune', method: 'GET' },
   { product: 'pbs', schemaPath: '/config/verify', method: 'GET' },

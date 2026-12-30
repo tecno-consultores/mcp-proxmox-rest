@@ -267,6 +267,19 @@ export class OidcJwksVerifier {
     this.unknownKidCooldown.set(kid, this.nowMs());
   }
 
+  private buildSyncUrlPolicy(policy: TargetUrlPolicy): TargetUrlPolicy {
+    if (policy.allowedCidrs === undefined || policy.allowedCidrs.length === 0) {
+      return policy;
+    }
+    return {
+      offlineMode: Boolean(policy.offlineMode),
+      isExternalFeed: Boolean(policy.isExternalFeed),
+      ...(policy.allowedHosts !== undefined && policy.allowedHosts.length > 0
+        ? { allowedHosts: policy.allowedHosts }
+        : {}),
+    };
+  }
+
   private async fetchRemoteKeys(): Promise<readonly JwkEntry[]> {
     if (this.inFlightFetch !== null) {
       return this.inFlightFetch;
@@ -276,7 +289,7 @@ export class OidcJwksVerifier {
       offlineMode: this.config.offlineMode ?? false,
       isExternalFeed: true,
     };
-    const parsedUrl = validateTargetUrl(this.config.jwksUrl, policy);
+    const parsedUrl = validateTargetUrl(this.config.jwksUrl, this.buildSyncUrlPolicy(policy));
     const task = this.downloadJwksWithDns(parsedUrl, policy).finally(() => {
       this.inFlightFetch = null;
     });
@@ -296,7 +309,7 @@ export class OidcJwksVerifier {
     try {
       return await this.fetchFn(safeUrl, { signal, redirect: 'error', dispatcher });
     } finally {
-      void dispatcher.close();
+      void dispatcher.close().catch(() => undefined);
     }
   }
 

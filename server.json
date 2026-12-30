@@ -112,10 +112,10 @@
         },
         {
           "name": "PROXMOX_TASK_TIMEOUT_MS",
-          "description": "Strict fail-closed UPID task polling timeout in milliseconds (default 120000, max 1800000).",
+          "description": "Strict fail-closed UPID task polling timeout in milliseconds (default 600000, minimum 180000).",
           "isRequired": false,
           "isSecret": false,
-          "default": "120000"
+          "default": "600000"
         },
         {
           "name": "PROXMOX_ALLOWED_CIDRS",
@@ -126,10 +126,10 @@
         },
         {
           "name": "PROXMOX_HTTP_ALLOWED_HOSTS",
-          "description": "Comma-separated Host/Origin allowlist enforced on Streamable HTTP requests (fail-closed 403).",
+          "description": "Comma-separated Host/Origin hostname allowlist (without port) enforced on Streamable HTTP requests (fail-closed 403).",
           "isRequired": false,
           "isSecret": false,
-          "placeholder": "127.0.0.1:8787,mcp.internal.example"
+          "placeholder": "127.0.0.1,mcp.internal.example"
         },
         {
           "name": "PROXMOX_HTTP_PUBLIC_ORIGIN",

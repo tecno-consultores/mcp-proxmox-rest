@@ -14,14 +14,18 @@ if (!reportPath || !Number.isFinite(threshold)) {
 }
 
 const raw = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-const files = raw.files ?? {};
+const files = raw.files && typeof raw.files === 'object' ? raw.files : {};
+const fileEntries = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+if (fileEntries.length === 0) {
+  console.error('❌ [Stryker Per-File] Mutation report contains 0 mutated files (fail-closed).');
+  process.exit(1);
+}
+
 const failures = [];
 let totalDetected = 0;
 let totalValid = 0;
 
-for (const [filePath, info] of Object.entries(files).sort(([a], [b]) =>
-  a < b ? -1 : a > b ? 1 : 0
-)) {
+for (const [filePath, info] of fileEntries) {
   const mutants = Array.isArray(info.mutants) ? info.mutants : [];
   let detected = 0;
   let valid = 0;
@@ -35,7 +39,7 @@ for (const [filePath, info] of Object.entries(files).sort(([a], [b]) =>
   }
   totalDetected += detected;
   totalValid += valid;
-  const msi = valid === 0 ? 100 : (detected / valid) * 100;
+  const msi = valid === 0 ? 0 : (detected / valid) * 100;
   const tag = msi >= threshold ? 'PASS' : 'FAIL';
   console.log(`  [${tag}] ${filePath}: ${msi.toFixed(2)}% (${detected}/${valid})`);
   if (msi < threshold) {
@@ -43,7 +47,12 @@ for (const [filePath, info] of Object.entries(files).sort(([a], [b]) =>
   }
 }
 
-const overall = totalValid === 0 ? 100 : (totalDetected / totalValid) * 100;
+if (totalValid === 0) {
+  console.error('❌ [Stryker Per-File] Mutation report contains 0 valid mutants (fail-closed).');
+  process.exit(1);
+}
+
+const overall = (totalDetected / totalValid) * 100;
 console.log(
   `▶ [Stryker Per-File] Overall MSI=${overall.toFixed(2)}% (${totalDetected}/${totalValid}), minFileThreshold=${threshold}%`
 );
@@ -55,5 +64,5 @@ if (failures.length > 0 || overall < threshold) {
   process.exit(1);
 }
 console.log(
-  `✅ [Stryker Per-File] All ${Object.keys(files).length} mutated file(s) >= ${threshold}% MSI.`
+  `✅ [Stryker Per-File] All ${fileEntries.length} mutated file(s) >= ${threshold}% MSI.`
 );

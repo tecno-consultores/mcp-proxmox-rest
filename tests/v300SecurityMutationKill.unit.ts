@@ -170,7 +170,7 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
     });
     expect(ctorErrs.length).toBeGreaterThan(0);
     expect(hookedErrs.length).toBeGreaterThan(0);
-    badSink.close?.();
+    void badSink.close?.();
   });
 
   it('kills jwtVerifier.ts survived mutants (malformed segments, boundaries, scopes, key strength)', () => {
@@ -385,8 +385,16 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
         }
       );
 
-    // Concurrent stampede dedup (inFlightFetch)
+    // Concurrent stampede dedup (inFlightFetch) using deterministic deferred gate (zero setTimeout)
     let fetchCount = 0;
+    let releaseDedupFetch!: () => void;
+    const dedupGate = new Promise<void>((r) => {
+      releaseDedupFetch = r;
+    });
+    let markDedupStarted!: () => void;
+    const dedupStarted = new Promise<void>((r) => {
+      markDedupStarted = r;
+    });
     const dedupVerifier = new OidcJwksVerifier({
       jwksUrl: 'https://idp.example/jwks.json',
       issuer: 'https://idp.example',
@@ -395,7 +403,8 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
       dnsLookupFn: async () => [{ address: '93.184.216.34' }],
       fetchFn: async () => {
         fetchCount += 1;
-        await new Promise((r) => setTimeout(r, 20));
+        markDedupStarted();
+        await dedupGate;
         return {
           ok: true,
           status: 200,
@@ -404,10 +413,11 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
         };
       },
     });
-    const [pA, pB] = await Promise.all([
-      dedupVerifier.verifyToken(makeTok('k1')),
-      dedupVerifier.verifyToken(makeTok('k1')),
-    ]);
+    const dedupP1 = dedupVerifier.verifyToken(makeTok('k1'));
+    await dedupStarted;
+    const dedupP2 = dedupVerifier.verifyToken(makeTok('k1'));
+    releaseDedupFetch();
+    const [pA, pB] = await Promise.all([dedupP1, dedupP2]);
     expect(pA?.principalId).toBe('u-oidc');
     expect(pB?.principalId).toBe('u-oidc');
     expect(fetchCount).toBe(1);
@@ -565,6 +575,10 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
 
     const liveAbort = new AbortController();
     let seenAbortedInFetch = false;
+    let markListenerAttached!: () => void;
+    const listenerAttached = new Promise<void>((r) => {
+      markListenerAttached = r;
+    });
     const abortPromise = safeExternalFetch(exactUrl, {
       signal: liveAbort.signal,
       dnsLookupFn: async () => [{ address: '93.184.216.34' }],
@@ -574,35 +588,37 @@ describe('REQ-120 Security Shard Mutation Kill Suite', () => {
             seenAbortedInFetch = true;
             reject(new Error('live-aborted'));
           });
+          markListenerAttached();
         }),
     });
-    setTimeout(() => liveAbort.abort(), 15);
+    await listenerAttached;
+    liveAbort.abort();
     await expect(abortPromise).rejects.toThrow(/live-aborted/);
     expect(seenAbortedInFetch).toBe(true);
 
-    // createPinnedIpAgent lookup(all=true & all=false)
+    // createPinnedIpAgent lookup(all=true & all=false) verified via hard assertions (never silently skipped)
     const agent = createPinnedIpAgent('93.184.216.34');
     try {
       const sym = Object.getOwnPropertySymbols(agent).find((s) => s.description === 'options');
+      expect(sym).toBeDefined();
       const connectOpt = (
         agent as unknown as Record<symbol, { connect?: { lookup?: (...args: unknown[]) => void } }>
       )[sym!]?.connect;
       const lookupFn = connectOpt?.lookup;
-      if (typeof lookupFn === 'function') {
-        const toErr = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
-        const allRes = await new Promise<unknown>((resolve, reject) =>
-          lookupFn('example.com', { all: true }, (e: unknown, addrs: unknown) =>
-            e ? reject(toErr(e)) : resolve(addrs)
-          )
-        );
-        expect(allRes).toEqual([{ address: '93.184.216.34', family: 4 }]);
-        const singleRes = await new Promise<unknown>((resolve, reject) =>
-          lookupFn('example.com', {}, (e: unknown, addr: unknown, fam: unknown) =>
-            e ? reject(toErr(e)) : resolve([addr, fam])
-          )
-        );
-        expect(singleRes).toEqual(['93.184.216.34', 4]);
-      }
+      expect(typeof lookupFn).toBe('function');
+      const toErr = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
+      const allRes = await new Promise<unknown>((resolve, reject) =>
+        lookupFn!('example.com', { all: true }, (e: unknown, addrs: unknown) =>
+          e ? reject(toErr(e)) : resolve(addrs)
+        )
+      );
+      expect(allRes).toEqual([{ address: '93.184.216.34', family: 4 }]);
+      const singleRes = await new Promise<unknown>((resolve, reject) =>
+        lookupFn!('example.com', {}, (e: unknown, addr: unknown, fam: unknown) =>
+          e ? reject(toErr(e)) : resolve([addr, fam])
+        )
+      );
+      expect(singleRes).toEqual(['93.184.216.34', 4]);
     } finally {
       await agent.close();
     }

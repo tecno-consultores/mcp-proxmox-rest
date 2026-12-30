@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-const ROOT = process.cwd();
+const ROOT = process.argv[2] ? path.resolve(process.argv[2]) : process.cwd();
 const SRC_ROOT = path.join(ROOT, 'src');
 const BOUNDARIES_PATH = path.join(ROOT, '.agents/boundaries.json');
 
@@ -26,12 +26,15 @@ function walkTs(dir) {
 function extractLocalImports(relFile) {
   const src = fs.readFileSync(path.join(ROOT, relFile), 'utf8');
   const dir = path.dirname(relFile);
-  const re = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+  const staticRe = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+  const dynamicRe = /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
   const targets = [];
-  for (const match of src.matchAll(re)) {
-    const spec = match[1];
-    const resolved = path.posix.normalize(path.posix.join(dir, spec)).replace(/\.js$/, '.ts');
-    targets.push(resolved);
+  for (const re of [staticRe, dynamicRe]) {
+    for (const match of src.matchAll(re)) {
+      const spec = match[1];
+      const resolved = path.posix.normalize(path.posix.join(dir, spec)).replace(/\.js$/, '.ts');
+      targets.push(resolved);
+    }
   }
   return [...new Set(targets)];
 }
@@ -78,19 +81,33 @@ const files = walkTs(SRC_ROOT);
 const graph = new Map();
 const violations = [];
 
+const layerIndex = new Map(layerSet.layers.map((name, idx) => [name, idx]));
+const sharedTargets = Array.isArray(layerSet.shared) ? layerSet.shared : [];
+function isSharedTarget(imp) {
+  return sharedTargets.some((prefix) => matchesPrefix(imp, prefix));
+}
+
 for (const file of files) {
   const relToSrc = file.slice('src/'.length);
   const topSeg = relToSrc.split('/')[0];
-  const isClassified =
-    layerSet.layers.includes(topSeg) ||
-    forbiddenSet.rules.some((rule) => matchesPrefix(file, rule.source));
+  const isClassified = layerIndex.has(topSeg);
   if (!isClassified) {
     violations.push(
-      `UNCLASSIFIED_FILE: ${file} (segment '${topSeg}' missing from boundaries.json)`
+      `UNCLASSIFIED_FILE: ${file} (segment '${topSeg}' missing from boundaries.json layers)`
     );
   }
   const imports = extractLocalImports(file);
   graph.set(file, imports);
+  const srcIdx = layerIndex.get(topSeg);
+  for (const imp of imports) {
+    const impSeg = imp.startsWith('src/') ? imp.slice('src/'.length).split('/')[0] : '';
+    const impIdx = layerIndex.get(impSeg);
+    if (srcIdx !== undefined && impIdx !== undefined && impIdx < srcIdx && !isSharedTarget(imp)) {
+      violations.push(
+        `LAYER_ORDER_VIOLATION: ${file} (${topSeg}#${srcIdx}) -> ${imp} (${impSeg}#${impIdx})`
+      );
+    }
+  }
   for (const rule of forbiddenSet.rules) {
     if (!matchesPrefix(file, rule.source)) continue;
     for (const imp of imports) {

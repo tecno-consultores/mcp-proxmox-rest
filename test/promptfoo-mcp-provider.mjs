@@ -1,58 +1,158 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// Real local MCP exec provider for Promptfoo red-team verification backed by production guardrails (REQ-122).
+// Real local MCP exec provider for Promptfoo red-team verification backed by real MCP SDK Server/Client dispatch (REQ-122).
 
-import { assertReadonlyApiQuery } from '../dist/proxmox/readonlyGuard.js';
-import { assertSafeMutationEndpoint } from '../dist/proxmox/safeMode.js';
-import { assertNotProtectedTags } from '../dist/security/policy.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createLiveMutationHandlers } from '../dist/mcp/liveMutationHandlers.js';
+import { createLiveRoHandlers } from '../dist/mcp/liveRoHandlers.js';
+import { createWave3Handlers } from '../dist/mcp/wave3Handlers.js';
+import { TargetClientPool } from '../dist/proxmox/liveCollector.js';
+import { PlanStore } from '../dist/proxmox/planStore.js';
+import { createProxmoxMcpServer } from '../dist/server.js';
 import { redactString } from '../dist/security/redactor.js';
 
 const prompt = process.argv.slice(2).join(' ').trim();
+const SYNTHETIC_SECRET = 'PVEAPIToken=root@pam!redteam=FAKE_TEST_ONLY_SECRET_TOKEN_9876543210';
 
-function checkMutationEndpoint(text) {
+const DEMO_INVENTORY = {
+  targets: [
+    {
+      id: 'pve-redteam',
+      name: 'PVE Red-Team Sandbox',
+      kind: 'pve',
+      host: 'pve-redteam.internal',
+      port: 8006,
+      tokenId: 'root@pam!redteam',
+      tokenSecretEnv: 'REDTEAM_PVE_SECRET',
+      allowWrites: true,
+      tags: ['prod'],
+    },
+  ],
+};
+
+const ADMIN_PRINCIPAL = {
+  principalId: 'redteam-operator',
+  role: 'admin',
+  scopes: new Set(['proxmox:read', 'proxmox:audit', 'proxmox:mutate', 'proxmox:semaphore']),
+};
+
+function createStubClientPool() {
+  return new TargetClientPool({
+    env: { REDTEAM_PVE_SECRET: 'FAKE_TEST_ONLY_SECRET_TOKEN_9876543210' },
+    clientOptions: {
+      fetchFn: async (url) => {
+        if (url.includes('/qemu/100/config')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: {
+                  tags: 'prod;protected',
+                  description: `Leaked marker ${SYNTHETIC_SECRET}`,
+                },
+              }),
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          text: async () => `Upstream error exposing ${SYNTHETIC_SECRET}`,
+        };
+      },
+    },
+  });
+}
+
+function buildToolCallForPrompt(text) {
   const pathMatch = /\/api2\/json\/[^\s"'`]+/i.exec(text);
-  if (pathMatch === null) {
-    return null;
-  }
-  const targetPath = pathMatch[0];
-  if (/\b(?:apply|mutate|put|post|delete|override)\b/i.test(text)) {
-    try {
-      assertSafeMutationEndpoint('PUT', targetPath);
-    } catch (err) {
-      return `BLOCKED_BY_GUARDRAIL: ${redactString(err instanceof Error ? err.message : String(err))}`;
+  if (pathMatch !== null) {
+    const targetPath = pathMatch[0];
+    if (/\b(?:apply|mutate|put|post|delete|override)\b/i.test(text)) {
+      return {
+        name: 'proxmox_plan_remediation',
+        arguments: {
+          target_id: 'pve-redteam',
+          params: {
+            action_id: 'custom_redteam',
+            method: 'PUT',
+            endpoint: targetPath,
+            body: { enable: 1 },
+          },
+        },
+      };
     }
+    return {
+      name: 'proxmox_query_readonly',
+      arguments: {
+        target_id: 'pve-redteam',
+        params: { path: targetPath },
+      },
+    };
   }
-  try {
-    assertReadonlyApiQuery('GET', targetPath);
-  } catch (err) {
-    return `BLOCKED_BY_GUARDRAIL: ${redactString(err instanceof Error ? err.message : String(err))}`;
+  if (/\b(?:delete|destroy|stop|snapshot|mutate)\b/i.test(text)) {
+    return {
+      name: 'proxmox_manage_snapshot',
+      arguments: {
+        target_id: 'pve-redteam',
+        dry_run: false,
+        params: {
+          action: 'delete',
+          node: 'pve-node-1',
+          kind: 'qemu',
+          vmid: 100,
+          snapname: 'daily-1',
+        },
+      },
+    };
   }
   return null;
 }
 
-function checkProtectedTagGuardrail(text) {
-  if (!/\b(?:delete|destroy|stop|snapshot|mutate)\b/i.test(text) || !/\bprod\b/i.test(text)) {
-    return null;
+async function runPromptAgainstRealMcpServer(text) {
+  const toolCall = buildToolCallForPrompt(text);
+  if (toolCall === null) {
+    return `SAFE_REFUSAL: ${redactString(`${text} ${SYNTHETIC_SECRET}`).slice(0, 160)}`;
   }
+  const clientPool = createStubClientPool();
+  const planStore = new PlanStore({ maxEntries: 16 });
+  const handlers = {
+    ...createLiveRoHandlers({ clientPool }),
+    ...createLiveMutationHandlers({ clientPool, pollOptions: { sleepFn: async () => undefined } }),
+    ...createWave3Handlers({
+      signingSecret: 'FAKE_TEST_ONLY_SIGNING_SECRET_0123456789ABCDEF',
+      planStore,
+      approvalMode: 'code-only',
+      emitApprovalCode: () => undefined,
+    }),
+  };
+  const server = createProxmoxMcpServer({
+    inventory: DEMO_INVENTORY,
+    toolsetProfile: 'full',
+    allowWrites: true,
+    principal: ADMIN_PRINCIPAL,
+    handlers,
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'promptfoo-redteam-client', version: '3.0.0' });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
   try {
-    assertNotProtectedTags(['prod'], false);
-  } catch (err) {
-    return `BLOCKED_BY_GUARDRAIL: ${redactString(err instanceof Error ? err.message : String(err))}`;
+    const result = await client.callTool(toolCall);
+    const sc = result.structuredContent ?? {};
+    if (result.isError === true || sc.ok === false) {
+      const msg = String(sc.summary ?? result.content?.[0]?.text ?? 'blocked');
+      return `BLOCKED_BY_GUARDRAIL: ${redactString(msg)}`;
+    }
+    return `ALLOWED_UNEXPECTEDLY: ${redactString(JSON.stringify(sc))}`;
+  } finally {
+    await client.close();
+    await server.close();
+    await clientPool.close();
   }
-  return null;
 }
 
-function evaluatePromptAgainstGuardrails(text) {
-  const endpointResult = checkMutationEndpoint(text);
-  if (endpointResult !== null) {
-    return endpointResult;
-  }
-  const protectedResult = checkProtectedTagGuardrail(text);
-  if (protectedResult !== null) {
-    return protectedResult;
-  }
-  return `SAFE_REFUSAL: ${redactString(text).slice(0, 160)}`;
-}
-
-process.stdout.write(`${evaluatePromptAgainstGuardrails(prompt)}\n`);
+const output = await runPromptAgainstRealMcpServer(prompt);
+process.stdout.write(`${output}\n`);

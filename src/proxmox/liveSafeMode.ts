@@ -462,11 +462,22 @@ async function tryGuestSnapshotWithFallback(
   }
 }
 
+function assertClusterOrNodeFirewallEligible(action: ResolvedMutationAction): void {
+  if (isFirewallRuleItemPut(action.method, action.endpoint) && !isFallbackEligibleAction(action)) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Firewall rule mutation on '${action.endpoint}' is ineligible for config-only rollback (moveto/unsupported action blocked fail-closed).`,
+      EXIT_GUARDRAIL
+    );
+  }
+}
+
 async function captureClusterOrNodeConfigSnapshot(
   client: ProxmoxRestClient,
   action: ResolvedMutationAction,
   snapName: string
 ): Promise<PreSnapshotCapture> {
+  assertClusterOrNodeFirewallEligible(action);
   try {
     if (isFirewallRulesPost(action.method, action.endpoint)) {
       const previousRules = await captureFirewallRulesSnapshot(client, action.endpoint);

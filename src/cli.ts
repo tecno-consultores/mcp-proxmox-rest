@@ -87,9 +87,10 @@ export function buildDefaultMainOptions(): ResolvedDirectMainOptions {
 export async function runDirectMain(options: DirectMainOptions = {}): Promise<void> {
   const resolved: ResolvedDirectMainOptions = { ...buildDefaultMainOptions(), ...options };
   try {
-    const outcome = await dispatchDirectCli(resolved.args, resolved.io, resolved.env);
+    const outcome = await dispatchDirectCli(resolved.args, resolved.io, resolved.env, (runtime) => {
+      attachIdempotentShutdown(runtime, resolved.exitFn, resolved.registerSignal);
+    });
     if (outcome.runtime !== undefined) {
-      attachIdempotentShutdown(outcome.runtime, resolved.exitFn, resolved.registerSignal);
       return;
     }
     resolved.exitFn(outcome.exitCode);

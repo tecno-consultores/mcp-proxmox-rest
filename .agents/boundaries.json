@@ -9,14 +9,16 @@
         "cli",
         "runtime",
         "mcp",
+        "server.ts",
+        "semaphore",
         "proxmox",
         "services",
-        "semaphore",
         "config",
         "security",
         "util",
         "version.ts"
-      ]
+      ],
+      "shared": ["src/mcp/outputEnvelope.ts", "src/mcp/toolCatalog.ts"]
     },
     {
       "kind": "forbidden",

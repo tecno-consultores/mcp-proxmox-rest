@@ -51,9 +51,10 @@ Bare non-TTY invocation (`npx -y @sinfallas/mcp-proxmox-rest`) and explicit `ser
 cp .env.example .env && chmod 0600 .env
 mkdir -p config && touch config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 
-# fileGuard enforces strict 0600 ownership:
-# Either chown 10001:10001 config/proxmox.yaml, OR set PROXMOX_UID=$(id -u) and PROXMOX_GID=$(id -g) in .env.
-docker compose run --rm mcp-proxmox-rest init-inventory --force --output /config/proxmox.yaml
+# fileGuard enforces strict 0600 ownership (note /config is mounted read-only):
+# Generate template on host via stdout, then either chown 10001:10001 config/proxmox.yaml
+# OR set PROXMOX_UID=$(id -u) and PROXMOX_GID=$(id -g) in .env.
+docker compose run --rm mcp-proxmox-rest init-inventory > config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 docker compose up -d
 curl -fsS http://127.0.0.1:8787/healthz
 ```
@@ -76,7 +77,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `PROXMOX_OFFLINE` | `false` | Air-gap mode: blocks all external HTTPS egress (NVD, remote OIDC JWKS, public Proxmox docs, npm registry). Strict boolean. |
 | `PROXMOX_NVD_ENABLED` | `false` | Opt-in live NIST NVD v2.0 CVE enrichment via `safeExternalFetch` (`services.nvd.nist.gov/rest/json/cves/2.0`). |
 | `PROXMOX_NVD_API_KEY` | *(none)* | Optional NIST NVD API v2.0 key sent as `apiKey` header when `PROXMOX_NVD_ENABLED=true`. |
-| `PROXMOX_TASK_TIMEOUT_MS` | `120000` | Strict fail-closed UPID poll timeout in ms (minimum `5000`; `EXIT_CONFIG` on non-integer; zero rollback on timeout). |
+| `PROXMOX_TASK_TIMEOUT_MS` | `600000` | Strict fail-closed UPID poll timeout in ms (minimum `180000`; `EXIT_CONFIG` on non-integer; zero rollback on timeout). |
 | `PROXMOX_ALLOWED_CIDRS` | *(none)* | Optional comma-separated IPv4/IPv6 CIDRs or hosts allowed for Proxmox/PBS/PDM/Semaphore/OIDC targets (DNS-pinned SSRF guard). |
 | `PROXMOX_HTTP_HOST` | `127.0.0.1` | Streamable HTTP listen address (`0.0.0.0` inside Docker Compose container). |
 | `PROXMOX_HTTP_PORT` | `8787` | Streamable HTTP listen port (`0..65535`). |

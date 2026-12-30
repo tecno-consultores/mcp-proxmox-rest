@@ -32,7 +32,7 @@ function walkFiles(dir: string, ext: string): string[] {
   return out;
 }
 
-describe('REQ-077..REQ-080 & REQ-123: 8-Vector Automated Documentation, Manifest, Env, CALM, Stryker & Hygiene Drift Guard', () => {
+describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Documentation, Manifest, Env, CALM, Stryker & Hygiene Drift Guard', () => {
   it('REQ-123 (Vector 1): enforces exact version parity across package.json, src/version.ts, server.json, CALM, Dockerfile, SKILL & EN/ES docs', () => {
     const pkg = JSON.parse(readText('package.json')) as { version: string; name: string };
     const srv = JSON.parse(readText('server.json')) as {

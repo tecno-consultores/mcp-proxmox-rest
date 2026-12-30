@@ -51,9 +51,10 @@ La ejecución sin argumentos y sin TTY (`npx -y @sinfallas/mcp-proxmox-rest`) o 
 cp .env.example .env && chmod 0600 .env
 mkdir -p config && touch config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 
-# fileGuard exige propiedad estricta 0600:
-# O bien ejecuta chown 10001:10001 config/proxmox.yaml, O define PROXMOX_UID=$(id -u) y PROXMOX_GID=$(id -g) en .env.
-docker compose run --rm mcp-proxmox-rest init-inventory --force --output /config/proxmox.yaml
+# fileGuard exige propiedad estricta 0600 (/config se monta en solo lectura):
+# Genera la plantilla en el host vía stdout y luego ejecuta chown 10001:10001 config/proxmox.yaml
+# O define PROXMOX_UID=$(id -u) y PROXMOX_GID=$(id -g) en .env.
+docker compose run --rm mcp-proxmox-rest init-inventory > config/proxmox.yaml && chmod 0600 config/proxmox.yaml
 docker compose up -d
 curl -fsS http://127.0.0.1:8787/healthz
 ```
@@ -76,7 +77,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `PROXMOX_OFFLINE` | `false` | Modo air-gap: bloquea todo egreso HTTPS externo (NVD, OIDC JWKS remoto, docs públicos Proxmox, registro npm). |
 | `PROXMOX_NVD_ENABLED` | `false` | Activa opcionalmente consultas NIST NVD v2.0 vía `safeExternalFetch` (`services.nvd.nist.gov/rest/json/cves/2.0`). |
 | `PROXMOX_NVD_API_KEY` | *(ninguno)* | Clave opcional de NIST NVD API v2.0 enviada como cabecera `apiKey` cuando `PROXMOX_NVD_ENABLED=true`. |
-| `PROXMOX_TASK_TIMEOUT_MS` | `120000` | Tiempo de espera estricto fail-closed para UPID en ms (mínimo `5000`; `EXIT_CONFIG` si no es entero; cero rollback en timeout). |
+| `PROXMOX_TASK_TIMEOUT_MS` | `600000` | Tiempo de espera estricto fail-closed para UPID en ms (mínimo `180000`; `EXIT_CONFIG` si no es entero; cero rollback en timeout). |
 | `PROXMOX_ALLOWED_CIDRS` | *(ninguno)* | Lista separada por comas de CIDRs/hosts IPv4/IPv6 permitidos para PVE/PBS/PDM/Semaphore/OIDC (guardia SSRF con pinning DNS). |
 | `PROXMOX_HTTP_HOST` | `127.0.0.1` | Dirección de escucha Streamable HTTP (`0.0.0.0` dentro del contenedor Compose). |
 | `PROXMOX_HTTP_PORT` | `8787` | Puerto de escucha Streamable HTTP (`0..65535`). |

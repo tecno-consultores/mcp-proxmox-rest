@@ -601,6 +601,7 @@ function recordPveIssues(
     ['fwOpt', 'firewall_options'],
     ['fwRules', 'firewall_rules'],
     ['opts', 'cluster_options'],
+    ['notif', 'cluster_options'],
     ['cluster', 'cluster_status'],
     ['ha', 'ha_status'],
     ['clusterNodes', 'cluster_network'],
@@ -690,6 +691,7 @@ export async function collectPveCisFull(
   const sets: ProbeErrorSets = { forbidden: new Set<string>(), circuitOpen: new Set<string>() };
   const naList = [...PVE_NA_DIRECTIVES];
   recordPveIssues(all, nodeBundle, sets);
+  recordListIssues(guestProbes.guestSnapshots, 'storage_snapshots', sets);
   evaluateSecurityDirectives(checks, all, nowMs);
   evaluateGuestSecurityDirectives(checks, resources, guestProbes, sets);
   evaluateNodeSecurityDirectives(checks, nodeBundle, nowMs);
@@ -750,7 +752,7 @@ async function probeStoreSnapshotsAcrossNamespaces(
   store: string
 ): Promise<readonly SafeGetResult[]> {
   const rootPath = PBS_COLLECTOR_ENDPOINTS.datastoreSnapshots(store);
-  const nsPath = `/api2/json/admin/datastore/${encodeURIComponent(store)}/namespace`;
+  const nsPath = PBS_COLLECTOR_ENDPOINTS.datastoreNamespace(store);
   const [rootRes, nsRes] = await Promise.all([
     safeProbeJson(client, rootPath),
     safeProbeJson(client, nsPath),
@@ -764,7 +766,9 @@ async function probeStoreSnapshotsAcrossNamespaces(
   const nsSnaps = await Promise.all(
     namespaces.map((ns) => safeProbeJson(client, `${rootPath}?ns=${encodeURIComponent(ns)}`))
   );
-  return [rootRes, ...nsSnaps];
+  return nsRes.forbidden || nsRes.circuitOpen
+    ? [rootRes, nsRes, ...nsSnaps]
+    : [rootRes, ...nsSnaps];
 }
 
 function evaluatePbsEncryption(

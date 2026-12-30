@@ -882,8 +882,8 @@ tokens:
       principalId: 'anon',
       durationMs: 1,
     });
-    sink.close?.();
-    sink.close?.();
+    void sink.close?.();
+    void sink.close?.();
     const badLink = path.join(dir, 'sym.ndjson');
     fs.symlinkSync('/nonexistent/target', badLink);
     const badSink = createNdjsonAuditSink(badLink, (e) => auditErrors.push(e));

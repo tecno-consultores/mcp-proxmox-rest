@@ -50,6 +50,15 @@ function ipv4ToInt(ip: string): number {
   return acc >>> 0;
 }
 
+const DECIMAL_PREFIX_RE = /^\d+$/;
+
+function parseDecimalPrefix(raw: string | undefined): number {
+  if (raw === undefined || !DECIMAL_PREFIX_RE.test(raw)) {
+    return Number.NaN;
+  }
+  return Number.parseInt(raw, 10);
+}
+
 function isValidIpv4Prefix(prefix: number): boolean {
   return Number.isInteger(prefix) && prefix >= 0 && prefix <= 32;
 }
@@ -57,7 +66,7 @@ function isValidIpv4Prefix(prefix: number): boolean {
 function parseCidrParts(cidr: string): readonly [string, number] {
   const parts = cidr.split('/');
   const network = parts[0] ?? '';
-  const prefix = Number(parts[1]);
+  const prefix = parseDecimalPrefix(parts[1]);
   if (parts.length !== 2 || !net.isIPv4(network) || !isValidIpv4Prefix(prefix)) {
     throw new ProxmoxSecurityError(
       'SSRF_BLOCKED',
@@ -90,7 +99,7 @@ function parseIpv6CidrParts(cidr: string): readonly [bigint, number] | null {
     return null;
   }
   const netBig = parseIpv6ToBigInt(parts[0] ?? '');
-  const prefix = Number(parts[1]);
+  const prefix = parseDecimalPrefix(parts[1]);
   return netBig !== null && isValidIpv6Prefix(prefix) ? [netBig, prefix] : null;
 }
 

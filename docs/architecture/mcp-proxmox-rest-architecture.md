@@ -119,7 +119,7 @@ src/
 | Profile | Tool Count | Mutations Included | Target Operator Persona |
 | :--- | :-: | :-: | :--- |
 | `sre-ro` *(default)* | `15` | `0` | Read-only SRE fleet diagnostics, PBS RPO, blast radius & official docs grounding |
-| `secops-audit` | `12` | `0` | Security auditor (30-directive CIS, CVEs, Ed25519 drift, SARIF 2.1.0, remediation plans/HCL) |
+| `secops-audit` | `12` | `0` | Security auditor (30-directive CIS, CVEs, Ed25519 drift, SARIF 2.1.0, HCL; `11` effective under `secops` role since `proxmox_plan_remediation` requires `proxmox:mutate`) |
 | `pbs-backup` | `10` | `2` (`manage_snapshot`, `trigger_backup_or_verify`) | Backup/DR operator (mutations gated by triple lock) |
 | `vmware-migration` | `13` | `0` | Migration engineer (cluster/storage/HA/workload/network + VMware readiness + HCL export) |
 | `full` | `29` | `6` (all gated by triple lock) | Full platform engineer (explicit write & scope opt-in required) |

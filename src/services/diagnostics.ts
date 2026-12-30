@@ -323,13 +323,31 @@ function classifyBackupStatus(
   return rec.lastBackupAgeHours > rpoHours || !rec.verified ? 'stale' : 'ok';
 }
 
+function isBetterBackupRecord(candidate: BackupRecord, existing: BackupRecord): boolean {
+  if (candidate.verified !== existing.verified) {
+    return candidate.verified;
+  }
+  return candidate.lastBackupAgeHours < existing.lastBackupAgeHours;
+}
+
+function indexBestBackupByVmid(backups: readonly BackupRecord[]): Map<number, BackupRecord> {
+  const byVmid = new Map<number, BackupRecord>();
+  for (const rec of backups) {
+    const prev = byVmid.get(rec.vmid);
+    if (prev === undefined || isBetterBackupRecord(rec, prev)) {
+      byVmid.set(rec.vmid, rec);
+    }
+  }
+  return byVmid;
+}
+
 export function analyzePbsAndBackupCoverage(
   datastores: readonly PbsDatastoreSummary[],
   workloads: readonly WorkloadSummary[],
   backups: readonly BackupRecord[],
   rpoHours = 24
 ): Record<string, unknown> {
-  const byVmid = new Map<number, BackupRecord>(backups.map((rec) => [rec.vmid, rec]));
+  const byVmid = indexBestBackupByVmid(backups);
   const unprotectedVmids = workloads
     .filter((g) => classifyBackupStatus(byVmid.get(g.vmid), rpoHours) === 'unprotected')
     .map((g) => g.vmid);
