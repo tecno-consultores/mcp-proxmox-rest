@@ -9,6 +9,9 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+### Corregido
+- **Compuerta Stryker MSI por Archivo en Shard `mcp-runtime` (`src/services/cveMatcher.ts`):** Añadidas aserciones conductuales dirigidas en `tests/v300McpRuntimeMutationKill.unit.ts` (cubriendo bordes del comparador Debian `dpkg`, entradas NVD v2.0 malformadas, recortes de cotas `versionStart`/`versionEnd`, fronteras exactas inclusivas/exclusivas, filtrado HTTP `199`/`200`/`300`, tope `MAX_NVD_KEYWORD_QUERIES=3`, preservación explícita de `keywordSearch`/`cpeName` y `deduplicateAdvisories`), elevando `src/services/cveMatcher.ts` de `78.39%` (`399/509`) a **`88.21%` (`449/509`)** y aprobando los `9/9` archivos del shard `mcp-runtime` con **`86.05%` (`1351/1570`)** de MSI global.
+
 ## [3.0.1] - 2026-12-31
 
 ### Corregido

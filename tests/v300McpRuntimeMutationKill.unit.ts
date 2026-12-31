@@ -266,6 +266,329 @@ describe('REQ-120 MCP-Runtime Shard Mutation Kill Suite', () => {
     expect(seenHeaders[0]?.accept).toBe('application/json');
   });
 
+  it('kills cveMatcher.ts dpkg, range boundary, NVD parser, HTTP status, URL & dedup mutants', async () => {
+    // 1. dpkg comparator boundaries: negative epoch, dash-vs-plus revision split, ASCII letter/digit edges, non-digit upstream
+    expect(compareDpkgVersions('-1:2.0', '0:2.0')).toBe(0);
+    expect(compareDpkgVersions('1.0-9', '1.0+1')).toBeLessThan(0);
+    expect(compareDpkgVersions('1.0A', '1.0@')).toBeLessThan(0);
+    expect(compareDpkgVersions('1.0Z', '1.0[')).toBeLessThan(0);
+    expect(compareDpkgVersions('1.0a', '1.0`')).toBeLessThan(0);
+    expect(compareDpkgVersions('1.0z', '1.0{')).toBeLessThan(0);
+    expect(compareDpkgVersions('1.9', '1.10')).toBeLessThan(0);
+    expect(compareDpkgVersions('v2', '0')).toBe(0);
+    expect(compareDpkgVersions('v2', '1')).toBeLessThan(0);
+
+    // 2. NVD parser: malformed entries, vulnerable:false, missing end bound, trimmed bounds, description exact value, single-token component match
+    const parsedMalformed = parseNvdV2Payload(
+      JSON.stringify({
+        vulnerabilities: [
+          null,
+          'not-an-object',
+          { cve: null },
+          { cve: 'bad-cve' },
+          { cve: { id: '' } },
+          {
+            cve: {
+              id: 'CVE-2026-SKIP1',
+              descriptions: [{ lang: 'es', value: 'solo espanol' }],
+              configurations: [
+                {
+                  nodes: [
+                    null,
+                    {
+                      cpeMatch: [
+                        null,
+                        'bad-match',
+                        {
+                          vulnerable: false,
+                          criteria: 'cpe:2.3:a:proxmox:proxmox_ve:*',
+                          versionEndExcluding: '9.0.0',
+                        },
+                        {
+                          vulnerable: true,
+                          criteria: 'cpe:2.3:a:proxmox:proxmox_ve:*',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      })
+    );
+    expect(parsedMalformed).toEqual([]);
+
+    const parsedValid = parseNvdV2Payload(
+      JSON.stringify({
+        vulnerabilities: [
+          {
+            cve: {
+              id: 'CVE-2026-TRIM1',
+              descriptions: [{ lang: 'en', value: 'Proxmox backup ACL bypass' }],
+              configurations: [
+                {
+                  nodes: [
+                    {
+                      cpeMatch: [
+                        {
+                          vulnerable: true,
+                          criteria: 'cpe:2.3:a:vendor:product:*',
+                          versionStartExcluding: '  3.1.0  ',
+                          versionEndExcluding: '  3.2.5  ',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            cve: {
+              id: 'CVE-2026-TRIM2',
+              descriptions: [{ lang: 'en', value: 12345 }],
+              configurations: [
+                {
+                  nodes: [
+                    {
+                      cpeMatch: [
+                        {
+                          vulnerable: true,
+                          criteria: 'datacenter manager',
+                          versionStartIncluding: '  0.1.0  ',
+                          versionEndIncluding: '  0.2.0  ',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      })
+    );
+    expect(parsedValid).toHaveLength(2);
+    expect(parsedValid[0]).toMatchObject({
+      cveId: 'CVE-2026-TRIM1',
+      component: 'proxmox-backup-server',
+      startVersion: '3.1.0',
+      startExclusive: true,
+      fixedVersion: '3.2.5',
+      summary: 'Proxmox backup ACL bypass',
+    });
+    expect(parsedValid[0]?.fixedInclusive).toBeUndefined();
+    expect(parsedValid[1]).toMatchObject({
+      cveId: 'CVE-2026-TRIM2',
+      component: 'proxmox-datacenter-manager',
+      startVersion: '0.1.0',
+      fixedVersion: '0.2.0',
+      fixedInclusive: true,
+      summary: '',
+    });
+    expect(parsedValid[1]?.startExclusive).toBeUndefined();
+
+    // 3. Exact startExclusive / startInclusive & fixedExclusive / fixedInclusive matching boundaries
+    const boundaryAdvisories = [
+      {
+        cveId: 'CVE-2026-EX-START',
+        component: 'pve-manager' as const,
+        startVersion: '8.0.0',
+        startExclusive: true,
+        fixedVersion: '8.5.0',
+        fixedInclusive: false,
+        severity: 'HIGH' as const,
+        summary: 'exclusive start & end',
+        source: 'nvd_v2' as const,
+      },
+      {
+        cveId: 'CVE-2026-IN-BOTH',
+        component: 'pve-manager' as const,
+        startVersion: '8.0.0',
+        startExclusive: false,
+        fixedVersion: '8.5.0',
+        fixedInclusive: true,
+        severity: 'HIGH' as const,
+        summary: 'inclusive start & end',
+        source: 'nvd_v2' as const,
+      },
+    ];
+    const atStart = await checkFleetCves([{ component: 'pve-manager', version: '8.0.0' }], {
+      offlineMode: false,
+      fetchNvdFn: async () => boundaryAdvisories,
+    });
+    expect(atStart.matches.map((m) => m.cveId)).toContain('CVE-2026-IN-BOTH');
+    expect(atStart.matches.map((m) => m.cveId)).not.toContain('CVE-2026-EX-START');
+
+    const atEnd = await checkFleetCves([{ component: 'pve-manager', version: '8.5.0' }], {
+      offlineMode: false,
+      fetchNvdFn: async () => boundaryAdvisories,
+    });
+    expect(atEnd.matches.map((m) => m.cveId)).toContain('CVE-2026-IN-BOTH');
+    expect(atEnd.matches.map((m) => m.cveId)).not.toContain('CVE-2026-EX-START');
+
+    const aboveEnd = await checkFleetCves([{ component: 'pve-manager', version: '8.5.1' }], {
+      offlineMode: false,
+      fetchNvdFn: async () => boundaryAdvisories,
+    });
+    expect(aboveEnd.matches.map((m) => m.cveId)).not.toContain('CVE-2026-IN-BOTH');
+    expect(aboveEnd.matches.map((m) => m.cveId)).not.toContain('CVE-2026-EX-START');
+
+    const midRange = await checkFleetCves([{ component: 'pve-manager', version: '8.3.0' }], {
+      offlineMode: false,
+      fetchNvdFn: async () => boundaryAdvisories,
+    });
+    expect(midRange.matches.map((m) => m.cveId)).toContain('CVE-2026-EX-START');
+
+    // 4. HTTP status boundaries (199, 200, 300) & undefined nvdApiKey header omission
+    const validOneBody = JSON.stringify({
+      vulnerabilities: [
+        {
+          cve: {
+            id: 'CVE-2026-HTTP1',
+            descriptions: [{ lang: 'en', value: 'Proxmox VE bug' }],
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:a:proxmox:proxmox_ve:*',
+                        versionEndExcluding: '9.0.0',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const noKeyHeaders: Array<Record<string, string>> = [];
+    for (const [status, expectedLen] of [
+      [199, 0],
+      [200, 1],
+      [300, 0],
+    ] as const) {
+      const fn = createSafeNvdFetchFn({
+        dnsLookupFn: async () => [{ address: '93.184.216.34' }],
+        fetchFn: async (_u, init) => {
+          noKeyHeaders.push((init?.headers ?? {}) as Record<string, string>);
+          if (status < 200) {
+            return {
+              status,
+              headers: new Headers(),
+              body: null,
+              text: async () => validOneBody,
+            } as unknown as Response;
+          }
+          return new Response(validOneBody, { status });
+        },
+      });
+      const out = await fn(
+        'https://services.nvd.nist.gov/rest/json/cves/2.0',
+        new AbortController().signal
+      );
+      expect(out).toHaveLength(expectedLen);
+    }
+    expect(noKeyHeaders[0]?.apiKey).toBeUndefined();
+
+    // 5. Keyword cap (<= 3), explicit keywordSearch/cpeName single-URL preservation, SSRF external feed check & dedup startVersion distinction
+    const cappedUrls: string[] = [];
+    let batchIdx = 0;
+    const cappedReport = await checkFleetCves(
+      [
+        { component: 'proxmox-backup-server', version: '4.0.0' },
+        { component: 'pve-manager', version: '8.2.0' },
+        { component: 'qemu', version: '9.1.0' },
+        { component: 'ceph', version: '19.0.0' },
+      ],
+      {
+        offlineMode: false,
+        fetchNvdFn: async (url) => {
+          cappedUrls.push(url);
+          batchIdx += 1;
+          if (batchIdx === 1) {
+            return [
+              {
+                cveId: 'CVE-2026-DEDUP1',
+                component: 'pve-manager',
+                startVersion: '9.0.0',
+                fixedVersion: '9.5.0',
+                severity: 'HIGH',
+                summary: '9.x range only',
+                source: 'nvd_v2',
+              },
+            ];
+          }
+          if (batchIdx === 2) {
+            return [
+              {
+                cveId: 'CVE-2026-DEDUP1',
+                component: 'pve-manager',
+                fixedVersion: '9.5.0',
+                severity: 'HIGH',
+                summary: 'unbounded start matches 8.2.0',
+                source: 'nvd_v2',
+              },
+            ];
+          }
+          return [];
+        },
+      }
+    );
+    expect(cappedUrls).toHaveLength(3);
+    expect(cappedReport.matches.map((m) => m.cveId)).toContain('CVE-2026-DEDUP1');
+
+    const explicitKwUrls: string[] = [];
+    await checkFleetCves(
+      [
+        { component: 'proxmox-backup-server', version: '4.0.0' },
+        { component: 'pve-manager', version: '8.2.0' },
+      ],
+      {
+        offlineMode: false,
+        nvdBaseUrl: 'https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=custom-pve',
+        fetchNvdFn: async (url) => {
+          explicitKwUrls.push(url);
+          return [];
+        },
+      }
+    );
+    expect(explicitKwUrls).toHaveLength(1);
+    expect(explicitKwUrls[0]).toContain('keywordSearch=custom-pve');
+
+    const explicitCpeUrls: string[] = [];
+    await checkFleetCves(
+      [
+        { component: 'proxmox-backup-server', version: '4.0.0' },
+        { component: 'pve-manager', version: '8.2.0' },
+      ],
+      {
+        offlineMode: false,
+        nvdBaseUrl: 'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:a:proxmox:ve',
+        fetchNvdFn: async (url) => {
+          explicitCpeUrls.push(url);
+          return [];
+        },
+      }
+    );
+    expect(explicitCpeUrls).toHaveLength(1);
+    expect(explicitCpeUrls[0]).not.toContain('keywordSearch=');
+
+    await expect(
+      checkFleetCves([{ component: 'pve-manager', version: '8.2.0' }], {
+        offlineMode: false,
+        nvdBaseUrl: 'http://services.nvd.nist.gov/rest/json/cves/2.0',
+        fetchNvdFn: async () => [],
+      })
+    ).rejects.toBeInstanceOf(ProxmoxSecurityError);
+  });
+
   it('kills httpTransport.ts survived + NoCoverage mutants (publicOrigin, rate-limit 429, audit errors metric, XFF hops & Host)', async () => {
     const dir = makeTempDir('mcp-http-mk-');
     const badAuditDir = path.join(dir, 'audit-is-a-dir');

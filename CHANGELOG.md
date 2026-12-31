@@ -9,6 +9,9 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+### Fixed
+- **Stryker `mcp-runtime` Per-File MSI Gate (`src/services/cveMatcher.ts`):** Added targeted behavioral mutation-killing assertions in `tests/v300McpRuntimeMutationKill.unit.ts` (covering Debian `dpkg` comparator edges, NVD v2.0 malformed entries, trimmed `versionStart`/`versionEnd` bounds, exact inclusive/exclusive matching boundaries, HTTP `199`/`200`/`300` status gating, `MAX_NVD_KEYWORD_QUERIES=3` capping, explicit `keywordSearch`/`cpeName` preservation, and `deduplicateAdvisories`), raising `src/services/cveMatcher.ts` from `78.39%` (`399/509`) to **`88.21%` (`449/509`)** and clearing all `9/9` files in the `mcp-runtime` shard at **`86.05%` (`1351/1570`)** overall MSI.
+
 ## [3.0.1] - 2026-12-31
 
 ### Fixed
