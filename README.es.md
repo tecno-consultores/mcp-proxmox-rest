@@ -11,7 +11,7 @@ Hermano arquitectónico de [`@sinfallas/mcp-mikrotik-rest`](https://github.com/t
 
 ---
 
-## Estado (`v3.0.0` — Certificado QA-11X Enterprise)
+## Estado (`v3.0.1` — Certificado QA-11X Enterprise)
 
 Los `123` requisitos EARS (`REQ-001..REQ-123`, con el deploy CI de `REQ-025` reemplazado por [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) y las **`29/29` herramientas MCP activas** (`23` RO/planificación/exportación/documentación + `6` mutaciones Safe Mode v2 opt-in incluyendo aprovisionamiento curado LXC/QEMU y clonado de plantillas LXC) están implementadas, conectadas a recolectores HTTPS REST PVE/PBS/PDM verificados contra esquemas reales, **Safe Mode v2 / `PlanStore` v3** (`plan_id` vinculado a dominio y principal, código de aprobación `stderr` Base32 de 128 bits / 26 caracteres con bloqueo tras 3 intentos, HTTP estrictamente `code-only`, lista blanca `Origin`, rollback config-only de firewall en 3 niveles con `digest` refrescado y aborto ante ediciones concurrentes, soporte de CA privada corporativa `tls_ca_file` + pinning IP DNS, parseo estricto fail-closed de variables de entorno, `PROXMOX_BASELINE_DIR` obligatorio + verificación Ed25519 conectada, comparador `dpkg` completo + NVD v2.0 real, soporte RO limpio para PDM, colectores segmentados multi-nodo fail-loud), runtime Docker de producción `node:24-slim` fijado por digest, pirámide real de pruebas de 4 capas y Stryker en 3 shards (`30` módulos críticos, `MSI >= 80%` global y por archivo).
 

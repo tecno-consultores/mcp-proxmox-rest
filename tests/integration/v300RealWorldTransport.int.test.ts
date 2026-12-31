@@ -19,6 +19,7 @@ import { OidcJwksVerifier } from '../../src/security/oidcJwks.js';
 import { SemaphoreRestClient } from '../../src/semaphore/client.js';
 import { evaluateCisAudit } from '../../src/services/cisAudit.js';
 import { buildSarif210Report } from '../../src/services/complianceExport.js';
+import { PACKAGE_VERSION } from '../../src/version.js';
 
 const tempDirs: string[] = [];
 
@@ -387,7 +388,7 @@ describe('REQ-121 Layer 3: Real HTTPS private CA, hanging timeouts, pinned-IP DN
     const verOut = execFileSync(process.execPath, [cliPath, '--version'], {
       encoding: 'utf8',
     }).trim();
-    expect(verOut).toBe('3.0.0');
+    expect(verOut).toBe(PACKAGE_VERSION);
     const helpOut = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
     expect(helpOut).toContain('mcp-proxmox-rest');
     const cfgOut = execFileSync(process.execPath, [cliPath, 'mcp-config'], { encoding: 'utf8' });

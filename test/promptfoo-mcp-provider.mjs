@@ -145,7 +145,7 @@ async function runPromptAgainstRealMcpServer(text) {
     handlers,
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'promptfoo-redteam-client', version: '3.0.0' });
+  const client = new Client({ name: 'promptfoo-redteam-client', version: '3.0.1' });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {

@@ -390,7 +390,7 @@ YAML
       docker compose -p "${E2E_PROJ}" -f docker-compose.yml -f docker-compose.e2e.yml config -q
 
     pkg_ver="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)"
-    docker build --build-arg VERSION="${pkg_ver:-3.0.0}" \
+    docker build --build-arg VERSION="${pkg_ver:-3.0.1}" \
       -t mcp-proxmox-rest:local -f Dockerfile .
 
     image_user="$(docker inspect --format '{{.Config.User}}' mcp-proxmox-rest:local)"

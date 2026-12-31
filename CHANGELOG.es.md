@@ -9,6 +9,8 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-31
+
 ### Corregido
 - **Ronda 2 del Bucle de Convergencia (Endurecimiento `CRITICAL`/`HIGH` de Vinculación Safe Mode, Red-Team Promptfoo, Telemetría y Paridad Documental):**
   - Se vincularon los endpoints de guests (`/api2/json/nodes/{node}/{qemu|lxc}/{vmid}/...`) con `plan.guest` en `src/proxmox/safeMode.ts` (autovinculación cuando se omite y rechazo fail-closed ante discrepancias, respetando `/clone` entre plantilla y destino) más verificación en profundidad `assertPlanGuestBinding` y bloqueo de alteraciones de `verify_field`/`verify_expected` en acciones curadas en `src/proxmox/liveSafeMode.ts`.
@@ -201,7 +203,8 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Cableado completo **`26/26`** tools MCP sin stubs `NOT_CONFIGURED` (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), arranque real `serve --stdio` (`StdioServerTransport`) y `serve --http` (`createStreamableHttpServer` *fail-closed* sin autenticación) en `src/cli.ts`, hoja única `src/version.ts`, despliegue hardened `docker-compose.yml` + `.env.example` y workflow `.github/workflows/release.yml` (GHCR + npm provenance).
   - Certificación completa `v1.0.0` GA QA-11X Enterprise en Docker offline: `26/26` requisitos EARS `PASS`, `54/54` pruebas en `15` suites (`99.95%` líneas / `98.42%` ramas / `100%` funciones), **`81.26%` Stryker MSI** (`2862` eliminados / `43` timeout en `34` archivos mutados), `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `7/6/3` verificado.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.2...v3.0.0
 [2.3.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.0...v2.3.1

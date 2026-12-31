@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v3.0.0`)
+# Architectural Blueprint — `@sinfallas/mcp-proxmox-rest` (`v3.0.1`)
 
 > 🌐 **Language:** **English (Canonical)** · [🇪🇸 Leer en Español](mcp-proxmox-rest-architecture.es.md)
 
-**Status:** `IMPLEMENTED_V3_0_0` (Certified under QA-11X Enterprise — see [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
+**Status:** `IMPLEMENTED_V3_0_1` (Certified under QA-11X Enterprise — see [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json), and [EARS Specs Index](../specs/README.md))  
 **Package & Distribution:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, MIT Open Source)  
 **Target Runtime:** TypeScript 5.9+ · Node.js `>= 20.19.0` (Docker runtime: `node:24-slim@sha256:...` non-root `USER 10001:10001`) · `pnpm` · Zero external DB · Zero SSH  
 **Architectural Sibling:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -51,7 +51,7 @@ See the machine-validated model in [`architecture/mcp-proxmox-rest.calm.json`](.
 flowchart LR
     Client["AI Agent / MCP Client (stdio or Streamable HTTP)"]
     Scraper["Prometheus Scraper (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.0.0 (Stateless Node >=20.19 / node:24-slim, 0 DB, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.0.1 (Stateless Node >=20.19 / node:24-slim, 0 DB, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / PEM JWT (sub) / DNS-Pinned OIDC JWKS / Origin Guard"]
         Profiles["5 Toolset Profiles + 29 Strict Zod Schemas + PlanStore v3 (Principal/Domain)"]
         Guard["5-Barrier RO Guard + Safe Mode v2 + 3-Level Firewall Rollback + IaC Drift Check"]
@@ -91,7 +91,7 @@ Enforced by [`.agents/boundaries.json`](../../.agents/boundaries.json), `scripts
 
 ```text
 src/ (bottom-up dependency order per .agents/boundaries.json)
-├── version.ts     # Single leaf PACKAGE_VERSION source ('3.0.0')
+├── version.ts     # Single leaf PACKAGE_VERSION source ('3.0.1')
 ├── util/          # Leaf coercion helpers (coerce.ts)
 ├── security/      # errors, redactor, fileGuard, ipv6Canonical, ssrfGuard, externalFetch,
 │                  # jwtVerifier, oidcJwks, rbac, policy, pagination, httpSecurity

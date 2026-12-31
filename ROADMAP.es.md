@@ -5,7 +5,7 @@
 
 > 🌐 **Idioma:** [🇬🇧 Read in English](ROADMAP.md) · **Español**
 >
-> **Política Patrón A (Hoja de Ruta Viva):** registra únicamente hitos activos y planificados. Todos los hitos `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`, `v2.0.0`, `v2.1.0`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2` y **`v3.0.0`** (**Olas 1–5 + verificación de actualización en `doctor --live` + aprovisionamiento curado LXC/QEMU + endurecimiento P0 + endurecimiento BREAKING fail-closed v3.0.0, rediseño de dominio y pirámide de pruebas reales de 4 capas**, `REQ-001..REQ-123`) completaron su certificación QA-11X Enterprise y se graduaron en [`CHANGELOG.es.md`](CHANGELOG.es.md).
+> **Política Patrón A (Hoja de Ruta Viva):** registra únicamente hitos activos y planificados. Todos los hitos `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.2.1`, `v2.0.0`, `v2.1.0`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v3.0.0` y **`v3.0.1`** (**Olas 1–5 + verificación de actualización en `doctor --live` + aprovisionamiento curado LXC/QEMU + endurecimiento P0 + endurecimiento BREAKING fail-closed v3.0.0, rediseño de dominio, pirámide de pruebas reales de 4 capas y endurecimiento de convergencia v3.0.1**, `REQ-001..REQ-123`) completaron su certificación QA-11X Enterprise y se graduaron en [`CHANGELOG.es.md`](CHANGELOG.es.md).
 
 ## Hitos Activos y Planificados (`v3.x`)
 

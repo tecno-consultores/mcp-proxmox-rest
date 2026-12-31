@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.26",
-        "version": "3.0.0",
+        "version": "3.0.1",
         "project": "mcp-proxmox-rest",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-rest-architecture",
   "name": "mcp-proxmox-rest Zero-Trust Proxmox Fleet Architecture (FINOS CALM)",
-  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v3.0.0 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with fail-closed PlanStore domain/principal binding, 128-bit approval codes + 3-attempt lockout, 3-level firewall rollback, curated Safe Mode v2 LXC/QEMU provisioning, strict Origin & loopback /healthz guards, private CA tls_ca_file support, DNS-pinned undici connectors, zero SSH, zero external DB, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
+  "description": "Declarative trust-boundary architecture for @sinfallas/mcp-proxmox-rest v3.0.1 (Zero-Trust standalone MCP server over native PVE/PBS/PDM HTTPS REST APIs with fail-closed PlanStore domain/principal binding, 128-bit approval codes + 3-attempt lockout, 3-level firewall rollback, curated Safe Mode v2 LXC/QEMU provisioning, strict Origin & loopback /healthz guards, private CA tls_ca_file support, DNS-pinned undici connectors, zero SSH, zero external DB, OIDC JWKS, Prometheus RED telemetry, async NDJSON audit sink, SARIF 2.1.0 export, and opt-in Semaphore REST API connector).",
   "nodes": [
     {
       "unique-id": "mcp-ai-client",

@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v3.0.0`)
+# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v3.0.1`)
 
 > 🌐 **Idioma:** [🇬🇧 Read in English](mcp-proxmox-rest-architecture.md) · **Español**
 
-**Estado:** `IMPLEMENTED_V3_0_0` (Certificado QA-11X Enterprise — ver [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
+**Estado:** `IMPLEMENTED_V3_0_1` (Certificado QA-11X Enterprise — ver [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
 **Paquete y Distribución:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, licencia MIT)  
 **Runtime Objetivo:** TypeScript 5.9+ · Node.js `>= 20.19.0` (runtime Docker: `node:24-slim@sha256:...` no-root `USER 10001:10001`) · `pnpm` · Cero BD externa · Cero SSH  
 **Hermano Arquitectónico:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -51,7 +51,7 @@ Consulta el modelo validado por máquina en [`architecture/mcp-proxmox-rest.calm
 flowchart LR
     Client["Agente IA / Cliente MCP (stdio o Streamable HTTP)"]
     Scraper["Scraper Prometheus (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.0.0 (Node >=20.19 / node:24-slim Stateless, 0 BD, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.0.1 (Node >=20.19 / node:24-slim Stateless, 0 BD, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / JWT PEM (sub) / OIDC JWKS DNS Fijado / Guardia Origin"]
         Profiles["5 Perfiles + 29 Esquemas Zod Estrictos + PlanStore v3 (Principal/Dominio)"]
         Guard["Guardia RO 5 Barreras + Safe Mode v2 + Rollback Firewall 3 Niveles + Chequeo IaC"]
@@ -91,7 +91,7 @@ Verificada por [`.agents/boundaries.json`](../../.agents/boundaries.json), `scri
 
 ```text
 src/ (orden de dependencias de abajo hacia arriba según .agents/boundaries.json)
-├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.0.0')
+├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.0.1')
 ├── util/          # Coerción hoja (coerce.ts)
 ├── security/      # errors, redactor, fileGuard, ipv6Canonical, ssrfGuard, externalFetch,
 │                  # jwtVerifier, oidcJwks, rbac, policy, pagination, httpSecurity
