@@ -9,7 +9,10 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-31
+
 ### Fixed
+- **Human-Ratified `REQ-109` Strict File Ownership Delta (`docs/specs/features/v300-fail-closed-hardening-and-real-world-pyramid.spec.md`):** Ratified strict `stats.uid === current process UID` enforcement in `src/security/fileGuard.ts` and amended `REQ-109` wording to remove the `or 0` read-only container exception, closing convergence decision `fileguard.req109-uid0-delta`.
 - **Stryker `mcp-runtime` Per-File MSI Gate (`src/services/cveMatcher.ts`):** Added targeted behavioral mutation-killing assertions in `tests/v300McpRuntimeMutationKill.unit.ts` (covering Debian `dpkg` comparator edges, NVD v2.0 malformed entries, trimmed `versionStart`/`versionEnd` bounds, exact inclusive/exclusive matching boundaries, HTTP `199`/`200`/`300` status gating, `MAX_NVD_KEYWORD_QUERIES=3` capping, explicit `keywordSearch`/`cpeName` preservation, and `deduplicateAdvisories`), raising `src/services/cveMatcher.ts` from `78.39%` (`399/509`) to **`88.21%` (`449/509`)** and clearing all `9/9` files in the `mcp-runtime` shard at **`86.05%` (`1351/1570`)** overall MSI.
 
 ## [3.0.1] - 2026-12-31
@@ -206,7 +209,8 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
   - Unified `26/26` MCP tool wiring with zero `NOT_CONFIGURED` stubs (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), live `serve --stdio` (`StdioServerTransport`) & `serve --http` (`createStreamableHttpServer` fail-closed without auth) in `src/cli.ts`, single leaf `src/version.ts`, hardened non-root `docker-compose.yml` + `.env.example`, and tag-triggered `.github/workflows/release.yml` (GHCR + npm provenance).
   - Full `v1.0.0` GA QA-11X Enterprise certification in offline Docker: `26/26` EARS requirements `PASS`, `54/54` tests across `15` suites (`99.95%` lines / `98.42%` branches / `100%` functions), **`81.26%` Stryker MSI** (`2862` killed / `43` timeout across `34` mutated files), `0` ESLint warnings (`CC <= 5`), `0` Trivy HIGH/CRITICAL findings, and CALM `7/6/3` verified.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.2...v3.0.0
 [2.3.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.1...v2.3.2

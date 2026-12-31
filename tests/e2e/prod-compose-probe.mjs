@@ -52,7 +52,7 @@ async function main() {
   assert(proxiedHz.status === 403, `Expected proxied /healthz 403, got ${proxiedHz.status}`);
 
   // Authenticated ES256 JWT MCP call + SARIF export to /tmp/exports inside read_only: true container
-  const client = new Client({ name: 'prod-compose-probe', version: '3.0.1' });
+  const client = new Client({ name: 'prod-compose-probe', version: '3.0.2' });
   const transport = new StreamableHTTPClientTransport(new URL(`http://${HOST}:${PORT}/mcp`), {
     requestInit: {
       headers: {

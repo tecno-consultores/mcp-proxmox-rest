@@ -9,7 +9,10 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-31
+
 ### Corregido
+- **Ratificación Humana de Delta `REQ-109` de Propiedad Estricta (`docs/specs/features/v300-fail-closed-hardening-and-real-world-pyramid.spec.md`):** Se ratificó el control estricto `stats.uid === UID del proceso` en `src/security/fileGuard.ts` y se enmendó la redacción de `REQ-109` eliminando la excepción `or 0` en contenedores read-only, cerrando la decisión de convergencia `fileguard.req109-uid0-delta`.
 - **Compuerta Stryker MSI por Archivo en Shard `mcp-runtime` (`src/services/cveMatcher.ts`):** Añadidas aserciones conductuales dirigidas en `tests/v300McpRuntimeMutationKill.unit.ts` (cubriendo bordes del comparador Debian `dpkg`, entradas NVD v2.0 malformadas, recortes de cotas `versionStart`/`versionEnd`, fronteras exactas inclusivas/exclusivas, filtrado HTTP `199`/`200`/`300`, tope `MAX_NVD_KEYWORD_QUERIES=3`, preservación explícita de `keywordSearch`/`cpeName` y `deduplicateAdvisories`), elevando `src/services/cveMatcher.ts` de `78.39%` (`399/509`) a **`88.21%` (`449/509`)** y aprobando los `9/9` archivos del shard `mcp-runtime` con **`86.05%` (`1351/1570`)** de MSI global.
 
 ## [3.0.1] - 2026-12-31
@@ -206,7 +209,8 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Cableado completo **`26/26`** tools MCP sin stubs `NOT_CONFIGURED` (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), arranque real `serve --stdio` (`StdioServerTransport`) y `serve --http` (`createStreamableHttpServer` *fail-closed* sin autenticación) en `src/cli.ts`, hoja única `src/version.ts`, despliegue hardened `docker-compose.yml` + `.env.example` y workflow `.github/workflows/release.yml` (GHCR + npm provenance).
   - Certificación completa `v1.0.0` GA QA-11X Enterprise en Docker offline: `26/26` requisitos EARS `PASS`, `54/54` pruebas en `15` suites (`99.95%` líneas / `98.42%` ramas / `100%` funciones), **`81.26%` Stryker MSI** (`2862` eliminados / `43` timeout en `34` archivos mutados), `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `7/6/3` verificado.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.2...v3.0.0
 [2.3.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.1...v2.3.2

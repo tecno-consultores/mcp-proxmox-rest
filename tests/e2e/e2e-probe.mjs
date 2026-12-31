@@ -44,7 +44,7 @@ function rawHttp(method, reqPath, headers = {}, body = undefined) {
 }
 
 async function connectMcp(bearerToken) {
-  const client = new Client({ name: 'e2e-probe', version: '3.0.1' });
+  const client = new Client({ name: 'e2e-probe', version: '3.0.2' });
   const transport = new StreamableHTTPClientTransport(new URL(`http://${HOST}:${PORT}/mcp`), {
     requestInit: {
       headers: { Authorization: `Bearer ${bearerToken}` },
