@@ -316,9 +316,9 @@ function baseQemuParams(extra: Record<string, unknown> = {}): Record<string, unk
 }
 
 describe('REQ-083..REQ-088: Curated Safe Mode v2 Guest Provisioning (v2.2.0)', () => {
-  it('REQ-083: registers proxmox_provision_guest in full profile only (29 tools: 23 RO + 6 mutations) with strict Zod and dry_run default', async () => {
-    expect(MAX_MCP_TOOLS).toBe(29);
-    expect(ALL_TOOL_DESCRIPTORS).toHaveLength(29);
+  it('REQ-083 & REQ-124: registers proxmox_provision_guest in full profile only (30 tools: 24 RO + 6 mutations) with strict Zod and dry_run default', async () => {
+    expect(MAX_MCP_TOOLS).toBe(30);
+    expect(ALL_TOOL_DESCRIPTORS).toHaveLength(30);
     expect(MUTATION_TOOL_NAMES.size).toBe(6);
     expect(MUTATION_TOOL_NAMES.has('proxmox_provision_guest')).toBe(true);
 

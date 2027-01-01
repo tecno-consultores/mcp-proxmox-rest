@@ -32,7 +32,17 @@ import {
 import type { UpidPollOptions } from '../proxmox/upidPoller.js';
 import { EXIT_CONFIG, EXIT_GUARDRAIL, ProxmoxSecurityError } from '../security/errors.js';
 import { assertNotProtectedTags, parseProxmoxTagsString } from '../security/policy.js';
+import { redactString } from '../security/redactor.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
+import {
+  buildDefaultManifestFilename,
+  buildManifestFromProvision,
+  resolveDefaultManifestDir,
+  validateManifestWriteTarget,
+  writeGuestManifest0600,
+  type ManifestLifecycleStage,
+  type WorkloadMetadata,
+} from '../services/guestBlueprint.js';
 import { asRecord } from '../util/coerce.js';
 import { resolveContextTarget } from './liveRoHandlers.js';
 import type { ToolOutputEnvelope } from './outputEnvelope.js';
@@ -46,7 +56,15 @@ export interface ProvisionHandlerDeps {
   readonly nonceStore?: NonceConsumer;
   readonly approvalCodeNotifier?: ApprovalCodeNotifierFn;
   readonly pollOptions?: UpidPollOptions;
+  readonly manifestDir?: string;
   readonly nowMs?: () => number;
+}
+
+interface ProvisionManifestRequest {
+  readonly exportManifest: boolean;
+  readonly manifestSubdir?: string;
+  readonly filename?: string;
+  readonly workloadMetadata?: WorkloadMetadata;
 }
 
 interface ProvisionCallContext {
@@ -188,16 +206,290 @@ function createAndStoreProvisionPlan(
   return { plan, endpoint, mode };
 }
 
-function handleDryRunPreview(
-  call: ProvisionCallContext,
-  preflight: ProvisionPreflightResult,
-  deps: ProvisionHandlerDeps,
-  planStore: PlanStore
-): ToolOutputEnvelope {
-  const { plan, endpoint, mode } = createAndStoreProvisionPlan(call, preflight, deps, planStore);
-  const manualNextStep = needsManualDockerHandoff(call.spec, preflight)
-    ? buildManualDockerNextStep(call.spec.node, preflight.vmid)
-    : undefined;
+function parseOptStr(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed !== '' ? trimmed : undefined;
+}
+
+const PROVISION_META_KEYS: readonly string[] = Object.freeze([
+  'role',
+  'stack',
+  'hostgrid_profile',
+  'notes',
+]);
+
+function parseProvisionWorkloadMetadata(value: unknown): WorkloadMetadata | undefined {
+  if (value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const rec = asRecord(value);
+  const out: Record<string, string> = {};
+  for (const key of PROVISION_META_KEYS) {
+    const val = parseOptStr(rec[key]);
+    if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function assertExportManifestFlags(
+  exportManifest: boolean,
+  manifestSubdir?: string,
+  filename?: string
+): void {
+  if (!exportManifest && (manifestSubdir !== undefined || filename !== undefined)) {
+    throw new ProxmoxSecurityError(
+      'INVALID_CONFIG',
+      "'manifest_subdir' and 'filename' require export_manifest=true.",
+      EXIT_CONFIG
+    );
+  }
+}
+
+function pickManifestReqExtras(
+  manifestSubdir?: string,
+  filename?: string,
+  workloadMetadata?: WorkloadMetadata
+): Omit<ProvisionManifestRequest, 'exportManifest'> {
+  return {
+    ...(manifestSubdir !== undefined ? { manifestSubdir } : {}),
+    ...(filename !== undefined ? { filename } : {}),
+    ...(workloadMetadata !== undefined ? { workloadMetadata } : {}),
+  };
+}
+
+function parseProvisionManifestRequest(params: Record<string, unknown>): ProvisionManifestRequest {
+  const exportManifest = params.export_manifest === true;
+  const manifestSubdir = parseOptStr(params.manifest_subdir);
+  const filename = parseOptStr(params.filename);
+  assertExportManifestFlags(exportManifest, manifestSubdir, filename);
+  return {
+    exportManifest,
+    ...pickManifestReqExtras(
+      manifestSubdir,
+      filename,
+      parseProvisionWorkloadMetadata(params.workload_metadata)
+    ),
+  };
+}
+
+function buildPortableNetworkOpt(net: GuestProvisionSpec['network']): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    bridge: net.bridge,
+    ip: net.ip,
+    firewall: net.firewall,
+    name: net.name,
+  };
+  if (net.gw) out.gw = net.gw;
+  if (net.ip6) out.ip6 = net.ip6;
+  if (net.gw6) out.gw6 = net.gw6;
+  if (net.vlanTag !== undefined) out.vlan_tag = net.vlanTag;
+  return out;
+}
+
+function buildPortableLxcFields(spec: GuestProvisionSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    unprivileged: spec.unprivileged,
+    approve_privileged_lxc: spec.approvePrivilegedLxc,
+    require_docker_features: spec.requireDockerFeatures,
+  };
+  if (spec.swapMb !== undefined) out.swap_mb = spec.swapMb;
+  if (spec.nameserver) out.nameserver = spec.nameserver;
+  return out;
+}
+
+function buildPortableKindFields(spec: GuestProvisionSpec): Record<string, unknown> {
+  if (spec.kind === 'lxc') {
+    return buildPortableLxcFields(spec);
+  }
+  return {
+    configure_existing_vm: spec.configureExistingVm,
+    ciuser: spec.ciuser,
+    resize_disk: spec.resizeDisk,
+  };
+}
+
+function buildPortableIdentityScalars(spec: GuestProvisionSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (spec.sshPublicKeys.length > 0) out.ssh_public_keys = [...spec.sshPublicKeys];
+  if (spec.tags.length > 0) out.tags = [...spec.tags];
+  if (spec.ostemplate) out.ostemplate = spec.ostemplate;
+  return out;
+}
+
+function buildPortableExtraScalars(spec: GuestProvisionSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (spec.templateVmid !== undefined) out.template_vmid = spec.templateVmid;
+  if (spec.onboot !== undefined) out.onboot = spec.onboot;
+  if (spec.description) out.description = spec.description;
+  return out;
+}
+
+function buildPortableOptionalScalars(spec: GuestProvisionSpec): Record<string, unknown> {
+  return {
+    ...buildPortableIdentityScalars(spec),
+    ...buildPortableExtraScalars(spec),
+  };
+}
+
+function buildPortableProvisionParams(spec: GuestProvisionSpec): Record<string, unknown> {
+  return {
+    kind: spec.kind,
+    node: spec.node,
+    hostname: spec.hostname,
+    cores: spec.cores,
+    memory_mb: spec.memoryMb,
+    disk_gb: spec.diskGb,
+    storage: spec.storage,
+    network: buildPortableNetworkOpt(spec.network),
+    start: spec.start,
+    ...buildPortableOptionalScalars(spec),
+    ...buildPortableKindFields(spec),
+  };
+}
+
+function preflightProvisionManifestPath(input: {
+  readonly req: ProvisionManifestRequest;
+  readonly baseDir: string;
+  readonly targetId: string;
+  readonly spec: GuestProvisionSpec;
+  readonly vmid: number;
+  readonly nowMs: number;
+}): void {
+  if (!input.req.exportManifest) {
+    return;
+  }
+  const defaultFilename = buildDefaultManifestFilename({
+    targetId: input.targetId,
+    node: input.spec.node,
+    kind: input.spec.kind,
+    vmid: input.vmid,
+    purpose: 'provision',
+    nowMs: input.nowMs,
+  });
+  validateManifestWriteTarget({
+    baseDir: input.baseDir,
+    ...(input.req.manifestSubdir !== undefined ? { manifestSubdir: input.req.manifestSubdir } : {}),
+    ...(input.req.filename !== undefined ? { filename: input.req.filename } : {}),
+    defaultFilename,
+  });
+}
+
+function resolveLiveLifecycleStage(outcome: ProvisionExecutionOutcome): ManifestLifecycleStage {
+  if (outcome.applied === true) return 'provisioned';
+  if (outcome.applied === 'unknown') return 'unknown_timeout';
+  return 'partial_provision';
+}
+
+function buildWriteTargetOpts(req: ProvisionManifestRequest, baseDir: string, nowMs: number) {
+  return {
+    baseDir,
+    ...(req.manifestSubdir !== undefined ? { manifestSubdir: req.manifestSubdir } : {}),
+    ...(req.filename !== undefined ? { filename: req.filename } : {}),
+    nowMs,
+  };
+}
+
+function buildDegradedManifestResult(
+  manifest: ReturnType<typeof buildManifestFromProvision>,
+  err: unknown
+): { readonly manifestData: Record<string, unknown>; readonly warning: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const reason = redactString(raw).slice(0, 200);
+  return {
+    manifestData: {
+      written: false,
+      error: reason,
+      lifecycle_stage: manifest.lifecycle_stage,
+      inline_manifest: manifest,
+    },
+    warning: `MANIFEST_WRITE_FAILED: ${reason}`,
+  };
+}
+
+function emitProvisionManifestSafe(input: {
+  readonly req: ProvisionManifestRequest;
+  readonly baseDir: string;
+  readonly manifest: ReturnType<typeof buildManifestFromProvision>;
+  readonly nowMs: number;
+  readonly allowDegradeOnIoError: boolean;
+}): { readonly manifestData?: Record<string, unknown>; readonly warning?: string } {
+  if (!input.req.exportManifest) {
+    return {};
+  }
+  try {
+    const written = writeGuestManifest0600(
+      input.manifest,
+      buildWriteTargetOpts(input.req, input.baseDir, input.nowMs)
+    );
+    return {
+      manifestData: {
+        written: true,
+        manifest_path: written.manifestPath,
+        sha256_path: written.sha256Path,
+        sha256: written.sha256,
+        lifecycle_stage: input.manifest.lifecycle_stage,
+      },
+    };
+  } catch (err) {
+    if (!input.allowDegradeOnIoError) {
+      throw err;
+    }
+    return buildDegradedManifestResult(input.manifest, err);
+  }
+}
+
+function exportDryRunManifest(input: {
+  readonly call: ProvisionCallContext;
+  readonly preflight: ProvisionPreflightResult;
+  readonly plan: SignedRemediationPlan;
+  readonly manualNextStep?: Record<string, unknown>;
+  readonly manifestReq: ProvisionManifestRequest;
+  readonly baseDir: string;
+  readonly nowMs: number;
+}) {
+  const principalId = input.call.ctx.principal?.principalId;
+  const manifest = buildManifestFromProvision({
+    targetId: input.call.target.id,
+    node: input.call.spec.node,
+    kind: input.call.spec.kind,
+    vmid: input.preflight.vmid,
+    hostname: input.call.spec.hostname,
+    lifecycleStage: 'planned_dry_run',
+    provisionParams: buildPortableProvisionParams(input.call.spec),
+    sshPublicKeys: input.call.spec.sshPublicKeys,
+    receipt: {
+      plan_id: input.plan.planId,
+      ...(principalId !== undefined ? { principal_id: principalId } : {}),
+      upids: [],
+      manual_next_step: input.manualNextStep ?? null,
+    },
+    ...(input.manifestReq.workloadMetadata
+      ? { workloadMetadata: input.manifestReq.workloadMetadata }
+      : {}),
+    nowMs: input.nowMs,
+  });
+  return emitProvisionManifestSafe({
+    req: input.manifestReq,
+    baseDir: input.baseDir,
+    manifest,
+    nowMs: input.nowMs,
+    allowDegradeOnIoError: false,
+  });
+}
+
+function formatDryRunPreviewEnvelope(input: {
+  readonly call: ProvisionCallContext;
+  readonly preflight: ProvisionPreflightResult;
+  readonly plan: SignedRemediationPlan;
+  readonly endpoint: string;
+  readonly mode: ApprovalMode;
+  readonly manualNextStep?: Record<string, unknown>;
+  readonly manifestData?: Record<string, unknown>;
+}): ToolOutputEnvelope {
+  const { call, preflight, plan, endpoint, mode, manualNextStep, manifestData } = input;
   return {
     ok: true,
     tool: 'proxmox_provision_guest',
@@ -215,9 +507,71 @@ function handleDryRunPreview(
         payload: buildPreviewPayload(call.spec, preflight.vmid),
       },
       ...(manualNextStep ? { manual_next_step: manualNextStep } : {}),
+      ...(manifestData ? { manifest: manifestData } : {}),
     },
     warnings: [...preflight.warnings],
   };
+}
+
+function buildDryRunOptionalFields(
+  manualNextStep?: Record<string, unknown>,
+  manifestData?: Record<string, unknown>
+): {
+  readonly manualNextStep?: Record<string, unknown>;
+  readonly manifestData?: Record<string, unknown>;
+} {
+  const out: { manualNextStep?: Record<string, unknown>; manifestData?: Record<string, unknown> } =
+    {};
+  if (manualNextStep !== undefined) out.manualNextStep = manualNextStep;
+  if (manifestData !== undefined) out.manifestData = manifestData;
+  return out;
+}
+
+function resolveOptionalManualNextStep(
+  spec: GuestProvisionSpec,
+  preflight: ProvisionPreflightResult
+): Record<string, unknown> | undefined {
+  return needsManualDockerHandoff(spec, preflight)
+    ? { ...buildManualDockerNextStep(spec.node, preflight.vmid) }
+    : undefined;
+}
+
+function handleDryRunPreview(
+  call: ProvisionCallContext,
+  preflight: ProvisionPreflightResult,
+  deps: ProvisionHandlerDeps,
+  planStore: PlanStore
+): ToolOutputEnvelope {
+  const manifestReq = parseProvisionManifestRequest(call.params);
+  const manifestBaseDir = deps.manifestDir ?? resolveDefaultManifestDir();
+  const nowMs = (deps.nowMs ?? Date.now)();
+  preflightProvisionManifestPath({
+    req: manifestReq,
+    baseDir: manifestBaseDir,
+    targetId: call.target.id,
+    spec: call.spec,
+    vmid: preflight.vmid,
+    nowMs,
+  });
+  const { plan, endpoint, mode } = createAndStoreProvisionPlan(call, preflight, deps, planStore);
+  const manualNextStep = resolveOptionalManualNextStep(call.spec, preflight);
+  const exported = exportDryRunManifest({
+    call,
+    preflight,
+    plan,
+    ...buildDryRunOptionalFields(manualNextStep),
+    manifestReq,
+    baseDir: manifestBaseDir,
+    nowMs,
+  });
+  return formatDryRunPreviewEnvelope({
+    call,
+    preflight,
+    plan,
+    endpoint,
+    mode,
+    ...buildDryRunOptionalFields(manualNextStep, exported.manifestData),
+  });
 }
 
 function planGuestMatches(
@@ -386,6 +740,72 @@ async function assertExistingVmNotProtected(
   assertNotProtectedTags(parseProxmoxTagsString(data.tags), override);
 }
 
+function attachLiveManifest(
+  envelope: ToolOutputEnvelope,
+  manifestData?: Record<string, unknown>,
+  warning?: string
+): ToolOutputEnvelope {
+  if (manifestData === undefined && warning === undefined) {
+    return envelope;
+  }
+  return {
+    ...envelope,
+    data: { ...envelope.data, ...(manifestData ? { manifest: manifestData } : {}) },
+    warnings: [...envelope.warnings, ...(warning ? [warning] : [])],
+  };
+}
+
+function buildLiveReceipt(planId: string, principalId: string, outcome: ProvisionExecutionOutcome) {
+  return {
+    plan_id: planId,
+    principal_id: principalId,
+    applied: outcome.applied,
+    ...(outcome.created !== undefined ? { created: outcome.created } : {}),
+    upids: [...outcome.upids],
+    manual_next_step: outcome.manual_next_step ? { ...outcome.manual_next_step } : null,
+  };
+}
+
+function buildLiveOutcomeManifest(input: {
+  readonly targetId: string;
+  readonly spec: GuestProvisionSpec;
+  readonly vmid: number;
+  readonly planId: string;
+  readonly principalId: string;
+  readonly outcome: ProvisionExecutionOutcome;
+  readonly workloadMetadata?: WorkloadMetadata;
+  readonly nowMs: number;
+}) {
+  const { outcome } = input;
+  return buildManifestFromProvision({
+    targetId: input.targetId,
+    node: input.spec.node,
+    kind: input.spec.kind,
+    vmid: input.vmid,
+    hostname: input.spec.hostname,
+    lifecycleStage: resolveLiveLifecycleStage(outcome),
+    provisionParams: buildPortableProvisionParams(input.spec),
+    sshPublicKeys: input.spec.sshPublicKeys,
+    ...(outcome.guest_config ? { guestConfig: outcome.guest_config } : {}),
+    ...(outcome.pbs_backup_coverage ? { pbsBackupCoverage: outcome.pbs_backup_coverage } : {}),
+    receipt: buildLiveReceipt(input.planId, input.principalId, outcome),
+    ...(input.workloadMetadata ? { workloadMetadata: input.workloadMetadata } : {}),
+    nowMs: input.nowMs,
+  });
+}
+
+function resolvePinnedVmid(spec: GuestProvisionSpec, plan: SignedRemediationPlan): number {
+  const pinnedVmid = spec.vmid ?? plan.guest?.vmid;
+  if (pinnedVmid === undefined) {
+    throw new ProxmoxSecurityError(
+      'PERMISSION_DENIED',
+      `Signed plan '${plan.planId}' is missing guest VMID.`,
+      EXIT_GUARDRAIL
+    );
+  }
+  return pinnedVmid;
+}
+
 async function handleLiveProvisionApply(
   call: ProvisionCallContext,
   deps: ProvisionHandlerDeps,
@@ -398,18 +818,21 @@ async function handleLiveProvisionApply(
     principal,
     requiredScope: 'proxmox:mutate',
   });
+  const manifestReq = parseProvisionManifestRequest(call.params);
+  const manifestBaseDir = deps.manifestDir ?? resolveDefaultManifestDir();
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
   const plan = requireSignedPlanFromStore(call.params, planStore, nowMs, principal.principalId);
-  const pinnedVmid = call.spec.vmid ?? plan.guest?.vmid;
-  if (pinnedVmid === undefined) {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      `Signed plan '${plan.planId}' is missing guest VMID.`,
-      EXIT_GUARDRAIL
-    );
-  }
+  const pinnedVmid = resolvePinnedVmid(call.spec, plan);
   assertSignedPlanMatchesRequest(plan, call.target, call.spec, pinnedVmid);
   const pinnedSpec: GuestProvisionSpec = { ...call.spec, vmid: pinnedVmid };
+  preflightProvisionManifestPath({
+    req: manifestReq,
+    baseDir: manifestBaseDir,
+    targetId: call.target.id,
+    spec: pinnedSpec,
+    vmid: pinnedVmid,
+    nowMs,
+  });
   const client = deps.clientPool.getClient(call.target);
   await assertExistingVmNotProtected(
     client,
@@ -419,7 +842,28 @@ async function handleLiveProvisionApply(
   const preflight = await runProvisionPreflight(client, pinnedSpec);
   await verifyProvisionApproval(plan, call, deps, planStore);
   const outcome = await executeGuestProvision(client, pinnedSpec, preflight, deps.pollOptions);
-  return formatLiveOutcomeEnvelope(outcome);
+  const manifest = buildLiveOutcomeManifest({
+    targetId: call.target.id,
+    spec: pinnedSpec,
+    vmid: pinnedVmid,
+    planId: plan.planId,
+    principalId: principal.principalId,
+    outcome,
+    ...(manifestReq.workloadMetadata ? { workloadMetadata: manifestReq.workloadMetadata } : {}),
+    nowMs,
+  });
+  const exported = emitProvisionManifestSafe({
+    req: manifestReq,
+    baseDir: manifestBaseDir,
+    manifest,
+    nowMs,
+    allowDegradeOnIoError: true,
+  });
+  return attachLiveManifest(
+    formatLiveOutcomeEnvelope(outcome),
+    exported.manifestData,
+    exported.warning
+  );
 }
 
 export function createProvisionGuestHandler(deps: ProvisionHandlerDeps): ToolHandlerFn {

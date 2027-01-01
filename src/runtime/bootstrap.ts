@@ -3,9 +3,11 @@
 
 import * as crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import * as path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { loadFleetInventoryFile, type FleetInventory } from '../config/inventory.js';
+import { createExportGuestBlueprintHandler } from '../mcp/blueprintHandler.js';
 import { createStreamableHttpServer } from '../mcp/httpTransport.js';
 import { createLiveMutationHandlers } from '../mcp/liveMutationHandlers.js';
 import { createLiveRoHandlers } from '../mcp/liveRoHandlers.js';
@@ -58,6 +60,7 @@ export interface RuntimeConfig {
   readonly taskTimeoutMs?: number;
   readonly stdioScopes?: ReadonlySet<McpScope>;
   readonly exportDir?: string;
+  readonly manifestDir?: string;
   readonly baselineDir?: string;
   readonly allowedCidrs?: readonly string[];
   readonly planSigningSecret: string;
@@ -285,11 +288,15 @@ function loadOptionalHttpAuth(
   return Object.keys(auth).length > 0 ? auth : undefined;
 }
 
-function pickOptionalEnvStrings(env: EnvMap): Pick<RuntimeConfig, 'baselineDir' | 'nvdApiKey'> {
+function pickOptionalEnvStrings(
+  env: EnvMap
+): Pick<RuntimeConfig, 'baselineDir' | 'manifestDir' | 'nvdApiKey'> {
   const baselineDir = nonEmptyEnv(env, 'PROXMOX_BASELINE_DIR');
+  const manifestDir = nonEmptyEnv(env, 'PROXMOX_MANIFEST_DIR');
   const nvdApiKey = nonEmptyEnv(env, 'PROXMOX_NVD_API_KEY');
   return {
     ...(baselineDir !== undefined ? { baselineDir } : {}),
+    ...(manifestDir !== undefined ? { manifestDir } : {}),
     ...(nvdApiKey !== undefined ? { nvdApiKey } : {}),
   };
 }
@@ -301,6 +308,7 @@ function pickOptionalRuntimeExtras(
   RuntimeConfig,
   | 'allowedCidrs'
   | 'baselineDir'
+  | 'manifestDir'
   | 'nvdApiKey'
   | 'semaphoreClient'
   | 'httpAuth'
@@ -507,17 +515,26 @@ function pickOptionalDocsDeps(deps: FullRuntimeHandlersDeps) {
   };
 }
 
+function buildDiffOptions(config: RuntimeConfig) {
+  if (config.baselineDir === undefined && config.manifestDir === undefined) {
+    return undefined;
+  }
+  return {
+    ...(config.baselineDir ? { fileOptions: { allowedBaseDir: config.baselineDir } } : {}),
+    ...(config.manifestDir ? { allowedManifestDir: config.manifestDir } : {}),
+  };
+}
+
 function buildLiveRoDeps(
   config: RuntimeConfig,
   clientPool: TargetClientPool,
   deps: FullRuntimeHandlersDeps
 ) {
+  const diffOptions = buildDiffOptions(config);
   return {
     clientPool,
     cveOptions: buildCveOptions(config),
-    ...(config.baselineDir
-      ? { diffOptions: { fileOptions: { allowedBaseDir: config.baselineDir } } }
-      : {}),
+    ...(diffOptions ? { diffOptions } : {}),
     docsCache: deps.docsCache ?? new ProxmoxDocsCache(),
     docsOffline: config.offline,
     ...pickOptionalDocsDeps(deps),
@@ -549,6 +566,8 @@ function createHandlersWithPool(
     clientPool,
     pollOptions,
   });
+  const resolvedManifestDir =
+    config.manifestDir ?? path.join(config.exportDir ?? DEFAULT_EXPORT_DIR, 'manifests');
   const provisionGuest = createProvisionGuestHandler({
     clientPool,
     planSigningSecret: config.planSigningSecret,
@@ -556,6 +575,12 @@ function createHandlersWithPool(
     planStore: securityState.planStore,
     nonceStore: securityState.nonceStore,
     pollOptions,
+    manifestDir: resolvedManifestDir,
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+  });
+  const exportBlueprint = createExportGuestBlueprintHandler({
+    clientPool,
+    manifestDir: resolvedManifestDir,
     ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
   });
   return {
@@ -563,6 +588,7 @@ function createHandlersWithPool(
     handlers: {
       proxmox_list_targets: buildListTargetsHandler(clientPool),
       ...liveRo,
+      proxmox_export_guest_blueprint: exportBlueprint,
       ...buildWave3RuntimeHandlers(config, clientPool, deps, securityState),
       ...liveMutations,
       proxmox_provision_guest: provisionGuest,

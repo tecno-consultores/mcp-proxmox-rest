@@ -230,7 +230,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
     await client.connect(ct);
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(29);
+      expect(listed.tools).toHaveLength(30);
 
       // Exercise all 9 newly wired RO tools + list_targets + query_readonly + 360 + cis + cves + diff + blast + vmware
       const roCalls: Array<{ name: string; args: Record<string, unknown> }> = [
@@ -627,7 +627,7 @@ describe('REQ-022..REQ-026: Full 28/28 live MCP tools, stdio/HTTP runtime bootst
     expect(edgeCfg.allowedCidrs).toBeUndefined();
     expect(edgeCfg.approvalMode).toBe('auto');
     expect(edgeCfg.semaphoreClient).toBeDefined();
-    expect(Object.keys(createFullRuntimeHandlers(loaded))).toHaveLength(29);
+    expect(Object.keys(createFullRuntimeHandlers(loaded))).toHaveLength(30);
 
     // Live HTTP runtime with explicit httpAllowedHosts & httpAllowedClientCidrs
     const restrictedHttp = await startMcpRuntime({

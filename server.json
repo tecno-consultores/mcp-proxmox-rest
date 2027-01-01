@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-proxmox-rest",
   "title": "Proxmox VE & PBS REST MCP",
-  "description": "Zero-trust Proxmox VE/PBS/PDM MCP: 29 tools, guest provisioning, 30 CIS, Safe Mode v2 & SARIF.",
-  "version": "3.0.2",
+  "description": "Zero-trust Proxmox VE/PBS/PDM MCP: 30 tools, guest blueprints/tombstones, provisioning, 30 CIS, Safe Mode v2 & SARIF.",
+  "version": "3.1.0",
   "websiteUrl": "https://docs-11x.tecnoconsultores.net/proxmox-mcp/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-proxmox-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-proxmox-rest",
-      "version": "3.0.2",
+      "version": "3.1.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
@@ -109,6 +109,13 @@
           "isRequired": false,
           "isSecret": false,
           "placeholder": "/tmp/exports"
+        },
+        {
+          "name": "PROXMOX_MANIFEST_DIR",
+          "description": "Dedicated realpath-confined directory for 0600+.sha256 guest blueprints, provisioning manifests, and pre-delete tombstones (fallback $PROXMOX_EXPORT_DIR/manifests).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/tmp/exports/manifests"
         },
         {
           "name": "PROXMOX_TASK_TIMEOUT_MS",

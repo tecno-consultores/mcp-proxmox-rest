@@ -16,7 +16,9 @@
     "src/services/blastRadius.ts",
     "src/services/cisAudit.ts",
     "src/services/configDiff.ts",
-    "src/services/cveMatcher.ts"
+    "src/services/cveMatcher.ts",
+    "src/services/guestBlueprint.ts",
+    "src/services/guestBlueprintSanitizer.ts"
   ],
   "incremental": true,
   "incrementalFile": ".agents/.cache/stryker/incremental-mcp-runtime.json",

@@ -76,11 +76,11 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Docum
     expect(readText('CHANGELOG.es.md')).toContain('BREAKING');
   });
 
-  it('REQ-123 (Vector 2): enforces exact 29-tool, RO/mutation split, profile counts, requiredScope & redaction rule parity', () => {
+  it('REQ-123 & REQ-132 (Vector 2): enforces exact 30-tool, RO/mutation split, profile counts, requiredScope & redaction rule parity', () => {
     const roCount = ALL_TOOL_DESCRIPTORS.filter((t) => !t.isMutation).length;
     const mutCount = MUTATION_TOOL_NAMES.size;
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(MAX_MCP_TOOLS);
-    expect(roCount).toBe(23);
+    expect(roCount).toBe(24);
     expect(mutCount).toBe(6);
 
     const readme = readText('README.md');
@@ -90,8 +90,8 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Docum
     expect(readme).toContain('| `proxmox_plan_remediation` | `proxmox:mutate` |');
 
     const agents = readText('AGENTS.md');
-    expect(agents).toContain('23');
-    expect(agents).toContain('29');
+    expect(agents).toContain('24');
+    expect(agents).toContain('30');
     expect(agents).toContain('6');
 
     const profileCounts = new Map<string, number>();
@@ -101,11 +101,11 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Docum
         ALL_TOOL_DESCRIPTORS.filter((t) => t.profiles.includes(profile as never)).length
       );
     }
-    expect(profileCounts.get('full')).toBe(29);
-    expect(profileCounts.get('sre-ro')).toBe(15);
-    expect(profileCounts.get('secops-audit')).toBe(12);
+    expect(profileCounts.get('full')).toBe(30);
+    expect(profileCounts.get('sre-ro')).toBe(16);
+    expect(profileCounts.get('secops-audit')).toBe(13);
     expect(profileCounts.get('pbs-backup')).toBe(10);
-    expect(profileCounts.get('vmware-migration')).toBe(13);
+    expect(profileCounts.get('vmware-migration')).toBe(14);
 
     const archEn = readText('docs/architecture/mcp-proxmox-rest-architecture.md');
     for (const [profile, count] of profileCounts.entries()) {
@@ -178,7 +178,18 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Docum
     }
 
     const adrs = fs.readdirSync(path.join(ROOT, 'docs/adr')).sort((a, b) => a.localeCompare(b));
-    for (const num of ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009']) {
+    for (const num of [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+      '0007',
+      '0008',
+      '0009',
+      '0010',
+    ]) {
       expect(
         adrs.some((f) => f.startsWith(`${num}-`)),
         `Missing ADR ${num}`

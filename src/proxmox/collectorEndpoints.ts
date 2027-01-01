@@ -28,8 +28,15 @@ export const PVE_COLLECTOR_ENDPOINTS = Object.freeze({
   clusterFirewallOptions: '/api2/json/cluster/firewall/options',
   clusterFirewallRules: '/api2/json/cluster/firewall/rules',
   clusterHaCurrent: '/api2/json/cluster/ha/status/current',
+  clusterHaResources: '/api2/json/cluster/ha/resources',
+  clusterReplication: '/api2/json/cluster/replication',
+  clusterBackup: '/api2/json/cluster/backup',
   clusterNotificationTargets: '/api2/json/cluster/notifications/targets',
+  pools: '/api2/json/pools',
   nodes: '/api2/json/nodes',
+  nodeStorage: (node: string) => `/api2/json/nodes/${encodeURIComponent(node)}/storage`,
+  nodeStorageBackupContent: (node: string, storage: string, vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/content?content=backup&vmid=${vmid}`,
   nodeCertificatesInfo: (node: string) =>
     `/api2/json/nodes/${encodeURIComponent(node)}/certificates/info`,
   nodeAptUpdate: (node: string) => `/api2/json/nodes/${encodeURIComponent(node)}/apt/update`,
@@ -41,10 +48,22 @@ export const PVE_COLLECTOR_ENDPOINTS = Object.freeze({
   nodeTasks: (node: string) => `/api2/json/nodes/${encodeURIComponent(node)}/tasks`,
   guestConfig: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
     `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/config`,
+  guestPending: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/pending`,
+  guestStatusCurrent: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/status/current`,
   guestSnapshot: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
     `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/snapshot`,
   guestFirewallOptions: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
     `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/firewall/options`,
+  guestFirewallRules: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/firewall/rules`,
+  guestFirewallAliases: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/firewall/aliases`,
+  guestFirewallIpset: (node: string, kind: 'qemu' | 'lxc', vmid: number) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/firewall/ipset`,
+  guestFirewallIpsetEntries: (node: string, kind: 'qemu' | 'lxc', vmid: number, name: string) =>
+    `/api2/json/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/firewall/ipset/${encodeURIComponent(name)}`,
 });
 
 export const PBS_COLLECTOR_ENDPOINTS = Object.freeze({
@@ -81,8 +100,19 @@ export const COLLECTOR_ENDPOINT_REGISTRY: readonly CollectorEndpointSpec[] = Obj
   { product: 'pve', schemaPath: '/cluster/firewall/options', method: 'GET' },
   { product: 'pve', schemaPath: '/cluster/firewall/rules', method: 'GET' },
   { product: 'pve', schemaPath: '/cluster/ha/status/current', method: 'GET' },
+  { product: 'pve', schemaPath: '/cluster/ha/resources', method: 'GET' },
+  { product: 'pve', schemaPath: '/cluster/replication', method: 'GET' },
+  { product: 'pve', schemaPath: '/cluster/backup', method: 'GET' },
   { product: 'pve', schemaPath: '/cluster/notifications/targets', method: 'GET' },
+  { product: 'pve', schemaPath: '/pools', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/storage', method: 'GET' },
+  {
+    product: 'pve',
+    schemaPath: '/nodes/{node}/storage/{storage}/content',
+    method: 'GET',
+    query: 'content=backup',
+  },
   { product: 'pve', schemaPath: '/nodes/{node}/certificates/info', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/apt/update', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/apt/versions', method: 'GET' },
@@ -94,11 +124,23 @@ export const COLLECTOR_ENDPOINT_REGISTRY: readonly CollectorEndpointSpec[] = Obj
   { product: 'pve', schemaPath: '/nodes/{node}/tasks/{upid}/status', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/tasks/{upid}/log', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/config', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/pending', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/status/current', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/snapshot', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/firewall/options', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/firewall/rules', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/firewall/aliases', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/firewall/ipset', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/qemu/{vmid}/firewall/ipset/{name}', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/config', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/pending', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/status/current', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/snapshot', method: 'GET' },
   { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/firewall/options', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/firewall/rules', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/firewall/aliases', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/firewall/ipset', method: 'GET' },
+  { product: 'pve', schemaPath: '/nodes/{node}/lxc/{vmid}/firewall/ipset/{name}', method: 'GET' },
   { product: 'pbs', schemaPath: '/version', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/datastore', method: 'GET' },
   { product: 'pbs', schemaPath: '/admin/datastore/{store}/status', method: 'GET' },

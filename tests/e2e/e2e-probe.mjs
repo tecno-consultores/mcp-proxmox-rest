@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// Real Streamable HTTP + MCP SDK Client E2E probe exercising ALL 29/29 MCP tools across PVE, PBS, PDM & Semaphore + Safe Mode live mutations (REQ-073, REQ-121).
+// Real Streamable HTTP + MCP SDK Client E2E probe exercising ALL 30/30 MCP tools across PVE, PBS, PDM & Semaphore + Safe Mode live mutations (REQ-073, REQ-121, REQ-132).
 
 import * as http from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -68,7 +68,7 @@ async function callAndExpectOk(client, name, args, calledSet) {
   return env;
 }
 
-async function runReadOnly29ToolSweep() {
+async function runReadOnly30ToolSweep() {
   // 1. /healthz, Host allowlist, Origin & auth checks
   const hz = await rawHttp('GET', '/healthz', { Host: `127.0.0.1:${PORT}` });
   assert(hz.status === 200 && JSON.parse(hz.body).status === 'ok', `Expected /healthz 200`);
@@ -84,12 +84,12 @@ async function runReadOnly29ToolSweep() {
   const unauth = await rawHttp('POST', '/mcp', { 'Content-Type': 'application/json' }, '{}');
   assert(unauth.status === 401, `Expected unauth /mcp 401, got ${unauth.status}`);
 
-  // 2. Real MCP SDK Client (admin): verify 29/29 tools listed and invoke ALL 29/29 tools!
+  // 2. Real MCP SDK Client (admin): verify 30/30 tools listed and invoke ALL 30/30 tools!
   const admin = await connectMcp(ADMIN_TOKEN);
   const exercised = new Set();
   try {
     const listed = await admin.client.listTools();
-    assert(listed.tools.length === 29, `Expected 29 tools for admin, got ${listed.tools.length}`);
+    assert(listed.tools.length === 30, `Expected 30 tools for admin, got ${listed.tools.length}`);
 
     await callAndExpectOk(admin.client, 'proxmox_list_targets', {}, exercised);
     const health = await callAndExpectOk(
@@ -353,15 +353,36 @@ async function runReadOnly29ToolSweep() {
       exercised
     );
 
+    const blueprintRes = await callAndExpectOk(
+      admin.client,
+      'proxmox_export_guest_blueprint',
+      {
+        target_id: 'pve-e2e',
+        params: {
+          node: 'pve-node-1',
+          kind: 'lxc',
+          vmid: 201,
+          purpose: 'pre_delete',
+          write_file: false,
+        },
+      },
+      exercised
+    );
     assert(
-      exercised.size === 29,
-      `Expected all 29/29 MCP tools exercised in E2E, exercised ${exercised.size}: ${[...exercised].sort().join(',')}`
+      blueprintRes.data?.manifest?.kind === 'proxmox_guest_manifest' &&
+        blueprintRes.data?.manifest?.decommission_gate?.config_rehydratable === true,
+      `Expected valid pre_delete guest manifest, got ${JSON.stringify(blueprintRes.data)}`
+    );
+
+    assert(
+      exercised.size === 30,
+      `Expected all 30/30 MCP tools exercised in E2E, exercised ${exercised.size}: ${[...exercised].sort().join(',')}`
     );
   } finally {
     await admin.close();
   }
 
-  // 3. Viewer RBAC token: zero mutation tools listed + /metrics 403
+  // 3. Viewer RBAC token: zero mutation tools listed + /metrics 403 + write_file blocked on blueprint export
   const viewerMetrics = await rawHttp('GET', '/metrics', {
     Authorization: `Bearer ${VIEWER_TOKEN}`,
   });
@@ -375,12 +396,27 @@ async function runReadOnly29ToolSweep() {
       'Viewer must not see proxmox_plan_remediation (REQ-107)'
     );
     assert(names.includes('proxmox_get_cluster_health'), 'Viewer must see RO tools');
+    assert(
+      names.includes('proxmox_export_guest_blueprint'),
+      'Viewer must see proxmox_export_guest_blueprint for read-only JSON capture'
+    );
+    const viewerWriteDenied = await viewer.client.callTool({
+      name: 'proxmox_export_guest_blueprint',
+      arguments: {
+        target_id: 'pve-e2e',
+        params: { node: 'pve-node-1', kind: 'lxc', vmid: 201, write_file: true },
+      },
+    });
+    assert(
+      viewerWriteDenied.isError === true,
+      'Viewer write_file=true on proxmox_export_guest_blueprint must fail closed'
+    );
   } finally {
     await viewer.close();
   }
 
   console.log(
-    '✅ [E2E-RO] 29/29 MCP tools across PVE + PBS + PDM + Semaphore TLS 1.3 replay PASSED.'
+    '✅ [E2E-RO] 30/30 MCP tools across PVE + PBS + PDM + Semaphore TLS 1.3 replay PASSED.'
   );
 }
 
@@ -528,7 +564,7 @@ async function main() {
     await runLiveWritesProbe();
   } else {
     assert(VIEWER_TOKEN.length >= 32, 'E2E_VIEWER_TOKEN must be >= 32 chars');
-    await runReadOnly29ToolSweep();
+    await runReadOnly30ToolSweep();
   }
 }
 

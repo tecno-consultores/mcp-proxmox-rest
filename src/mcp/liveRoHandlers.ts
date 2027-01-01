@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { FleetTarget } from '../config/inventory.js';
+import { collectLiveGuestDriftBaseline } from '../proxmox/guestBlueprintCollector.js';
 import {
   collectLiveCisInput,
   collectLiveComponents,
@@ -17,9 +18,17 @@ import type { DnsLookupAllFn } from '../security/externalFetch.js';
 import { paginateList } from '../security/pagination.js';
 import { redactUnknown } from '../security/redactor.js';
 import type { ProxmoxServerContext, ToolHandlerFn } from '../server.js';
+import { asRecord } from '../util/coerce.js';
 import { evaluateChangeBlastRadius, type BlastRadiusInput } from '../services/blastRadius.js';
 import { evaluateCisAudit, type CisEvaluationInput } from '../services/cisAudit.js';
-import { diffConfigAgainstBaseline, type ConfigDiffOptions } from '../services/configDiff.js';
+import {
+  diffVerifiedBaselineObject,
+  readVerifiedBaselineDocument,
+  resolveBaselineFileLocation,
+  type BaselineSource,
+  type ConfigDiffOptions,
+} from '../services/configDiff.js';
+import type { GuestBlueprintKind } from '../services/guestBlueprint.js';
 import {
   checkFleetCves,
   type CveCheckOptions,
@@ -471,19 +480,65 @@ async function resolveLiveBlastRadiusInput(
   return { ...defaults, ...params } as unknown as BlastRadiusInput;
 }
 
-function assertBaselineDirConfigured(deps: LiveRoHandlersDeps): void {
-  const baseDir = deps.diffOptions?.fileOptions?.allowedBaseDir;
-  if (baseDir === undefined || baseDir.trim() === '') {
-    throw new ProxmoxSecurityError(
-      'PERMISSION_DENIED',
-      'proxmox_diff_config requires PROXMOX_BASELINE_DIR to confine baseline and signature file paths.',
-      EXIT_GUARDRAIL
-    );
+function parseBaselineSource(raw: unknown): BaselineSource | undefined {
+  return raw === 'baseline' || raw === 'manifest' ? raw : undefined;
+}
+
+function parseGuestKindValue(raw: unknown): GuestBlueprintKind | undefined {
+  return raw === 'qemu' || raw === 'lxc' ? raw : undefined;
+}
+
+function parseIntegerVmid(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isInteger(raw) ? raw : undefined;
+}
+
+function buildGuestTuple(
+  node: string,
+  kind?: GuestBlueprintKind,
+  vmid?: number
+): { readonly node: string; readonly kind: GuestBlueprintKind; readonly vmid: number } | undefined {
+  if (node === '' || kind === undefined || vmid === undefined) {
+    return undefined;
   }
+  return { node, kind, vmid };
+}
+
+function parseOptionalGuest(
+  raw: unknown
+): { readonly node: string; readonly kind: GuestBlueprintKind; readonly vmid: number } | undefined {
+  if (raw === null || typeof raw !== 'object') {
+    return undefined;
+  }
+  const rec = asRecord(raw);
+  return buildGuestTuple(
+    asString(rec.node, '').trim(),
+    parseGuestKindValue(rec.kind),
+    parseIntegerVmid(rec.vmid)
+  );
+}
+
+function readConfiguredBaselineDir(deps: LiveRoHandlersDeps): string | undefined {
+  return deps.diffOptions?.fileOptions?.allowedBaseDir;
+}
+
+function buildBaselineLocationDirs(deps: LiveRoHandlersDeps, params: Record<string, unknown>) {
+  const dirs: {
+    baselineDir?: string;
+    manifestDir?: string;
+    baselineSource?: BaselineSource;
+  } = {};
+  const baselineDir = readConfiguredBaselineDir(deps);
+  const manifestDir = deps.diffOptions?.allowedManifestDir;
+  const baselineSource = parseBaselineSource(params.baseline_source);
+  if (baselineDir !== undefined) dirs.baselineDir = baselineDir;
+  if (manifestDir !== undefined) dirs.manifestDir = manifestDir;
+  if (baselineSource !== undefined) dirs.baselineSource = baselineSource;
+  return dirs;
 }
 
 function buildConfigDiffOptions(
   params: Record<string, unknown>,
+  allowedBaseDir: string,
   base?: ConfigDiffOptions
 ): ConfigDiffOptions {
   const expectedSha256 = asString(params.expected_sha256, '').trim();
@@ -491,23 +546,40 @@ function buildConfigDiffOptions(
   const ed25519PublicKeyPath = asString(params.ed25519_public_key_path, '').trim();
   return {
     ...base,
+    fileOptions: { ...base?.fileOptions, allowedBaseDir },
     ...(expectedSha256 !== '' ? { expectedSha256 } : {}),
     ...(signatureFilePath !== '' ? { signatureFilePath } : {}),
     ...(ed25519PublicKeyPath !== '' ? { ed25519PublicKeyPath } : {}),
   };
 }
 
-async function resolveDiffLiveConfig(
-  args: Record<string, unknown>,
-  params: Record<string, unknown>,
-  ctx: ProxmoxServerContext,
-  deps: LiveRoHandlersDeps
-): Promise<Record<string, unknown>> {
-  const provided = params.live_config as Record<string, unknown> | undefined;
+async function resolveDiffLiveConfig(input: {
+  readonly args: Record<string, unknown>;
+  readonly params: Record<string, unknown>;
+  readonly ctx: ProxmoxServerContext;
+  readonly deps: LiveRoHandlersDeps;
+  readonly verified: ReturnType<typeof readVerifiedBaselineDocument>;
+}): Promise<Record<string, unknown>> {
+  const provided = input.params.live_config as Record<string, unknown> | undefined;
   if (provided !== undefined) {
     return provided;
   }
-  return (await resolveDiagnosticSnapshot(args, ctx, deps)) as unknown as Record<string, unknown>;
+  if (input.verified.isGuestManifest) {
+    const explicitGuest = parseOptionalGuest(input.params.guest);
+    const guest = explicitGuest ?? parseOptionalGuest(input.verified.raw.identity);
+    if (guest !== undefined) {
+      const target = resolveContextTarget(input.ctx, input.args);
+      const client = input.deps.clientPool.getClient(target);
+      return (await collectLiveGuestDriftBaseline(client, guest)) as unknown as Record<
+        string,
+        unknown
+      >;
+    }
+  }
+  return (await resolveDiagnosticSnapshot(input.args, input.ctx, input.deps)) as unknown as Record<
+    string,
+    unknown
+  >;
 }
 
 function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string, ToolHandlerFn> {
@@ -543,14 +615,17 @@ function buildAuditAndMigrationHandlers(deps: LiveRoHandlersDeps): Record<string
       );
     },
     proxmox_diff_config: async (args, ctx) => {
-      assertBaselineDirConfigured(deps);
       const params = asParams(args);
-      const liveConfig = await resolveDiffLiveConfig(args, params, ctx, deps);
-      const report = diffConfigAgainstBaseline(
-        liveConfig,
+      const loc = resolveBaselineFileLocation(
         asString(params.baseline_path, ''),
-        buildConfigDiffOptions(params, deps.diffOptions)
+        buildBaselineLocationDirs(deps, params)
       );
+      const verified = readVerifiedBaselineDocument(
+        loc.resolvedPath,
+        buildConfigDiffOptions(params, loc.allowedBaseDir, deps.diffOptions)
+      );
+      const liveConfig = await resolveDiffLiveConfig({ args, params, ctx, deps, verified });
+      const report = diffVerifiedBaselineObject(liveConfig, verified);
       return okEnvelope(
         'proxmox_diff_config',
         report.drifted

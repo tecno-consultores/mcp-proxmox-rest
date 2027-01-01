@@ -429,7 +429,7 @@ YAML
     exit 1
   fi
 
-  echo "▶ [E2E] Running real Streamable HTTP + MCP SDK Client probe (29/29 tools)..."
+  echo "▶ [E2E] Running real Streamable HTTP + MCP SDK Client probe (30/30 tools)..."
   docker run --rm --restart=no --network host \
     --security-opt=no-new-privileges:true --cap-drop=ALL \
     -u "${QA_UID}:${QA_GID}" -e HOME=/tmp \
@@ -461,7 +461,7 @@ YAML
     exit 1
   fi
   cleanup_e2e
-  echo "✅ [E2E] All real Docker Compose E2E (unmodified prod + 29/29 tools + live Safe Mode writes + BDD + negative) PASSED."
+  echo "✅ [E2E] All real Docker Compose E2E (unmodified prod + 30/30 tools + live Safe Mode writes + BDD + negative) PASSED."
 }
 
 cmd="${1:-help}"

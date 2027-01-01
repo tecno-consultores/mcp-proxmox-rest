@@ -53,12 +53,23 @@ const TargetWithRpoSchema = z
   })
   .strict();
 
+const WorkloadMetadataSchema = z
+  .object({
+    role: z.string().min(1).max(64).optional(),
+    stack: z.string().min(1).max(128).optional(),
+    hostgrid_profile: z.string().min(1).max(64).optional(),
+    notes: z.string().min(1).max(512).optional(),
+  })
+  .strict();
+
 const TargetWithOfflineBaselineSchema = z
   .object({
     target_id: TargetId,
     params: z
       .object({
         baseline_path: z.string().min(1).max(512).optional(),
+        baseline_source: z.enum(['baseline', 'manifest']).optional(),
+        guest: SignedGuestSchema.optional(),
         expected_sha256: z.string().min(64).max(64).optional(),
         signature_file_path: z.string().min(1).max(512).optional(),
         ed25519_public_key_path: z.string().min(1).max(512).optional(),
@@ -428,6 +439,32 @@ export const TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fr
           plan_id: z.string().min(1).max(128).optional(),
           approval_code: z.string().min(1).max(64).optional(),
           override_protected_tags: z.boolean().optional(),
+          export_manifest: z.boolean().optional(),
+          manifest_subdir: z.string().min(1).max(256).optional(),
+          filename: z.string().min(1).max(160).optional(),
+          workload_metadata: WorkloadMetadataSchema.optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  proxmox_export_guest_blueprint: z
+    .object({
+      target_id: TargetId,
+      params: z
+        .object({
+          node: NodeName,
+          kind: GuestKind,
+          vmid: Vmid,
+          purpose: z.enum(['replica', 'pre_delete', 'audit']).optional(),
+          write_file: z.boolean().optional(),
+          inline_manifest: z.boolean().optional(),
+          manifest_subdir: z.string().min(1).max(256).optional(),
+          filename: z.string().min(1).max(160).optional(),
+          include_ssh_public_keys: z.boolean().optional(),
+          sanitize_network: z.boolean().optional(),
+          rpo_hours: z.number().positive().max(8760).optional(),
+          allow_stateless: z.boolean().optional(),
+          workload_metadata: WorkloadMetadataSchema.optional(),
         })
         .strict(),
     })

@@ -102,6 +102,7 @@ const apiSchema = [
           { "path": "/nodes/{node}/qemu/{vmid}/status/current", "info": { "GET": { "name": "vm_status", "description": "Read QEMU VM runtime status" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/status/start", "info": { "POST": { "name": "vm_start", "description": "Start QEMU VM" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/config", "info": { "GET": { "name": "vm_config", "description": "Read QEMU VM configuration" }, "PUT": { "name": "update_vm", "description": "Update QEMU VM configuration" }, "POST": { "name": "update_vm_async", "description": "Update QEMU VM configuration asynchronously" } } },
+          { "path": "/nodes/{node}/qemu/{vmid}/pending", "info": { "GET": { "name": "vm_pending", "description": "Read QEMU VM pending configuration changes" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/clone", "info": { "POST": { "name": "clone_vm", "description": "Clone QEMU VM or template" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/resize", "info": { "PUT": { "name": "resize_vm", "description": "Grow QEMU VM disk" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/migrate", "info": { "POST": { "name": "migrate_vm", "description": "Live migrate QEMU VM" } } },
@@ -110,7 +111,10 @@ const apiSchema = [
           { "path": "/nodes/{node}/qemu/{vmid}/snapshot/{snapname}/rollback", "info": { "POST": { "name": "rollback", "description": "Rollback QEMU VM snapshot" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/firewall/options", "info": { "GET": { "name": "get_options", "description": "Read QEMU VM firewall options" }, "PUT": { "name": "set_options", "description": "Update QEMU VM firewall options" } } },
           { "path": "/nodes/{node}/qemu/{vmid}/firewall/rules", "info": { "GET": { "name": "get_rules", "description": "List QEMU VM firewall rules" }, "POST": { "name": "create_rule", "description": "Create QEMU VM firewall rule" } } },
-          { "path": "/nodes/{node}/qemu/{vmid}/firewall/rules/{pos}", "info": { "GET": { "name": "get_rule", "description": "Read QEMU VM firewall rule" }, "PUT": { "name": "update_rule", "description": "Update QEMU VM firewall rule" }, "DELETE": { "name": "delete_rule", "description": "Delete QEMU VM firewall rule" } } }
+          { "path": "/nodes/{node}/qemu/{vmid}/firewall/rules/{pos}", "info": { "GET": { "name": "get_rule", "description": "Read QEMU VM firewall rule" }, "PUT": { "name": "update_rule", "description": "Update QEMU VM firewall rule" }, "DELETE": { "name": "delete_rule", "description": "Delete QEMU VM firewall rule" } } },
+          { "path": "/nodes/{node}/qemu/{vmid}/firewall/aliases", "info": { "GET": { "name": "get_aliases", "description": "List QEMU VM firewall IP aliases" } } },
+          { "path": "/nodes/{node}/qemu/{vmid}/firewall/ipset", "info": { "GET": { "name": "ipset_index", "description": "List QEMU VM firewall IPSets" } } },
+          { "path": "/nodes/{node}/qemu/{vmid}/firewall/ipset/{name}", "info": { "GET": { "name": "get_ipset", "description": "List QEMU VM firewall IPSet CIDR entries" } } }
         ]
       },
       {
@@ -120,6 +124,7 @@ const apiSchema = [
           { "path": "/nodes/{node}/lxc/{vmid}/status/current", "info": { "GET": { "name": "vm_status", "description": "Read LXC runtime status" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/status/start", "info": { "POST": { "name": "vm_start", "description": "Start LXC container" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/config", "info": { "GET": { "name": "vm_config", "description": "Read LXC configuration" }, "PUT": { "name": "update_vm", "description": "Update LXC configuration" } } },
+          { "path": "/nodes/{node}/lxc/{vmid}/pending", "info": { "GET": { "name": "vm_pending", "description": "Read LXC pending configuration changes" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/clone", "info": { "POST": { "name": "clone_vm", "description": "Clone LXC container or template" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/resize", "info": { "PUT": { "name": "resize_vm", "description": "Grow LXC rootfs disk" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/migrate", "info": { "POST": { "name": "migrate_vm", "description": "Migrate LXC container" } } },
@@ -128,7 +133,10 @@ const apiSchema = [
           { "path": "/nodes/{node}/lxc/{vmid}/snapshot/{snapname}/rollback", "info": { "POST": { "name": "rollback", "description": "Rollback LXC snapshot" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/firewall/options", "info": { "GET": { "name": "get_options", "description": "Read LXC firewall options" }, "PUT": { "name": "set_options", "description": "Update LXC firewall options" } } },
           { "path": "/nodes/{node}/lxc/{vmid}/firewall/rules", "info": { "GET": { "name": "get_rules", "description": "List LXC firewall rules" }, "POST": { "name": "create_rule", "description": "Create LXC firewall rule" } } },
-          { "path": "/nodes/{node}/lxc/{vmid}/firewall/rules/{pos}", "info": { "GET": { "name": "get_rule", "description": "Read LXC firewall rule" }, "PUT": { "name": "update_rule", "description": "Update LXC firewall rule" }, "DELETE": { "name": "delete_rule", "description": "Delete LXC firewall rule" } } }
+          { "path": "/nodes/{node}/lxc/{vmid}/firewall/rules/{pos}", "info": { "GET": { "name": "get_rule", "description": "Read LXC firewall rule" }, "PUT": { "name": "update_rule", "description": "Update LXC firewall rule" }, "DELETE": { "name": "delete_rule", "description": "Delete LXC firewall rule" } } },
+          { "path": "/nodes/{node}/lxc/{vmid}/firewall/aliases", "info": { "GET": { "name": "get_aliases", "description": "List LXC firewall IP aliases" } } },
+          { "path": "/nodes/{node}/lxc/{vmid}/firewall/ipset", "info": { "GET": { "name": "ipset_index", "description": "List LXC firewall IPSets" } } },
+          { "path": "/nodes/{node}/lxc/{vmid}/firewall/ipset/{name}", "info": { "GET": { "name": "get_ipset", "description": "List LXC firewall IPSet CIDR entries" } } }
         ]
       }
     ]

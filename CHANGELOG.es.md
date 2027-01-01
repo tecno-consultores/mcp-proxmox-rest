@@ -9,6 +9,16 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
 
 ## [Unreleased]
 
+## [3.1.0] - 2027-01-01
+
+### Agregado
+- **Blueprints de Guests bajo Demanda y Tombstones Pre-Eliminación (`proxmox_export_guest_blueprint`, `ADR-0010`, `REQ-124..REQ-129`):**
+  - Se registró la herramienta MCP número 30 (`MAX_MCP_TOOLS: 29 -> 30`: `24` no mutantes RO/plan/export/docs + `6` mutaciones opt-in; manteniendo cero endpoints `DELETE` de guests) en los perfiles `full`, `sre-ro`, `secops-audit` y `vmware-migration` con control RBAC dual (`proxmox:read` para JSON en memoria; `proxmox:audit` o `proxmox:mutate` obligatorios cuando `write_file: true`; fail-closed en `pbs`/`pdm`).
+  - Se añadió `src/proxmox/guestBlueprintCollector.ts` recolectando `/config` (fail-closed) más el grafo acotado PVE+PBS (`/pending`, `/status/current`, `/firewall/{options,rules,aliases,ipset,ipset/{name}}`, `/snapshot`, `/cluster/ha/resources`, `/cluster/replication`, `/cluster/backup`, `/pools`, `/access/acl`, storages nativos `content=backup` `vzdump` y snapshots PBS correlacionados) con degradación por sección y verificación contractual `apidoc.js`.
+  - Se añadieron `src/services/guestBlueprint.ts` y `src/services/guestBlueprintSanitizer.ts` generando `proxmox_guest_manifest` (`schema_version: "1.0"`) separando `blueprint` portable (`provision_guest_params`, `required_inputs_for_replay[]`, `inferred_hints`, `extended_config`, fingerprints SHA-256) de `forensic_state`, `recreation_assessment`, `decommission_gate` multi-fuente sin exigir PBS (PBS + `vzdump` nativo + `allow_stateless`; bloqueando `protection=1`, etiquetas protegidas y `template=1` `TEMPLATE_GUEST`), sanitización opcional RFC 5737/3849 (`sanitize_network: true`) y escritura inmutable `0600` + `.sha256` (`O_EXCL`) en `PROXMOX_MANIFEST_DIR`.
+- **Manifiestos de Aprovisionamiento (`proxmox_provision_guest`, `REQ-130`):** Se añadieron `export_manifest`, `manifest_subdir`, `filename` y `workload_metadata` redactada tanto en `dry_run: true` (`planned_dry_run`, permitido con `PROXMOX_ALLOW_WRITES=false`) como en `dry_run: false` (`provisioned` / `partial_provision` / `unknown_timeout`), validando confinamiento/`O_EXCL` en pre-vuelo antes de mutar PVE y degradando errores locales post-creación a `applied: true` + manifiesto inline + advertencia `MANIFEST_WRITE_FAILED`.
+- **Integración de Deriva por Guest (`proxmox_diff_config`, `REQ-131`):** Se extendió `proxmox_diff_config` con `guest` y `baseline_source` (`baseline | manifest`) opcionales, confinando `PROXMOX_BASELINE_DIR` y `PROXMOX_MANIFEST_DIR` con rechazo fail-closed de ambigüedad y de manifiestos con `sanitized_network: true`, comparando estrictamente `drift_baseline` contra el estado vivo normalizado del guest.
+
 ## [3.0.2] - 2026-12-31
 
 ### Corregido
@@ -209,7 +219,8 @@ Todos los cambios relevantes de **`@sinfallas/mcp-proxmox-rest`** se documentan 
   - Cableado completo **`26/26`** tools MCP sin stubs `NOT_CONFIGURED` (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), arranque real `serve --stdio` (`StdioServerTransport`) y `serve --http` (`createStreamableHttpServer` *fail-closed* sin autenticación) en `src/cli.ts`, hoja única `src/version.ts`, despliegue hardened `docker-compose.yml` + `.env.example` y workflow `.github/workflows/release.yml` (GHCR + npm provenance).
   - Certificación completa `v1.0.0` GA QA-11X Enterprise en Docker offline: `26/26` requisitos EARS `PASS`, `54/54` pruebas en `15` suites (`99.95%` líneas / `98.42%` ramas / `100%` funciones), **`81.26%` Stryker MSI** (`2862` eliminados / `43` timeout en `34` archivos mutados), `0` warnings ESLint (`CC <= 5`), `0` hallazgos Trivy HIGH/CRITICAL y CALM `7/6/3` verificado.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.2...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.2...v3.1.0
 [3.0.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v2.3.2...v3.0.0

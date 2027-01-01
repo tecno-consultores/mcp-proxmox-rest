@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v3.0.2`)
+# Plano de Arquitectura — `@sinfallas/mcp-proxmox-rest` (`v3.1.0`)
 
 > 🌐 **Idioma:** [🇬🇧 Read in English](mcp-proxmox-rest-architecture.md) · **Español**
 
-**Estado:** `IMPLEMENTED_V3_0_2` (Certificado QA-11X Enterprise — ver [ADRs 0001–0009](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
+**Estado:** `IMPLEMENTED_V3_1_0` (Certificado QA-11X Enterprise — ver [ADRs 0001–0010](../adr/0001-record-architecture-decisions.md), [FINOS CALM](../../architecture/mcp-proxmox-rest.calm.json) e [Índice de Specs EARS](../specs/README.md))  
 **Paquete y Distribución:** `@sinfallas/mcp-proxmox-rest` (`npx -y @sinfallas/mcp-proxmox-rest`, licencia MIT)  
 **Runtime Objetivo:** TypeScript 5.9+ · Node.js `>= 20.19.0` (runtime Docker: `node:24-slim@sha256:...` no-root `USER 10001:10001`) · `pnpm` · Cero BD externa · Cero SSH  
 **Hermano Arquitectónico:** [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tecno-consultores/mcp-mikrotik-rest)
@@ -16,7 +16,7 @@
 
 `@sinfallas/mcp-proxmox-rest` es un servidor Model Context Protocol (MCP) standalone zero-trust y gestor CLI para flotas **Proxmox VE 8.x/9.x**, **Proxmox Backup Server (PBS) 3.x/4.x** y **Proxmox Datacenter Manager (PDM, solo lectura experimental)** sobre sus APIs HTTPS REST nativas (`/api2/json`).
 
-En lugar de wrappers CRUD masivos de 200+ herramientas, ofrece **29 herramientas SRE orientadas a intención** (`23` de solo lectura/planificación/exportación/documentación + `6` de acción fail-closed bajo Safe Mode v2 incluyendo aprovisionamiento curado LXC/QEMU) agrupadas en **5 perfiles acotados**.
+En lugar de wrappers CRUD masivos de 200+ herramientas, ofrece **30 herramientas SRE orientadas a intención** (`24` de solo lectura/planificación/exportación/documentación incl. `proxmox_export_guest_blueprint` + `6` de acción fail-closed bajo Safe Mode v2 incluyendo aprovisionamiento curado LXC/QEMU) agrupadas en **5 perfiles acotados**.
 
 ### Matriz del Ecosistema Tecno Consultores (Cero Solapamiento)
 
@@ -26,7 +26,7 @@ En lugar de wrappers CRUD masivos de 200+ herramientas, ofrece **29 herramientas
 | **IaC y Compuertas de Entrega** | `@sinfallas/mcp-ops-11x` (`ops-11x`, `8/8` RO congelado) | `opentofu-all-in-one` + `ansible-semaphore-compose` |
 | **Flota de Red (MikroTik)** | `@sinfallas/mcp-mikrotik-rest` (`29` herramientas, 0 SSH) | `RoSGrid` |
 | **Flota SO Linux** | *(federación SARIF 2.1.0)* | `HostGrid` (agente pull estático Go, CVEs offline, parches) |
-| **Flota de Virtualización (Proxmox)** | **`@sinfallas/mcp-proxmox-rest` (`29` herramientas, 0 SSH)** | **API REST oficial PVE/PBS + `HostGrid`** |
+| **Flota de Virtualización (Proxmox)** | **`@sinfallas/mcp-proxmox-rest` (`30` herramientas, 0 SSH)** | **API REST oficial PVE/PBS + `HostGrid`** |
 
 ---
 
@@ -39,7 +39,7 @@ En lugar de wrappers CRUD masivos de 200+ herramientas, ofrece **29 herramientas
 | **`PVE-SAFEMODE-MUTATE-01`** | Safe Mode v2 guarda planes firmados HMAC (`method`, `endpoint`, `bodySha256`, `guest`, `approvePrivilegedLxc`, `principalId`, `domain`, `nonce`) en servidor dentro de `PlanStore` (`<= 256`, `TTL <= 300s`, bloqueo tras 3 fallos, consumo post-compuertas). Aprobación por código Base32 de 128 bits fuera de banda en `stderr` (`code-only`, único modo permitido en HTTP) o `elicitInput` MCP real (`elicitation-required`, solo stdio). Etiquetas protegidas bloquean por defecto; `UPID_TIMEOUT` devuelve `applied: 'unknown'` sin rollback destructivo automático. |
 | **`PVE-ZERO-CLEARTEXT-SECRETS-01`** | El inventario (`chmod 0600`, `O_RDONLY \| O_NOFOLLOW`, `<= 10 MiB`, anti-TOCTOU `dev`/`ino`/`uid`) guarda solo nombres de variable (`token_secret_env`) y rutas opcionales `0600` de CA privada (`tls_ca_file` / `SEMAPHORE_TLS_CA_FILE`). Las claves SSH permanecen en Semaphore Vault. `41` subcadenas de claves sensibles + clave exacta `token` + `13` regex (+ escáner PEM) limpian todas las salidas, errores, logs y exportaciones. |
 | **`PVE-IAC-DRIFT-AWARE-01`** | Las cargas con etiquetas OpenTofu/Terraform (`managed-by:opentofu`, `terraform`, `iac`) generan advertencias de deriva y snippets HCL `bpg/proxmox` antes de mutar vía API. |
-| **`PVE-TOKEN-ECONOMY-01`** | Superficie compacta (`29` herramientas), `5` perfiles acotados, esquemas Zod estrictos por herramienta, paginación `limit <= 100`, topes de streaming (`readStreamBounded`) y documentación oficial PVE/PBS `apidoc.js`. |
+| **`PVE-TOKEN-ECONOMY-01`** | Superficie compacta (`30` herramientas), `5` perfiles acotados, esquemas Zod estrictos por herramienta, paginación `limit <= 100`, topes de streaming (`readStreamBounded`) y documentación oficial PVE/PBS `apidoc.js`. |
 
 ---
 
@@ -51,9 +51,9 @@ Consulta el modelo validado por máquina en [`architecture/mcp-proxmox-rest.calm
 flowchart LR
     Client["Agente IA / Cliente MCP (stdio o Streamable HTTP)"]
     Scraper["Scraper Prometheus (GET /metrics, proxmox:audit)"]
-    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.0.2 (Node >=20.19 / node:24-slim Stateless, 0 BD, 0 SSH)"]
+    subgraph Runtime["@sinfallas/mcp-proxmox-rest v3.1.0 (Node >=20.19 / node:24-slim Stateless, 0 BD, 0 SSH)"]
         Auth["RBAC / ROLE_MAX_SCOPES / JWT PEM (sub) / OIDC JWKS DNS Fijado / Guardia Origin"]
-        Profiles["5 Perfiles + 29 Esquemas Zod Estrictos + PlanStore v3 (Principal/Dominio)"]
+        Profiles["5 Perfiles + 30 Esquemas Zod Estrictos + PlanStore v3 (Principal/Dominio)"]
         Guard["Guardia RO 5 Barreras + Safe Mode v2 + Rollback Firewall 3 Niveles + Chequeo IaC"]
         Net["SSRF IPv4/IPv6 + Pinning DNS + TLS 1.2+ TOFU/CA Privada + Circuit Breaker 5xx"]
         Redact["Redactor Recursivo (41+1+13+PEM) + SARIF 0600 Confinado / Baselines / Auditoría NDJSON"]
@@ -91,7 +91,7 @@ Verificada por [`.agents/boundaries.json`](../../.agents/boundaries.json), `scri
 
 ```text
 src/ (orden de dependencias de abajo hacia arriba según .agents/boundaries.json)
-├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.0.2')
+├── version.ts     # Fuente única hoja PACKAGE_VERSION ('3.1.0')
 ├── util/          # Coerción hoja (coerce.ts)
 ├── security/      # errors, redactor, fileGuard, ipv6Canonical, ssrfGuard, externalFetch,
 │                  # jwtVerifier, oidcJwks, rbac, policy, pagination, httpSecurity
@@ -118,11 +118,11 @@ src/ (orden de dependencias de abajo hacia arriba según .agents/boundaries.json
 
 | Perfil | Herramientas | Mutaciones Incluidas | Persona Operadora |
 | :--- | :-: | :-: | :--- |
-| `sre-ro` *(por defecto)* | `15` | `0` | Diagnóstico SRE de solo lectura, PBS RPO, blast radius y docs oficiales |
-| `secops-audit` | `12` | `0` | Auditoría de seguridad (30 CIS, CVEs, deriva Ed25519, SARIF 2.1.0, HCL; `11` efectivas bajo rol `secops` ya que `proxmox_plan_remediation` exige `proxmox:mutate`) |
+| `sre-ro` *(por defecto)* | `16` | `0` | Diagnóstico SRE de solo lectura, blueprints de guests, PBS RPO, blast radius y docs oficiales |
+| `secops-audit` | `13` | `0` | Auditoría de seguridad (30 CIS, CVEs, deriva Ed25519, blueprints, SARIF 2.1.0, HCL; `12` efectivas bajo rol `secops` ya que `proxmox_plan_remediation` exige `proxmox:mutate`) |
 | `pbs-backup` | `10` | `2` (`manage_snapshot`, `trigger_backup_or_verify`) | Operación de respaldos/DR (mutaciones bloqueadas por triple candado) |
-| `vmware-migration` | `13` | `0` | Ingeniería de migración VMware→Proxmox + exportación HCL |
-| `full` | `29` | `6` (todas bajo triple candado) | Ingeniería de plataforma completa (requiere opt-in y scopes explícitos) |
+| `vmware-migration` | `14` | `0` | Ingeniería de migración VMware→Proxmox + blueprints de guests + exportación HCL |
+| `full` | `30` | `6` (todas bajo triple candado) | Ingeniería de plataforma completa (requiere opt-in y scopes explícitos) |
 
 ### Techos de Rol RBAC (`ROLE_MAX_SCOPES`)
 

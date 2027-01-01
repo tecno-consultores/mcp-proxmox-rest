@@ -11,7 +11,7 @@ import {
 } from '../security/rbac.js';
 import { TOOL_INPUT_SCHEMAS } from './toolSchemas.js';
 
-export const MAX_MCP_TOOLS = 29;
+export const MAX_MCP_TOOLS = 30;
 
 export interface ToolDescriptor {
   readonly name: string;
@@ -223,6 +223,16 @@ export const ALL_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = Object.freeze([
     requiredScope: 'proxmox:audit',
     isMutation: false,
     profiles: ['full', 'secops-audit'],
+  },
+  {
+    name: 'proxmox_export_guest_blueprint',
+    title: 'Export Guest Blueprint & Pre-Delete Tombstone',
+    description:
+      'Capture PVE guest config, firewall, HA, replication, pools, ACLs & PBS/vzdump recovery into a reproducible 0600+.sha256 manifest or pre_delete tombstone (read-only PVE; write_file requires audit/mutate).',
+    annotations: MUTATE_NON_DESTRUCTIVE,
+    requiredScope: 'proxmox:read',
+    isMutation: false,
+    profiles: ['full', 'sre-ro', 'secops-audit', 'vmware-migration'],
   },
   {
     name: 'proxmox_plan_remediation',

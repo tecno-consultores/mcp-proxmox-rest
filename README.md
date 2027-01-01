@@ -11,9 +11,9 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v3.0.2` — QA-11X Enterprise Certified)
+## Status (`v3.1.0` — QA-11X Enterprise Certified)
 
-All `123` EARS requirements (`REQ-001..REQ-123`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`29/29` live MCP tools** (`23` RO/plan/export/docs + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning & LXC template cloning) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2 / `PlanStore` v3** (domain- & principal-bound single-use `plan_id`, 26-char 128-bit Base32 `stderr` approval code with 3-attempt lockout, HTTP `code-only`-only enforcement, `Origin` allowlist, 3-level cluster/node/guest firewall config-only rollback with refreshed post-mutation digest & concurrent-edit abort, corporate private CA `tls_ca_file` + DNS IP pinning, strict fail-closed env parsing, mandatory `PROXMOX_BASELINE_DIR` + Ed25519 drift verification, full Debian `dpkg` + live NVD v2.0 CVE matching, clean PDM RO support, segmented fail-loud multi-node collectors), pinned `node:24-slim` production Docker runtime, 4-layer real-world testing pyramid (unmodified `docker-compose.yml`, multi-protocol TLS 1.3 E2E across `29/29` tools + live writes, real transport/process integration, BATS + architecture boundary enforcement), and 3-shard Stryker mutation testing (`30` critical modules, `MSI >= 80%` overall and per file).
+All `132` EARS requirements (`REQ-001..REQ-132`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`30/30` live MCP tools** (`24` RO/plan/export/docs incl. `proxmox_export_guest_blueprint` per [ADR-0010](docs/adr/0010-guest-blueprints-and-predelete-tombstones.md) + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning & on-demand `export_manifest`) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2 / `PlanStore` v3** (domain- & principal-bound single-use `plan_id`, 26-char 128-bit Base32 `stderr` approval code with 3-attempt lockout, HTTP `code-only`-only enforcement, `Origin` allowlist, 3-level cluster/node/guest firewall config-only rollback with refreshed post-mutation digest & concurrent-edit abort, corporate private CA `tls_ca_file` + DNS IP pinning, strict fail-closed env parsing, `PROXMOX_BASELINE_DIR` / `PROXMOX_MANIFEST_DIR` + Ed25519 guest-level drift verification, full Debian `dpkg` + live NVD v2.0 CVE matching, clean PDM RO support, segmented fail-loud multi-node collectors), pinned `node:24-slim` production Docker runtime, 4-layer real-world testing pyramid (unmodified `docker-compose.yml`, multi-protocol TLS 1.3 E2E across `30/30` tools + live writes, real transport/process integration, BATS + architecture boundary enforcement), and 3-shard Stryker mutation testing (`32` critical modules, `MSI >= 80%` overall and per file).
 
 - **Live Technical Documentation (`docs-11x`):** [docs-11x.tecnoconsultores.net/proxmox-mcp/](https://docs-11x.tecnoconsultores.net/proxmox-mcp/) ([ES](https://docs-11x.tecnoconsultores.net/es/proxmox-mcp/))
 - **Architecture Blueprint:** [docs/architecture/mcp-proxmox-rest-architecture.md](docs/architecture/mcp-proxmox-rest-architecture.md) ([ES](docs/architecture/mcp-proxmox-rest-architecture.es.md))
@@ -73,7 +73,8 @@ curl -fsS http://127.0.0.1:8787/healthz
 | `PROXMOX_APPROVAL_MODE` | `code-only` | Safe Mode v2 gate: `code-only` (26-char 128-bit Base32 code to `stderr`; **sole mode allowed on Stateless HTTP**), `elicitation-required` (**stdio-only**), or `auto` (**stdio-only**). |
 | `PROXMOX_STDIO_SCOPES` | `proxmox:read,proxmox:audit` | Comma-separated RBAC scopes for the synthetic local stdio principal (add `proxmox:mutate` / `proxmox:semaphore` explicitly if needed). |
 | `PROXMOX_PLAN_SIGNING_SECRET` | *(ephemeral in RO)* | Required (`>= 32` chars) HMAC-SHA256 signing secret when `PROXMOX_ALLOW_WRITES=true`. |
-| `PROXMOX_BASELINE_DIR` | *(none)* | Required confinement directory for `proxmox_diff_config` golden baselines, `.sha256` sidecars, and Ed25519 keys (`v3.0.0`). |
+| `PROXMOX_BASELINE_DIR` | *(none)* | Confinement directory for `proxmox_diff_config` golden baselines, `.sha256` sidecars, and Ed25519 keys (`v3.0.0`; at least one of `PROXMOX_BASELINE_DIR` or `PROXMOX_MANIFEST_DIR` required). |
+| `PROXMOX_MANIFEST_DIR` | `${PROXMOX_EXPORT_DIR}/manifests` | Dedicated realpath-confined directory for on-demand `0600` + `.sha256` (`O_EXCL`) guest blueprints, provisioning manifests, and `pre_delete` tombstones (`v3.1.0`). |
 | `PROXMOX_EXPORT_DIR` | `$XDG_STATE_HOME/mcp-proxmox-rest/exports` | Realpath-confined base directory for local `0600` SARIF 2.1.0 & Federation Bundle exports. |
 | `PROXMOX_OFFLINE` | `false` | Air-gap mode: blocks all external HTTPS egress (NVD, remote OIDC JWKS, public Proxmox docs, npm registry). Strict boolean. |
 | `PROXMOX_NVD_ENABLED` | `false` | Opt-in live NIST NVD v2.0 CVE enrichment via `safeExternalFetch` (`services.nvd.nist.gov/rest/json/cves/2.0`). |
@@ -128,9 +129,9 @@ mcp-proxmox-rest upgrade | uninstall
 
 ---
 
-## 29-Tool Catalog (`23` RO/Plan/Export + `6` Opt-In Mutations)
+## 30-Tool Catalog (`24` RO/Plan/Export + `6` Opt-In Mutations)
 
-### Read-Only, Diagnostics, Compliance, Docs & Planning (`23` Tools)
+### Read-Only, Diagnostics, Compliance, Docs & Planning (`24` Tools)
 
 | Tool | Scope | Profiles | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -152,6 +153,7 @@ mcp-proxmox-rest upgrade | uninstall
 | `proxmox_audit_vmware_migration` | `proxmox:read` | `full`, `vmware-migration` | Pre/post VMware→Proxmox checklist (VirtIO/SCSI/EFI, VLAN/SDN, guest-agent, PBS backup). |
 | `proxmox_get_task_logs` | `proxmox:read` | `full`, `sre-ro`, `pbs-backup` | Paginated UPID task history and redacted log tails for failed jobs. |
 | `proxmox_export_compliance_sarif` | `proxmox:audit` | `full`, `secops-audit` | Server-computed local `0600` SARIF 2.1.0 + Ops/HostGrid Federation Bundle confined to `PROXMOX_EXPORT_DIR`. |
+| `proxmox_export_guest_blueprint` | `proxmox:read` (`proxmox:audit` or `proxmox:mutate` for `write_file=true`) | `full`, `sre-ro`, `secops-audit`, `vmware-migration` | Capture PVE guest config, firewall, HA, replication, pools, ACLs, and PBS/`vzdump` recovery into a reproducible `0600`+`.sha256` manifest or `pre_delete` tombstone (`ADR-0010`, zero `DELETE`). |
 | `proxmox_plan_remediation` | `proxmox:mutate` | `full`, `secops-audit`, `pbs-backup`, `vmware-migration` | Build domain- & principal-bound signed remediation plan in server-side `PlanStore` v3 (`TTL <= 300s`, 3-attempt lockout, returns `plan_id` only). |
 | `proxmox_export_remediation_bundle` | `proxmox:audit` | `full`, `secops-audit`, `vmware-migration` | Export dynamic Ansible inventory (IPv6-clean), curated playbooks, and `bpg/proxmox` HCL. |
 | `proxmox_semaphore_list_templates` | `proxmox:read` | `full` | Opt-in RO discovery of allowlisted curated Semaphore templates over HTTPS REST. |

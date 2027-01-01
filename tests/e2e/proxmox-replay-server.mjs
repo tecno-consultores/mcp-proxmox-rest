@@ -219,9 +219,44 @@ function handlePveDynamicGet(parsed, res) {
     return true;
   }
   if (p === '/api2/json/nodes/pve-node-1/storage/local/content') {
+    const contentFilter = parsed.searchParams.get('content');
+    if (contentFilter === 'backup') {
+      const nowSec = Math.floor(Date.now() / 1000) - 3600;
+      sendJson(res, 200, {
+        data: [
+          {
+            volid: 'local:backup/vzdump-lxc-201-2027_01_01-03_00_00.tar.zst',
+            ctime: nowSec,
+            size: 134_217_728,
+            protected: 1,
+          },
+        ],
+      });
+      return true;
+    }
     sendJson(res, 200, {
       data: [{ volid: 'local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst' }],
     });
+    return true;
+  }
+  if (p === '/api2/json/cluster/ha/resources') {
+    sendJson(res, 200, { data: [{ sid: 'ct:201', group: 'ha-core', state: 'started' }] });
+    return true;
+  }
+  if (p === '/api2/json/cluster/replication') {
+    sendJson(res, 200, { data: [] });
+    return true;
+  }
+  if (p === '/api2/json/pools') {
+    sendJson(res, 200, { data: [{ poolid: 'apps', members: [{ vmid: 201 }] }] });
+    return true;
+  }
+  if (
+    p === '/api2/json/nodes/pve-node-1/lxc/201/pending' ||
+    p === '/api2/json/nodes/pve-node-1/lxc/201/firewall/aliases' ||
+    p === '/api2/json/nodes/pve-node-1/lxc/201/firewall/ipset'
+  ) {
+    sendJson(res, 200, { data: [] });
     return true;
   }
   if (p === '/api2/json/cluster/backup') {
