@@ -37,6 +37,7 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080, REQ-123 & REQ-126: 8-Vector Automa
     const pkg = JSON.parse(readText('package.json')) as { version: string; name: string };
     const srv = JSON.parse(readText('server.json')) as {
       version: string;
+      description: string;
       packages: Array<{ version: string }>;
     };
     const calm = JSON.parse(readText('architecture/mcp-proxmox-rest.calm.json')) as {
@@ -45,6 +46,7 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080, REQ-123 & REQ-126: 8-Vector Automa
 
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(srv.version).toBe(pkg.version);
+    expect(srv.description.length).toBeLessThanOrEqual(100);
     expect(srv.packages[0]?.version).toBe(pkg.version);
     expect(calm.metadata[0]?.['qa-11x'].version).toBe(pkg.version);
     expect(readText('Dockerfile')).toContain(`ARG VERSION=${pkg.version}`);
