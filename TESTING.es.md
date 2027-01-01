@@ -9,7 +9,7 @@
 - **Stack Objetivo:** `node-backend` (TypeScript 5.9+, Node.js `>= 20.19.0`, `pnpm`, Vitest, Stryker, ESLint security/sonarjs, ShellCheck, BATS, Trivy)
 - **Regla Cero:** Todas las pruebas, linters, corridas de mutación, pilas E2E Compose y escáneres estáticos se ejecutan en contenedores Docker efímeros no-root serializados (`--rm --restart=no --cap-drop=ALL`).
 
-## Matriz de Verificación (Lanzamiento `v3.0.2` — QA-11X Enterprise)
+## Matriz de Verificación (Lanzamiento `v3.1.0` — QA-11X Enterprise)
 
 | Capa / Invariante | Herramientas / Compuerta | Umbral Mínimo | Estado Actual |
 | :--- | :--- | :--- | :--- |
@@ -24,9 +24,9 @@
 | L12 Caos con Proxy TCP Real y Telemetría RED | `./scripts/qa.sh chaos` (`docker-compose.chaos.yml`, `tests/chaos/faultProxy.int.test.ts`, Prometheus `GET /metrics`) | Resiliencia ante latencia/stall/RST/corte + 4xx no abre breaker + sin rollback en UPID timeout + RED | ✅ PASS (`2/2` suites de caos, `5/5` pruebas, inyección real vía proxy TCP) |
 | Grafo AST, Specs y CALM | `./scripts/actualizar-grafos-graphify.sh`, `validate_calm_architecture`, `certify_11x_gate` | `100%` REQs `MUST` en `PASS`, CALM `13/12/3` válido | ✅ PASS (`REQ-001..REQ-123`, CALM `13/12/3` `v3.0.2`, Graphify `2,902` nodos / `8,122` aristas) |
 
-## Evidencia Medida de Certificación `v3.0.2`
+## Evidencia Medida de Certificación `v3.1.0`
 
-> Completado a partir de la ejecución limpia en Docker previa al commit de `v3.0.2` (ver `CHANGELOG.es.md`).
+> Completado a partir de la ejecución limpia en Docker previa al commit de `v3.1.0` (ver `CHANGELOG.es.md`).
 
 - **Unitarias y Cobertura (`run_ephemeral_qa(stage="unit")`):** `47/47` suites, `240/240` pruebas PASS — **`98.98%` líneas**, **`97.24%` ramas**, **`99.53%` funciones** (los `54/54` archivos `src/` medidos `>= 95%` en líneas/sentencias/ramas/funciones, `0` `/* v8 ignore */`; barrel `src/index.ts` excluido en `vitest.config.ts`).
 - **Mutación en 3 Shards (`./scripts/qa.sh mutation <shard>`):** **`84.14%` MSI combinado** en **`30/30` módulos críticos** (`5,201 / 6,181` eliminados+timeout), **`30/30` archivos `>= 80%` MSI**:

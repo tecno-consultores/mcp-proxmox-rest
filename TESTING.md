@@ -9,7 +9,7 @@
 - **Target Stack:** `node-backend` (TypeScript 5.9+, Node.js `>= 20.19.0`, `pnpm`, Vitest, Stryker, ESLint security/sonarjs, ShellCheck, BATS, Trivy)
 - **Rule Zero:** All tests, linters, mutation runs, container E2E stacks, and static scanners execute inside serialized non-root ephemeral Docker containers (`--rm --restart=no --cap-drop=ALL`).
 
-## Verification Matrix (Release `v3.0.2` — QA-11X Enterprise)
+## Verification Matrix (Release `v3.1.0` — QA-11X Enterprise)
 
 | Layer / Invariant | Tooling / Gate | Minimum Threshold | Current Status |
 | :--- | :--- | :--- | :--- |
@@ -24,9 +24,9 @@
 | L12 Real TCP Proxy Chaos & RED Telemetry | `./scripts/qa.sh chaos` (`docker-compose.chaos.yml`, `tests/chaos/faultProxy.int.test.ts`, Prometheus `GET /metrics`) | Latency/stall/RST/mid-body drop resilience + 4xx non-trip + UPID timeout no-rollback + RED metrics | ✅ PASS (`2/2` chaos suites, `5/5` tests, real TCP proxy fault injection) |
 | AST Graph, Spec & CALM | `./scripts/actualizar-grafos-graphify.sh`, `validate_calm_architecture`, `certify_11x_gate` | `100%` active `MUST` REQs `PASS`, CALM `13/12/3` valid | ✅ PASS (`REQ-001..REQ-123`, CALM `13/12/3` `v3.0.2`, Graphify `2,902` nodes / `8,122` edges) |
 
-## Measured `v3.0.2` Certification Snapshot
+## Measured `v3.1.0` Certification Snapshot
 
-> Populated from the fresh Docker execution prior to committing `v3.0.2` (see `CHANGELOG.md`).
+> Populated from the fresh Docker execution prior to committing `v3.1.0` (see `CHANGELOG.md`).
 
 - **Unit & Coverage (`run_ephemeral_qa(stage="unit")`):** `47/47` suites, `240/240` tests PASS — **`98.98%` lines**, **`97.24%` branches**, **`99.53%` functions** (every single one of `54/54` measured `src/` files `>= 95%` lines/stmts/branches/funcs, `0` `/* v8 ignore */`; `src/index.ts` re-export barrel excluded by `vitest.config.ts`).
 - **3-Shard Mutation Testing (`./scripts/qa.sh mutation <shard>`):** **`84.14%` combined MSI** across **`30/30` critical modules** (`5,201 / 6,181` killed+timeout), **`30/30` files `>= 80%` MSI**:

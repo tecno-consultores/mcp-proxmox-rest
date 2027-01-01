@@ -11,7 +11,7 @@ Architectural sibling of [`@sinfallas/mcp-mikrotik-rest`](https://github.com/tec
 
 ---
 
-## Status (`v3.0.2` — QA-11X Enterprise Certified)
+## Status (`v3.1.0` — QA-11X Enterprise Certified)
 
 All `123` EARS requirements (`REQ-001..REQ-123`, with `REQ-025` CI deploy superseded by [ADR-0006](docs/adr/0006-local-docker-publishing-only.md) / `REQ-032`) and all **`29/29` live MCP tools** (`23` RO/plan/export/docs + `6` opt-in Safe Mode v2 mutations including curated LXC/QEMU provisioning & LXC template cloning) are implemented, wired to real-schema-verified PVE/PBS/PDM HTTPS REST collectors, **Safe Mode v2 / `PlanStore` v3** (domain- & principal-bound single-use `plan_id`, 26-char 128-bit Base32 `stderr` approval code with 3-attempt lockout, HTTP `code-only`-only enforcement, `Origin` allowlist, 3-level cluster/node/guest firewall config-only rollback with refreshed post-mutation digest & concurrent-edit abort, corporate private CA `tls_ca_file` + DNS IP pinning, strict fail-closed env parsing, mandatory `PROXMOX_BASELINE_DIR` + Ed25519 drift verification, full Debian `dpkg` + live NVD v2.0 CVE matching, clean PDM RO support, segmented fail-loud multi-node collectors), pinned `node:24-slim` production Docker runtime, 4-layer real-world testing pyramid (unmodified `docker-compose.yml`, multi-protocol TLS 1.3 E2E across `29/29` tools + live writes, real transport/process integration, BATS + architecture boundary enforcement), and 3-shard Stryker mutation testing (`30` critical modules, `MSI >= 80%` overall and per file).
 

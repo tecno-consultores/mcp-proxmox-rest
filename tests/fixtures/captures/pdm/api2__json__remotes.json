@@ -6,11 +6,15 @@
       {
         "id": "dc-east-pve",
         "type": "pve",
+        "folder": "prod/us-east",
+        "web-url": "https://pve-east-01.example.invalid:8006",
         "nodes": [{ "hostname": "pve-east-01.example.invalid" }]
       },
       {
         "id": "dc-west-pbs",
         "type": "pbs",
+        "folder": "prod/us-west",
+        "web-url": "https://pbs-west-01.example.invalid:8007",
         "nodes": [{ "hostname": "pbs-west-01.example.invalid" }]
       }
     ]

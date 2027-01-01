@@ -9,6 +9,15 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
+## [3.1.0] - 2027-01-01
+
+### Added
+- **Proxmox Datacenter Manager (PDM) 1.0 GA Read-Only Federation (`SPEC-V310-PDM-GA-FEDERATION`, `REQ-124..REQ-126`):**
+  - Promoted `kind: "pdm"` from experimental stub to GA read-only multi-cluster federation via dedicated `src/proxmox/pdmCollector.ts` and `PDM_COLLECTOR_ENDPOINTS` in `src/proxmox/collectorEndpoints.ts`.
+  - Queries PDM 1.0 GA `/api2/json/remotes`, `/api2/json/resources` (with `/api2/json/resources/list` and `/api2/json/resources/status` fallback for legacy `0.9` instances), `/api2/json/nodes/localhost/tasks`, plus optional `/api2/json/ceph` and `/api2/json/sdn` with graceful `404`/`501` degradation.
+  - Correlates federated remote `node` telemetry (`<remote>/<node>` with real CPU/RAM ratios), `qemu`/`lxc` workloads (preserving `remote:<id>` and `folder:<path>` tags), `storage` pools, `datastore`/`pbs-datastore` summaries, worst-case multi-remote Ceph health, disabled/offline remote & degraded SDN warnings, and HTTP `403` `PDMAPIToken` RBAC remediation hints while keeping `allow_writes: false` permanently fail-closed.
+  - Upgraded `tests/fixtures/captures/pdm/` to PDM `1.0.0` GA captures, added `tests/v310PdmGaFederation.unit.ts` (including real loopback HTTPS `PDMAPIToken` E2E), and added `src/proxmox/pdmCollector.ts` to the `stryker.proxmox.config.json` mutation shard.
+
 ## [3.0.2] - 2026-12-31
 
 ### Fixed
