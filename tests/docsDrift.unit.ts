@@ -32,7 +32,7 @@ function walkFiles(dir: string, ext: string): string[] {
   return out;
 }
 
-describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Documentation, Manifest, Env, CALM, Stryker & Hygiene Drift Guard', () => {
+describe('REQ-077, REQ-078, REQ-079, REQ-080, REQ-123 & REQ-126: 8-Vector Automated Documentation, Manifest, Env, CALM, Stryker & Hygiene Drift Guard', () => {
   it('REQ-123 (Vector 1): enforces exact version parity across package.json, src/version.ts, server.json, CALM, Dockerfile, SKILL & EN/ES docs', () => {
     const pkg = JSON.parse(readText('package.json')) as { version: string; name: string };
     const srv = JSON.parse(readText('server.json')) as {
@@ -76,7 +76,7 @@ describe('REQ-077, REQ-078, REQ-079, REQ-080 & REQ-123: 8-Vector Automated Docum
     expect(readText('CHANGELOG.es.md')).toContain('BREAKING');
   });
 
-  it('REQ-123 & REQ-132 (Vector 2): enforces exact 30-tool, RO/mutation split, profile counts, requiredScope & redaction rule parity', () => {
+  it('REQ-123 & REQ-135 (Vector 2): enforces exact 30-tool, RO/mutation split, profile counts, requiredScope & redaction rule parity', () => {
     const roCount = ALL_TOOL_DESCRIPTORS.filter((t) => !t.isMutation).length;
     const mutCount = MUTATION_TOOL_NAMES.size;
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(MAX_MCP_TOOLS);

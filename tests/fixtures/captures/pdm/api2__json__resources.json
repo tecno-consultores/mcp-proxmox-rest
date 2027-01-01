@@ -1,0 +1,72 @@
+{
+  "path": "/api2/json/resources",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "id": "node/pve-east-01",
+        "type": "node",
+        "remote": "dc-east-pve",
+        "node": "pve-east-01",
+        "status": "online",
+        "cpu": 0.24,
+        "maxcpu": 16,
+        "mem": 17179869184,
+        "maxmem": 68719476736
+      },
+      {
+        "id": "node/pbs-west-01",
+        "type": "node",
+        "remote": "dc-west-pbs",
+        "node": "pbs-west-01",
+        "status": "online",
+        "cpu": 0.11,
+        "maxcpu": 8,
+        "mem": 4294967296,
+        "maxmem": 34359738368
+      },
+      {
+        "id": "qemu/101",
+        "type": "qemu",
+        "remote": "dc-east-pve",
+        "node": "pve-east-01",
+        "vmid": 101,
+        "name": "app-prod-01",
+        "status": "running",
+        "tags": "tier-1;prod"
+      },
+      {
+        "id": "lxc/102",
+        "type": "lxc",
+        "remote": "dc-east-pve",
+        "node": "pve-east-01",
+        "vmid": 102,
+        "name": "proxy-edge-01",
+        "status": "running",
+        "tags": "edge"
+      },
+      {
+        "id": "storage/local-zfs",
+        "type": "storage",
+        "remote": "dc-east-pve",
+        "storage": "local-zfs",
+        "plugintype": "zfspool",
+        "status": "available",
+        "disk": 214748364800,
+        "maxdisk": 1073741824000
+      },
+      {
+        "id": "datastore/backup-main",
+        "type": "datastore",
+        "remote": "dc-west-pbs",
+        "datastore": "backup-main",
+        "disk": 322122547200,
+        "maxdisk": 1073741824000,
+        "dedup": 2.4,
+        "last_verify_age_hours": 12,
+        "prune_configured": true,
+        "gc_last_age_days": 2
+      }
+    ]
+  }
+}

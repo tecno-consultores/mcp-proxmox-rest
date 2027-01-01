@@ -86,6 +86,17 @@ export const PBS_COLLECTOR_ENDPOINTS = Object.freeze({
     `/api2/json/admin/datastore/${encodeURIComponent(store)}/namespace`,
 });
 
+export const PDM_COLLECTOR_ENDPOINTS = Object.freeze({
+  version: '/api2/json/version',
+  remotes: '/api2/json/remotes',
+  resources: '/api2/json/resources',
+  resourcesList: '/api2/json/resources/list',
+  resourcesStatus: '/api2/json/resources/status',
+  ceph: '/api2/json/ceph',
+  sdn: '/api2/json/sdn',
+  nodeTasks: '/api2/json/nodes/localhost/tasks',
+});
+
 export const COLLECTOR_ENDPOINT_REGISTRY: readonly CollectorEndpointSpec[] = Object.freeze([
   { product: 'pve', schemaPath: '/version', method: 'GET' },
   { product: 'pve', schemaPath: '/access/users', method: 'GET', query: 'full=1' },

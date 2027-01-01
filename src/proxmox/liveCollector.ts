@@ -28,6 +28,7 @@ import {
 } from '../util/coerce.js';
 import { PBS_COLLECTOR_ENDPOINTS, PVE_COLLECTOR_ENDPOINTS } from './collectorEndpoints.js';
 import { collectLiveCisForTarget, safeProbeJson, type SafeGetResult } from './liveCisCollector.js';
+import { collectPdmFleetSnapshot } from './pdmCollector.js';
 import { normalizePagination } from './readonlyGuard.js';
 import { ProxmoxRestClient, type ProxmoxRestClientOptions } from './restClient.js';
 import { extractNodeFromUpid, isWarningExitStatus } from './upidPoller.js';
@@ -986,44 +987,6 @@ async function collectPbsFleetSnapshot(
     snapshots: [],
     nowMs,
     ...(warnings.length > 0 ? { warnings } : {}),
-  };
-}
-
-function mapPdmRemoteToNode(raw: Record<string, unknown>): NodeTelemetry {
-  return {
-    node: toString(raw.id, toString(raw.name, 'remote')),
-    online: raw.status !== 'offline',
-    cpuRatio: toNumber(raw.cpu, 0),
-    memRatio: toNumber(raw.mem_ratio, 0),
-    ramTotalGb: toNumber(raw.ram_total_gb, 0),
-    ramUsedGb: toNumber(raw.ram_used_gb, 0),
-  };
-}
-
-async function collectPdmFleetSnapshot(
-  client: ProxmoxRestClient,
-  nowMs: number
-): Promise<FleetDiagnosticInput> {
-  const [remotesRes, statusRes] = await Promise.all([
-    safeProbeJson(client, '/api2/json/remotes'),
-    safeProbeJson(client, '/api2/json/resources/status'),
-  ]);
-  assertAnyProbeSucceeded([remotesRes, statusRes], client.getTarget().id);
-  const remotes = unwrapDataArray(remotesRes.payload);
-  const summary = unwrapDataObject(statusRes.payload);
-  return {
-    quorate: remotes.length > 0,
-    nodes: remotes.map((r) => mapPdmRemoteToNode(r)),
-    failedTaskCount: toNumber(summary.failed_tasks, 0),
-    storagePools: [],
-    disks: [],
-    workloads: [],
-    datacenterFirewallEnabled: true,
-    firewallRules: [],
-    pbsDatastores: [],
-    backups: [],
-    snapshots: [],
-    nowMs,
   };
 }
 

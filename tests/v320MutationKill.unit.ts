@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// Targeted behavioral mutation-killing assertions for v3.1.0 guestBlueprint & guestBlueprintSanitizer (REQ-124..REQ-132).
+// Targeted behavioral mutation-killing assertions for v3.2.0 guestBlueprint & guestBlueprintSanitizer (REQ-127..REQ-135).
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -83,8 +83,8 @@ function baseBundle(overrides: Partial<LiveGuestCaptureBundle> = {}): LiveGuestC
   };
 }
 
-describe('REQ-124..REQ-132: v3.1.0 Mutation-Killing Behavioral Suite (guestBlueprint & guestBlueprintSanitizer)', () => {
-  it('REQ-128 & REQ-129: kills sanitizer IPv4/IPv6/MAC wrap, CIDR, SSH fingerprint, decode & boundArray mutants', () => {
+describe('REQ-127..REQ-135: v3.2.0 Mutation-Killing Behavioral Suite (guestBlueprint & guestBlueprintSanitizer)', () => {
+  it('REQ-131 & REQ-132: kills sanitizer IPv4/IPv6/MAC wrap, CIDR, SSH fingerprint, decode & boundArray mutants', () => {
     const state = createNetworkSanitizerState();
 
     // Case-insensitive IPv6 & MAC deduplication + leading slash / non-IPv6 / embedded word tokens untouched
@@ -168,7 +168,7 @@ describe('REQ-124..REQ-132: v3.1.0 Mutation-Killing Behavioral Suite (guestBluep
     });
   });
 
-  it('REQ-126 & REQ-129: kills filename/target validation, writeGuestManifest0600, net0, disk, extended_config & docker-features mutants', () => {
+  it('REQ-129 & REQ-132: kills filename/target validation, writeGuestManifest0600, net0, disk, extended_config & docker-features mutants', () => {
     const dir = makeTmpDir();
     expect(resolveDefaultManifestDir({ PROXMOX_MANIFEST_DIR: `  ${dir}  ` })).toBe(dir);
     expect(validateManifestFilename('  clean_name-1.json  ')).toBe('clean_name-1.json');
@@ -354,7 +354,7 @@ describe('REQ-124..REQ-132: v3.1.0 Mutation-Killing Behavioral Suite (guestBluep
     expect(qemuRes.drift_baseline.tags).toEqual(['a', 'm', 'z']);
   });
 
-  it('REQ-127 & REQ-131: kills backup sorting, RPO boundary equality, recovery mode, isGuestManifestObject & drift baseline mutants', () => {
+  it('REQ-130 & REQ-134: kills backup sorting, RPO boundary equality, recovery mode, isGuestManifestObject & drift baseline mutants', () => {
     // Multiple PBS + vzdump snapshots unsorted -> picks newest (smallest age_hours)
     const multiSnap = buildManifestFromLiveCapture(
       baseBundle({
@@ -533,7 +533,7 @@ describe('REQ-124..REQ-132: v3.1.0 Mutation-Killing Behavioral Suite (guestBluep
     expect(nullDepsDrift.tags).toEqual(['a', 'b', 'c']);
   });
 
-  it('REQ-126 & REQ-127: kills remaining guestBlueprint live-capture, backup RPO boundary, disk/net regex & metadata mutants', () => {
+  it('REQ-129 & REQ-130: kills remaining guestBlueprint live-capture, backup RPO boundary, disk/net regex & metadata mutants', () => {
     // 1. QEMU net0 + ipconfig0 + optional text/ssh/hostname trimming & truncation
     const longDesc = `  ${'x'.repeat(530)}  `;
     const qemuFull = buildManifestFromLiveCapture(

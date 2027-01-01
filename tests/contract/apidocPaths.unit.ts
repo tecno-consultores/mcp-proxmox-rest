@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { COLLECTOR_ENDPOINT_REGISTRY } from '../../src/proxmox/collectorEndpoints.js';
 import { parseProxmoxApiDocJs } from '../../src/services/docsSchemaParser.js';
 
-describe('REQ-070 & REQ-125: Contract verification of all collector endpoints against Proxmox VE/PBS apidoc.js schemas', () => {
+describe('REQ-070 & REQ-128: Contract verification of all collector endpoints against Proxmox VE/PBS apidoc.js schemas', () => {
   it('verifies every PVE and PBS endpoint in COLLECTOR_ENDPOINT_REGISTRY exists with GET in captured apidoc.js', () => {
     const pveApiDoc = fs.readFileSync(
       path.resolve('tests/fixtures/captures/pve/apidoc.js'),

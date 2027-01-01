@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// Real Streamable HTTP + MCP SDK Client E2E probe exercising ALL 30/30 MCP tools across PVE, PBS, PDM & Semaphore + Safe Mode live mutations (REQ-073, REQ-121, REQ-132).
+// Real Streamable HTTP + MCP SDK Client E2E probe exercising ALL 30/30 MCP tools across PVE, PBS, PDM & Semaphore + Safe Mode live mutations (REQ-073, REQ-121, REQ-135).
 
 import * as http from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';

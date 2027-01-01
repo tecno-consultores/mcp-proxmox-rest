@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Tecno Consultores -->
 
-# 0010. On-Demand Guest Blueprints, Provisioning Manifests & Pre-Delete Tombstones (`v3.1.0`)
+# 0010. On-Demand Guest Blueprints, Provisioning Manifests & Pre-Delete Tombstones (`v3.2.0`)
 
 - **Date:** 2027-01-01
-- **Status:** Accepted (Controlled Extension to [ADR-0009](0009-curated-guest-provisioning-over-rest-api.md) in `v3.1.0`)
+- **Status:** Accepted (Controlled Extension to [ADR-0009](0009-curated-guest-provisioning-over-rest-api.md) in `v3.2.0`)
 
 ## Context
 

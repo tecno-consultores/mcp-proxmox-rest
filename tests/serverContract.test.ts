@@ -46,7 +46,7 @@ async function connectTestClient(options: ProxmoxServerOptions) {
 }
 
 describe('REQ-006 & REQ-007: MCP SDK InMemoryTransport contract (QA-CONTRACT-SDK-01)', () => {
-  it('REQ-006, REQ-083 & REQ-124: exposes exactly 30 tools (24 RO/plan/export + 6 mutations) with explicit annotations', async () => {
+  it('REQ-006, REQ-083 & REQ-127: exposes exactly 30 tools (24 RO/plan/export + 6 mutations) with explicit annotations', async () => {
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(MAX_MCP_TOOLS);
     expect(MUTATION_TOOL_NAMES.size).toBe(6);
 

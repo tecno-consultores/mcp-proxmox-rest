@@ -321,8 +321,8 @@ function createBlueprintMockFetch(opts?: {
   };
 }
 
-describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pre-Delete Tombstones', () => {
-  it('REQ-124: registers proxmox_export_guest_blueprint in 30-tool catalog, enforces PVE-only and dual RBAC write_file gate', async () => {
+describe('REQ-127..REQ-135: v3.2.0 Guest Blueprints, Provisioning Manifests & Pre-Delete Tombstones', () => {
+  it('REQ-127: registers proxmox_export_guest_blueprint in 30-tool catalog, enforces PVE-only and dual RBAC write_file gate', async () => {
     expect(MAX_MCP_TOOLS).toBe(30);
     expect(ALL_TOOL_DESCRIPTORS).toHaveLength(30);
     expect(MUTATION_TOOL_NAMES.size).toBe(6);
@@ -493,7 +493,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     ).rejects.toThrow(/rpo_hours/);
   });
 
-  it('REQ-125 & REQ-126: collects full PVE+vzdump+PBS graph, degrades gracefully on 403 sub-APIs, maps QEMU/LXC/templates & extended_config', async () => {
+  it('REQ-128 & REQ-129: collects full PVE+vzdump+PBS graph, degrades gracefully on 403 sub-APIs, maps QEMU/LXC/templates & extended_config', async () => {
     const pool = new TargetClientPool({
       env: { PVE_PROD_SECRET: 'fake-pve-sec', PBS_MAIN_SECRET: 'fake-pbs-sec' },
       clientOptions: {
@@ -636,7 +636,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     ]);
   });
 
-  it('REQ-127: evaluates agnostic multi-source decommission_gate without mandatory PBS (PBS verified/unverified, PVE vzdump, RPO, stateless, protection, tags)', () => {
+  it('REQ-130: evaluates agnostic multi-source decommission_gate without mandatory PBS (PBS verified/unverified, PVE vzdump, RPO, stateless, protection, tags)', () => {
     const baseCfg = {
       cores: 2,
       memory: 2048,
@@ -759,7 +759,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     ]);
   });
 
-  it('REQ-128: sanitizes IPv4/IPv6/MACs with valid RFC 5737/3849 placeholders and enforces SEC-06 redaction', async () => {
+  it('REQ-131: sanitizes IPv4/IPv6/MACs with valid RFC 5737/3849 placeholders and enforces SEC-06 redaction', async () => {
     const state = createNetworkSanitizerState();
     const s1 = sanitizeNetworkString(
       'net0=BC:24:11:AA:BB:CC,ip=10.20.30.40/24,gw=10.20.30.1,ip6=fd12:3456::10/64,bad=999.1.1.1',
@@ -815,7 +815,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     expect(serialized).toContain('2001:db8::');
   });
 
-  it('REQ-129: enforces PROXMOX_MANIFEST_DIR confinement, 0600+.sha256 O_EXCL immutability, filename validation & list bounding', () => {
+  it('REQ-132: enforces PROXMOX_MANIFEST_DIR confinement, 0600+.sha256 O_EXCL immutability, filename validation & list bounding', () => {
     const manifestDir = makeTmpDir();
     expect(resolveDefaultManifestDir({ PROXMOX_MANIFEST_DIR: manifestDir })).toBe(manifestDir);
     expect(resolveDefaultManifestDir({}, '/tmp/custom-exp')).toBe('/tmp/custom-exp/manifests');
@@ -916,7 +916,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     expect(buildCompactManifestSummary(manifest, written).manifest_path).toBe(written.manifestPath);
   });
 
-  it('REQ-130: proxmox_provision_guest supports export_manifest in dry_run and live, validates preflight O_EXCL, and degrades post-create I/O failures', async () => {
+  it('REQ-133: proxmox_provision_guest supports export_manifest in dry_run and live, validates preflight O_EXCL, and degrades post-create I/O failures', async () => {
     const manifestDir = makeTmpDir();
     let pveCreateCalled = false;
     const fetchFn: RestFetchFn = async (url, init) => {
@@ -1118,7 +1118,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     expect(lateRes.warnings.some((w) => w.startsWith('MANIFEST_WRITE_FAILED:'))).toBe(true);
   });
 
-  it('REQ-131: integrates manifests with proxmox_diff_config (drift_baseline, multi-dir confinement, ambiguity, sanitized fail-closed)', async () => {
+  it('REQ-134: integrates manifests with proxmox_diff_config (drift_baseline, multi-dir confinement, ambiguity, sanitized fail-closed)', async () => {
     const baseDir = makeTmpDir('base-');
     const manifestDir = makeTmpDir('mani-');
 
@@ -1282,7 +1282,7 @@ describe('REQ-124..REQ-132: v3.1.0 Guest Blueprints, Provisioning Manifests & Pr
     expect(rawBaseline.tags).toEqual(['a', 'b']);
   });
 
-  it('REQ-124..REQ-132: exercises branch edges & kills mutants across blueprintHandler, collector, guestBlueprint, provisionHandler & configDiff', async () => {
+  it('REQ-127..REQ-135: exercises branch edges & kills mutants across blueprintHandler, collector, guestBlueprint, provisionHandler & configDiff', async () => {
     const baseDir = makeTmpDir('edge-base-');
     const manifestDir = makeTmpDir('edge-mani-');
 

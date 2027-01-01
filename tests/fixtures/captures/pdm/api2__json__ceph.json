@@ -1,0 +1,14 @@
+{
+  "path": "/api2/json/ceph",
+  "status": 200,
+  "body": {
+    "data": [
+      {
+        "remote": "dc-east-pve",
+        "health": {
+          "status": "HEALTH_OK"
+        }
+      }
+    ]
+  }
+}

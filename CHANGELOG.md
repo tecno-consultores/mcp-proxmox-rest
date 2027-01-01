@@ -9,15 +9,24 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
 
 ## [Unreleased]
 
-## [3.1.0] - 2027-01-01
+## [3.2.0] - 2027-01-01
 
 ### Added
-- **On-Demand Guest Blueprints & Pre-Delete Tombstones (`proxmox_export_guest_blueprint`, `ADR-0010`, `REQ-124..REQ-129`):**
+- **On-Demand Guest Blueprints & Pre-Delete Tombstones (`proxmox_export_guest_blueprint`, `ADR-0010`, `SPEC-V320-GUEST-BLUEPRINTS-AND-PREDELETE-TOMBSTONES`, `REQ-127..REQ-132`):**
   - Registered the 30th MCP tool (`MAX_MCP_TOOLS: 29 -> 30`: `24` non-mutation RO/plan/export/docs + `6` opt-in mutations; preserving zero guest `DELETE` endpoints) across `full`, `sre-ro`, `secops-audit`, and `vmware-migration` profiles with dual RBAC gating (`proxmox:read` for in-memory JSON; `proxmox:audit` or `proxmox:mutate` required when `write_file: true`, fail-closed on `pbs`/`pdm`).
   - Added `src/proxmox/guestBlueprintCollector.ts` collecting `/config` (fail-closed) plus bounded best-effort PVE+PBS graph queries (`/pending`, `/status/current`, `/firewall/{options,rules,aliases,ipset,ipset/{name}}`, `/snapshot`, `/cluster/ha/resources`, `/cluster/replication`, `/cluster/backup`, `/pools`, `/access/acl`, native PVE `content=backup` storages `vzdump`, and correlated PBS snapshots) with per-section degradation warnings and `apidoc.js` contract verification.
   - Added `src/services/guestBlueprint.ts` and `src/services/guestBlueprintSanitizer.ts` producing canonical `proxmox_guest_manifest` (`schema_version: "1.0"`) separating portable `blueprint` (`provision_guest_params`, `required_inputs_for_replay[]`, `inferred_hints`, `extended_config`, SHA-256 `ssh_key_fingerprints[]`) from `forensic_state`, `recreation_assessment`, agnostic multi-source `decommission_gate` (PBS + native PVE `vzdump` + `allow_stateless`, without making PBS mandatory; blocking `protection=1`, protected tags, and `template=1` `TEMPLATE_GUEST`), optional RFC 5737/3849 `sanitize_network: true`, and `PROXMOX_MANIFEST_DIR` `0600` + `.sha256` `O_EXCL` immutable writes.
-- **Provisioning Manifests (`proxmox_provision_guest`, `REQ-130`):** Added opt-in `export_manifest`, `manifest_subdir`, `filename`, and redacted `workload_metadata` for both `dry_run: true` (`planned_dry_run`, allowed with `PROXMOX_ALLOW_WRITES=false`) and `dry_run: false` (`provisioned` / `partial_provision` / `unknown_timeout`), validating confinement/`O_EXCL` in preflight BEFORE PVE mutations and degrading post-create local I/O errors to `applied: true` + inline manifest + `MANIFEST_WRITE_FAILED` warning.
-- **Guest-Level Drift Integration (`proxmox_diff_config`, `REQ-131`):** Extended `proxmox_diff_config` with optional `guest` and `baseline_source` (`baseline | manifest`), supporting `PROXMOX_BASELINE_DIR` and `PROXMOX_MANIFEST_DIR` confinement with fail-closed ambiguity rejection, rejecting `sanitized_network: true` manifests fail-closed, and diffing strictly `drift_baseline` against live normalized guest configuration.
+- **Provisioning Manifests (`proxmox_provision_guest`, `REQ-133`):** Added opt-in `export_manifest`, `manifest_subdir`, `filename`, and redacted `workload_metadata` for both `dry_run: true` (`planned_dry_run`, allowed with `PROXMOX_ALLOW_WRITES=false`) and `dry_run: false` (`provisioned` / `partial_provision` / `unknown_timeout`), validating confinement/`O_EXCL` in preflight BEFORE PVE mutations and degrading post-create local I/O errors to `applied: true` + inline manifest + `MANIFEST_WRITE_FAILED` warning.
+- **Guest-Level Drift Integration (`proxmox_diff_config`, `REQ-134`):** Extended `proxmox_diff_config` with optional `guest` and `baseline_source` (`baseline | manifest`), supporting `PROXMOX_BASELINE_DIR` and `PROXMOX_MANIFEST_DIR` confinement with fail-closed ambiguity rejection, rejecting `sanitized_network: true` manifests fail-closed, and diffing strictly `drift_baseline` against live normalized guest configuration.
+
+## [3.1.0] - 2027-01-01
+
+### Added
+- **Proxmox Datacenter Manager (PDM) 1.0 GA Read-Only Federation (`SPEC-V310-PDM-GA-FEDERATION`, `REQ-124..REQ-126`):**
+  - Promoted `kind: "pdm"` from experimental stub to GA read-only multi-cluster federation via dedicated `src/proxmox/pdmCollector.ts` and `PDM_COLLECTOR_ENDPOINTS` in `src/proxmox/collectorEndpoints.ts`.
+  - Queries PDM 1.0 GA `/api2/json/remotes`, `/api2/json/resources` (with `/api2/json/resources/list` and `/api2/json/resources/status` fallback for legacy `0.9` instances), `/api2/json/nodes/localhost/tasks`, plus optional `/api2/json/ceph` and `/api2/json/sdn` with graceful `404`/`501` degradation.
+  - Correlates federated remote `node` telemetry (`<remote>/<node>` with real CPU/RAM ratios), `qemu`/`lxc` workloads (preserving `remote:<id>` and `folder:<path>` tags), `storage` pools, `datastore`/`pbs-datastore` summaries, worst-case multi-remote Ceph health, disabled/offline remote & degraded SDN warnings, and HTTP `403` `PDMAPIToken` RBAC remediation hints while keeping `allow_writes: false` permanently fail-closed.
+  - Upgraded `tests/fixtures/captures/pdm/` to PDM `1.0.0` GA captures, added `tests/v310PdmGaFederation.unit.ts` (including real loopback HTTPS `PDMAPIToken` E2E), and added `src/proxmox/pdmCollector.ts` to the `stryker.proxmox.config.json` mutation shard.
 
 ## [3.0.2] - 2026-12-31
 
@@ -219,7 +228,8 @@ All notable changes to **`@sinfallas/mcp-proxmox-rest`** are documented in this 
   - Unified `26/26` MCP tool wiring with zero `NOT_CONFIGURED` stubs (`src/mcp/liveRoHandlers.ts`, `src/mcp/liveMutationHandlers.ts`, `src/runtime/bootstrap.ts`), live `serve --stdio` (`StdioServerTransport`) & `serve --http` (`createStreamableHttpServer` fail-closed without auth) in `src/cli.ts`, single leaf `src/version.ts`, hardened non-root `docker-compose.yml` + `.env.example`, and tag-triggered `.github/workflows/release.yml` (GHCR + npm provenance).
   - Full `v1.0.0` GA QA-11X Enterprise certification in offline Docker: `26/26` EARS requirements `PASS`, `54/54` tests across `15` suites (`99.95%` lines / `98.42%` branches / `100%` functions), **`81.26%` Stryker MSI** (`2862` killed / `43` timeout across `34` mutated files), `0` ESLint warnings (`CC <= 5`), `0` Trivy HIGH/CRITICAL findings, and CALM `7/6/3` verified.
 
-[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.2...v3.1.0
 [3.0.2]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/tecno-consultores/mcp-proxmox-rest/compare/v3.0.0...v3.0.1

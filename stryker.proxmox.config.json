@@ -10,6 +10,7 @@
   "mutate": [
     "src/proxmox/circuitBreaker.ts",
     "src/proxmox/firewallRuleRollback.ts",
+    "src/proxmox/pdmCollector.ts",
     "src/proxmox/planStore.ts",
     "src/proxmox/provisionValidator.ts",
     "src/proxmox/readonlyGuard.ts",
